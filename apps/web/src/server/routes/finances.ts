@@ -78,6 +78,7 @@ import multer from 'multer'
 import { verifyAuth, requireRole } from '@/lib/verifyAuth'
 import { requirePermission, requireAnyPermission } from '@/server/middleware/verifyPermission'
 import {
+  ApproveExpenseSchema,
   RecordPaymentSchema,
   GenerateInvoiceSchema,
   CreateFeeStructureSchema,
@@ -91,12 +92,16 @@ import {
   BulkGenerateInvoicesSchema,
   CreateStudentFeeCommitmentSchema,
   UpdateStudentFeeCommitmentSchema,
+  PostingExceptionQuerySchema,
+  ResolvePostingExceptionSchema,
 } from '@shared/schemas/finance'
 import { Prisma, InvoiceStatus, FineStatus } from '@prisma/client'
 import * as feeService from '@/server/services/feeService'
 import * as budgetService from '@/server/services/budgetService'
 import * as expenseApprovalService from '@/server/services/expenseApprovalService'
+import * as postingRecoveryService from '@/server/services/postingRecoveryService'
 import * as installmentService from '@/server/services/installmentService'
+import * as libraryWorkflowService from '@/server/services/libraryWorkflowService'
 import * as studentService from '@/server/services/studentService'
 import * as settingsService from '@/server/services/settingsService'
 // [BUG FIX 2026-09-06] See lib/serialize.ts's header comment -- Decimal
@@ -114,12 +119,10 @@ import { generateFinancialReport } from '@/server/services/reportExportService'
 import { getSignedViewUrl, uploadFile, assertUploadAllowed, FILE_PREFIX } from '@/lib/storage'
 import { prisma } from '@/lib/prisma'
 import { bulkGenerateInvoices } from '@/server/services/bulkInvoiceService'
-import * as Sentry from '@sentry/nextjs'
-import { logger } from '@/lib/logger'
 import * as budgetWindowService from '@/server/services/budgetWindowService'
 import { CreateBudgetWindowSchema, SetBudgetWindowStatusSchema } from '@shared/schemas/assetsInventoryProcurement'
 import { sendError } from '@/server/lib/sendError'
-import { financialIdempotency, replayAwareStatus } from '@/server/lib/financialUnitOfWork'
+import { FinancialError, financialIdempotency, replayAwareStatus } from '@/server/lib/financialUnitOfWork'
 import { isStaffRole } from '@shared/types/roles'
 
 const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 10 * 1024 * 1024 } }) // 10MB
@@ -676,16 +679,21 @@ financesRouter.patch(
   '/expenses/:id/approve',
   verifyAuth,
   requireRole(['admin', 'high_rank']),
+  idempotent(),
   async (req, res) => {
+    const parsed = ApproveExpenseSchema.safeParse(req.body ?? {})
+    if (!parsed.success) return res.status(400).json({ errors: parsed.error.flatten() })
     // paidImmediately decides which ledger account the approval posts
     // against: Cash (already paid) or Accounts Payable (owed). Defaults to
     // true so callers that don't send it keep approval = paid.
-    const paidImmediately = req.body?.paidImmediately !== false
+    const { paidImmediately = true, budgetOverrideReason } = parsed.data
     try {
+      const idempotency = await financialIdempotency(req, 'expense.approve')
       const expense = await expenseApprovalService.approveExpense(
         String(req.params.id), req.user!.uid, req.user!.role, paidImmediately,
+        { budgetOverrideReason, superUser: req.user!.superUser === true, idempotency },
       )
-      res.json(expense)
+      return res.status(replayAwareStatus(res, idempotency)).json(expense)
     } catch (err: unknown) {
       return sendError(res, err, { tags: { module: 'finances', route: 'expense-approve' } })
     }
@@ -696,47 +704,22 @@ financesRouter.patch(
 // that was approved with paidImmediately=false (posted to 2000 Accounts
 // Payable, still unpaid). Posts the offsetting entry (DR 2000 / CR 1000)
 // and stamps paidAt so it drops out of the debts list.
+// [P1-08] Claim and posting are one transaction (expenseApprovalService).
 financesRouter.patch(
   '/expenses/:id/mark-paid',
   verifyAuth,
   requireRole(['admin', 'finance']),
+  idempotent(),
   async (req, res) => {
-    const expense = await prisma.expense.findUniqueOrThrow({ where: { id: String(req.params.id) } })
-    if (expense.status !== 'APPROVED') {
-      return res.status(400).json({ error: 'Only approved expenses can be marked as paid.' })
-    }
-    if (expense.paidAt) {
-      return res.status(400).json({ error: 'This expense is already marked as paid.' })
-    }
-    const updated = await prisma.expense.update({
-      where: { id: expense.id },
-      data: { paidAt: new Date(), paidByUid: req.user!.uid },
-    })
     try {
-      const entryId = await accountingService.createJournalEntry({
-        reference: `EXP-PAY-${expense.id.slice(-8).toUpperCase()}`,
-        description: `Payable settled — ${expense.description}`,
-        entryDate: new Date(),
-        actorUid: req.user!.uid,
-        lines: [
-          { accountCode: '2000', debit: Number(expense.amount), description: 'Clear payable' },
-          { accountCode: '1000', credit: Number(expense.amount), description: 'Cash paid' },
-        ],
-      })
-      await accountingService.postEntry(entryId, req.user!.uid)
-    } catch (err) {
-      // Best-effort accounting-ledger posting — the primary operation
-      // (expense/fine record) already succeeded and stays 200; this is
-      // purely a secondary-write failure. Previously only logger.error'd,
-      // meaning a real financial-integrity gap (a record exists with no
-      // posted journal entry) was invisible to Sentry. Now captured, tagged
-      // 'finances' — sentry.server.config.ts's own beforeSend additionally
-      // auto-escalates to level:fatal + critical_module:'finance' if the
-      // thrown message mentions JOURNAL/PAYROLL/INVOICE.
-      logger.error({ event: 'accounting.expense_markpaid_posting_failed', expenseId: expense.id, err })
-      Sentry.captureException(err, { tags: { module: 'finances', event: 'accounting.expense_markpaid_posting_failed' } })
+      const idempotency = await financialIdempotency(req, 'expense.mark_paid')
+      const expense = await expenseApprovalService.markExpensePaid(
+        String(req.params.id), req.user!.uid, req.user!.role, { idempotency },
+      )
+      return res.status(replayAwareStatus(res, idempotency)).json(expense)
+    } catch (err: unknown) {
+      return sendError(res, err, { tags: { module: 'finances', route: 'expense-mark-paid' } })
     }
-    res.json(updated)
   }
 )
 
@@ -1083,60 +1066,93 @@ financesRouter.post(
   }
 )
 
+// [P1-08] Claim and posting (DR 1000 Cash / CR 4300 Library Fine Revenue) are one transaction; a fine is paid once.
 financesRouter.patch(
   '/library-fines/:id/pay',
   verifyAuth,
   requireRole(['finance', 'library']),
+  idempotent(),
   async (req, res) => {
-    const fine = await prisma.libraryFine.update({
-      where: { id: String(req.params.id) },
-      data: { status: 'PAID', paidAt: new Date(), clearedByUid: req.user!.uid },
-    })
-    // [R10] Reconnect library fine payments to the double-entry ledger —
-    // the third revenue category (after tuition/R9 and payroll/this same
-    // phase) the chart of accounts anticipated (4300 Library Fine
-    // Revenue) but nothing ever posted to. A posting failure is logged
-    // for reconciliation rather than reverting the already-recorded
-    // payment, matching the identical pattern established in R9.
     try {
-      const entryId = await accountingService.createJournalEntry({
-        reference:   `LIB-${fine.id.slice(-8).toUpperCase()}`,
-        description: `Library fine paid — ${fine.bookTitle} (${fine.reason})`,
-        entryDate:   new Date(),
-        actorUid:    req.user!.uid,
-        lines: [
-          { accountCode: '1000', debit: Number(fine.amount), description: 'Cash received' },
-          { accountCode: '4300', credit: Number(fine.amount), description: 'Library fine revenue' },
-        ],
-      })
-      await accountingService.postEntry(entryId, req.user!.uid)
-    } catch (err) {
-      // Best-effort accounting-ledger posting — the primary operation
-      // (expense/fine record) already succeeded and stays 200; this is
-      // purely a secondary-write failure. Previously only logger.error'd,
-      // meaning a real financial-integrity gap (a record exists with no
-      // posted journal entry) was invisible to Sentry. Now captured, tagged
-      // 'finances' — sentry.server.config.ts's own beforeSend additionally
-      // auto-escalates to level:fatal + critical_module:'finance' if the
-      // thrown message mentions JOURNAL/PAYROLL/INVOICE.
-      logger.error({ event: 'accounting.library_fine_posting_failed', fineId: fine.id, err })
-      Sentry.captureException(err, { tags: { module: 'finances', event: 'accounting.library_fine_posting_failed' } })
+      const idempotency = await financialIdempotency(req, 'library.fine_pay')
+      const fine = await libraryWorkflowService.payLibraryFine(
+        String(req.params.id), req.user!.uid, req.user!.role, { idempotency },
+      )
+      return res.status(replayAwareStatus(res, idempotency)).json(fine)
+    } catch (err: unknown) {
+      return sendError(res, err, { tags: { module: 'finances', route: 'library-fine-pay' } })
     }
-    res.json(fine)
   }
 )
 
+// [P1-09] Closed (A1-F11, X-03, X-05): this route set any fine to WAIVED, paid ones included, on one person's click.
+// A fine is waived only by an approved waiver request (POST /library/fine-waivers).
 financesRouter.patch(
   '/library-fines/:id/waive',
   verifyAuth,
   requireRole(['library']),
-  async (req, res) => {
-    const fine = await prisma.libraryFine.update({
-      where: { id: String(req.params.id) },
-      data: { status: 'WAIVED', waivedAt: new Date(), waivedByUid: req.user!.uid, clearedByUid: req.user!.uid },
-    })
-    res.json(fine)
+  (_req, res) => sendError(res, new FinancialError(
+    'GONE', 410,
+    'Fines are no longer waived directly. Request a waiver for this fine; another person approves it.',
+    { replacement: 'POST /library/fine-waivers' },
+  ), { tags: { module: 'finances', route: 'library-fine-waive' } })
+)
+
+// ── POSTING EXCEPTIONS (Finance Hardening Plan P1-07; Part 4 §13.2 and §14.1) ──
+// Who may do what follows the plan's target matrix (Part 5 §1.3): Admin may look, Finance and High Rank act.
+// The permission keys finance.viewControlCentre / finance.resolveExceptions replace these role lists in P1-10.
+const EXCEPTION_ACTORS = ['finance', 'high_rank'] as const
+const exceptionTags = (route: string) => ({ tags: { module: 'finances', route } })
+
+financesRouter.get('/exceptions', verifyAuth, requireRole([...FINANCE_ROLES]), async (req, res) => {
+  const query = PostingExceptionQuerySchema.safeParse(req.query)
+  if (!query.success) return res.status(400).json({ errors: query.error.flatten() })
+  try {
+    return res.json(await postingRecoveryService.listExceptions(query.data))
+  } catch (err: unknown) {
+    return sendError(res, err, exceptionTags('exceptions'))
   }
+})
+
+financesRouter.post('/exceptions/:id/acknowledge', verifyAuth, requireRole([...EXCEPTION_ACTORS]), async (req, res) => {
+  try {
+    return res.json(await postingRecoveryService.acknowledgeException(
+      String(req.params.id), req.user!.uid, req.user!.role,
+    ))
+  } catch (err: unknown) {
+    return sendError(res, err, exceptionTags('exception-acknowledge'))
+  }
+})
+
+financesRouter.post('/exceptions/:id/resolve', verifyAuth, requireRole([...EXCEPTION_ACTORS]), async (req, res) => {
+  const parsed = ResolvePostingExceptionSchema.safeParse(req.body)
+  if (!parsed.success) return res.status(400).json({ errors: parsed.error.flatten() })
+  try {
+    return res.json(await postingRecoveryService.resolveException(
+      String(req.params.id), req.user!.uid, req.user!.role, parsed.data,
+    ))
+  } catch (err: unknown) {
+    return sendError(res, err, exceptionTags('exception-resolve'))
+  }
+})
+
+// "Retry now". A posting that fails again is a 200 with posted: false, because the failure was recorded.
+financesRouter.post(
+  '/transactions/:id/retry-posting',
+  verifyAuth,
+  requireRole([...EXCEPTION_ACTORS]),
+  idempotent(),
+  async (req, res) => {
+    try {
+      const idempotency = await financialIdempotency(req, 'register.retry_posting')
+      const result = await postingRecoveryService.retryPosting(String(req.params.id), {
+        actorUid: req.user!.uid, actorRole: req.user!.role, idempotency,
+      })
+      return res.status(replayAwareStatus(res, idempotency, 200)).json(result)
+    } catch (err: unknown) {
+      return sendError(res, err, exceptionTags('retry-posting'))
+    }
+  },
 )
 
 // ── REPORTS EXPORT

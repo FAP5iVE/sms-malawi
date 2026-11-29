@@ -71,6 +71,9 @@ import { generateTempPassword } from '@/lib/tempPassword'
 import { addDays, startOfDay, endOfDay } from 'date-fns'
 import * as auditService from '@/server/services/auditService'
 import { assertNotSelfReview } from '@/server/lib/selfReview'
+// [P1-08] Loan steps are claims inside one transaction.
+import { FinancialError, runFinancialTransaction, type IdempotencyContext } from '@/server/lib/financialUnitOfWork'
+import { add, sub, lt, isZero, round2, ZERO } from '@/lib/money'
 
 function getAuth() { return admin.auth() }
 import type {
@@ -1213,12 +1216,21 @@ export async function getMyLoans(uid: string) {
 // with an existing resource (an active loan), the same status this file
 // already uses for the analogous "account already exists" conflicts in
 // createStaff() above.
-export async function requestLoan(staffId: string, data: LoanRequestInput) {
-  const existing = await prisma.staffLoan.findFirst({
-    where: { staffId, status: { in: ['PENDING','APPROVED','DISBURSED','REPAYING'] } },
-  })
-  if (existing) throw Object.assign(new Error('You already have an active loan. Settle it before applying for a new one.'), { status: 409 })
+const ACTIVE_LOAN_MESSAGE = 'You already have an active loan. Settle it before applying for a new one.'
 
+/** What the caller of a loan step may pass besides the loan: who is acting, and the request's idempotency key. */
+export interface LoanActionOptions {
+  actorRole?: string
+  idempotency?: IdempotencyContext
+}
+
+function loanConflict(message: string, status?: string): FinancialError {
+  return new FinancialError('STATE_CONFLICT', 409, message, status ? { status } : undefined)
+}
+
+const loanNotFound = () => new FinancialError('NOT_FOUND', 404, 'Loan not found.')
+
+export async function requestLoan(staffId: string, data: LoanRequestInput) {
   // [PRODUCTION FIX 2026-07-28] No interest rate concept existed anywhere —
   // loans were interest-free by omission, not by design decision. Flat
   // (simple, non-compounding) interest applied once at request time:
@@ -1229,28 +1241,61 @@ export async function requestLoan(staffId: string, data: LoanRequestInput) {
   const interestRate = await settingsService.get(SETTING_KEYS.STAFF_LOAN_INTEREST_RATE)
   const balance = data.amount + (data.amount * interestRate) / 100
 
-  return prisma.staffLoan.create({
-    data: { staffId, amount: data.amount, monthlyDeduction: data.monthlyDeduction, balance, reason: data.reason },
+  // [P1-08] (X-38) The staff row is locked while we look for an open loan and create the new one, so two requests
+  // sent at once cannot both pass. UQ-16 additionally refuses a second APPROVED/DISBURSED/REPAYING loan.
+  return runFinancialTransaction({ actorUid: `staff:${staffId}` }, async (tx) => {
+    await tx.$queryRaw`SELECT "id" FROM "staff_profiles" WHERE "id" = ${staffId} FOR NO KEY UPDATE`
+    const existing = await tx.staffLoan.findFirst({
+      where: { staffId, status: { in: ['PENDING','APPROVED','DISBURSED','REPAYING'] } },
+    })
+    if (existing) throw loanConflict(ACTIVE_LOAN_MESSAGE)
+    return tx.staffLoan.create({
+      data: { staffId, amount: data.amount, monthlyDeduction: data.monthlyDeduction, balance, reason: data.reason },
+    })
   })
 }
 
-export async function approveLoan(loanId: string, actorUid: string) {
-  // [FIX] No status guard before — any loan (even a REJECTED/REPAYING one)
-  // could be flipped back to APPROVED and re-stamped by a stray call.
-  const loan = await prisma.staffLoan.findUnique({
-    where: { id: loanId },
-    select: { status: true, staff: { select: { uid: true } } },
-  })
-  if (!loan) throw Object.assign(new Error('Loan not found.'), { status: 404 })
-  if (loan.status !== 'PENDING') {
-    throw Object.assign(new Error('Only a pending loan can be approved.'), { status: 409 })
+export async function approveLoan(loanId: string, actorUid: string, options: LoanActionOptions = {}) {
+  const otherActive = 'This staff member already has an active loan. It must be settled before another is approved.'
+  let approved
+  try {
+    approved = await runFinancialTransaction({ actorUid, idempotency: options.idempotency }, async (tx) => {
+      // [FIX] No status guard before — any loan (even a REJECTED/REPAYING one)
+      // could be flipped back to APPROVED and re-stamped by a stray call.
+      const loan = await tx.staffLoan.findUnique({
+        where: { id: loanId },
+        select: { staffId: true, status: true, staff: { select: { uid: true } } },
+      })
+      if (!loan) throw loanNotFound()
+      if (loan.status !== 'PENDING') throw loanConflict('Only a pending loan can be approved.', loan.status)
+      // [Issue 7] A borrower may not approve their own loan (Approvals Hub parity).
+      assertNotSelfReview(loan.staff.uid, actorUid, 'loan request')
+      const other = await tx.staffLoan.findFirst({
+        where: { staffId: loan.staffId, id: { not: loanId }, status: { in: ['APPROVED', 'DISBURSED', 'REPAYING'] } },
+        select: { id: true },
+      })
+      if (other) throw loanConflict(otherActive)
+      // [P1-08] Claim: only one caller moves PENDING → APPROVED.
+      const claim = await tx.staffLoan.updateMany({
+        where: { id: loanId, status: 'PENDING' },
+        data: { status: 'APPROVED', approvedByUid: actorUid, approvedAt: new Date() },
+      })
+      if (claim.count !== 1) throw loanConflict('Only a pending loan can be approved.')
+      return tx.staffLoan.findUniqueOrThrow({ where: { id: loanId } })
+    })
+  } catch (err) {
+    // UQ-16: another loan of the same person became active at the same moment.
+    if ((err as { code?: string }).code === 'P2002') throw loanConflict(otherActive)
+    throw err
   }
-  // [Issue 7] A borrower may not approve their own loan (Approvals Hub parity).
-  assertNotSelfReview(loan.staff.uid, actorUid, 'loan request')
-  return prisma.staffLoan.update({
-    where: { id: loanId },
-    data: { status: 'APPROVED', approvedByUid: actorUid, approvedAt: new Date() },
-  })
+  if (!options.idempotency?.replayed) {
+    await auditService.log({
+      action: 'hr.loan_approved', entityType: 'StaffLoan', entityId: loanId,
+      actorUid, actorRole: options.actorRole ?? 'unknown',
+      metadata: { context: { amount: Number(approved.amount) } },
+    })
+  }
+  return approved
 }
 
 /**
@@ -1264,15 +1309,16 @@ export async function rejectLoan(loanId: string, actorUid: string, actorRole: st
     where: { id: loanId },
     select: { status: true, staff: { select: { uid: true } } },
   })
-  if (!loan) throw Object.assign(new Error('Loan not found.'), { status: 404 })
-  if (loan.status !== 'PENDING') {
-    throw Object.assign(new Error('Only a pending loan can be rejected.'), { status: 409 })
-  }
+  if (!loan) throw loanNotFound()
+  if (loan.status !== 'PENDING') throw loanConflict('Only a pending loan can be rejected.', loan.status)
   assertNotSelfReview(loan.staff.uid, actorUid, 'loan request')
-  const updated = await prisma.staffLoan.update({
-    where: { id: loanId },
+  // [P1-08] Claim: a loan approved in the meantime stays approved.
+  const claim = await prisma.staffLoan.updateMany({
+    where: { id: loanId, status: 'PENDING' },
     data:  { status: 'REJECTED' },
   })
+  if (claim.count !== 1) throw loanConflict('Only a pending loan can be rejected.')
+  const updated = await prisma.staffLoan.findUniqueOrThrow({ where: { id: loanId } })
   await auditService.log({
     action:     'hr.loan_rejected',
     entityType: 'StaffLoan',
@@ -1292,37 +1338,44 @@ export async function rejectLoan(loanId: string, actorUid: string, actorRole: st
 // SalaryStructure row yet (not onboarded into payroll), the loan is
 // still marked disbursed — that already happened in the real world — but
 // a warning is logged rather than fabricating a salary record.
-export async function disburseLoan(loanId: string) {
-  // [Issue 7] Money may only be released against an APPROVED loan. Without
-  // this guard, finance could disburse a PENDING / REJECTED / already
-  // disbursed loan directly, skipping the approval step and (re)setting the
-  // payroll deduction. The conditional updateMany makes the check atomic.
-  const claim = await prisma.staffLoan.updateMany({
-    where: { id: loanId, status: 'APPROVED' },
-    data:  { status: 'DISBURSED', disbursedAt: new Date() },
-  })
-  if (claim.count === 0) {
-    const existing = await prisma.staffLoan.findUnique({ where: { id: loanId }, select: { status: true } })
-    if (!existing) throw Object.assign(new Error('Loan not found.'), { status: 404 })
-    throw Object.assign(new Error('Only an approved loan can be disbursed.'), { status: 409 })
-  }
-  const loan = await prisma.staffLoan.findUniqueOrThrow({
-    where:   { id: loanId },
-    include: { staff: { select: { uid: true } } },
-  })
-
-  const salaryStructure = await prisma.salaryStructure.findUnique({
-    where: { staffUid: loan.staff.uid },
-  })
-  if (salaryStructure) {
-    await prisma.salaryStructure.update({
-      where: { staffUid: loan.staff.uid },
-      data:  { monthlyLoanDeduction: loan.monthlyDeduction },
+// [P1-08] (X-38) Who released the money is recorded, and the status and the
+// payroll deduction change together.
+export async function disburseLoan(loanId: string, actorUid: string, options: LoanActionOptions = {}) {
+  const loan = await runFinancialTransaction({ actorUid, idempotency: options.idempotency }, async (tx) => {
+    // [Issue 7] Money may only be released against an APPROVED loan. Without
+    // this guard, finance could disburse a PENDING / REJECTED / already
+    // disbursed loan directly, skipping the approval step and (re)setting the
+    // payroll deduction. The conditional updateMany makes the check atomic.
+    const claim = await tx.staffLoan.updateMany({
+      where: { id: loanId, status: 'APPROVED' },
+      data:  { status: 'DISBURSED', disbursedAt: new Date(), disbursedByUid: actorUid },
     })
-  } else {
-    logger.warn({ event: 'loan.disbursed_no_salary_structure', loanId, staffUid: loan.staff.uid })
-  }
+    if (claim.count !== 1) {
+      const existing = await tx.staffLoan.findUnique({ where: { id: loanId }, select: { status: true } })
+      if (!existing) throw loanNotFound()
+      throw loanConflict('Only an approved loan can be disbursed.', existing.status)
+    }
+    const disbursed = await tx.staffLoan.findUniqueOrThrow({
+      where:   { id: loanId },
+      include: { staff: { select: { uid: true } } },
+    })
+    const deduction = await tx.salaryStructure.updateMany({
+      where: { staffUid: disbursed.staff.uid },
+      data:  { monthlyLoanDeduction: disbursed.monthlyDeduction },
+    })
+    if (deduction.count === 0) {
+      logger.warn({ event: 'loan.disbursed_no_salary_structure', loanId, staffUid: disbursed.staff.uid })
+    }
+    return disbursed
+  })
 
+  if (!options.idempotency?.replayed) {
+    await auditService.log({
+      action: 'hr.loan_disbursed', entityType: 'StaffLoan', entityId: loanId,
+      actorUid, actorRole: options.actorRole ?? 'unknown',
+      metadata: { context: { amount: Number(loan.amount) } },
+    })
+  }
   return loan
 }
 
@@ -1331,29 +1384,55 @@ export async function disburseLoan(loanId: string) {
 // loan. Uses updateMany (not update) since a SalaryStructure row may not
 // exist (e.g. disburseLoan() logged a warning instead of one existing) —
 // updateMany silently matches zero rows rather than throwing.
-export async function recordLoanRepayment(loanId: string, amount: number) {
+// [P1-08] The loan row is locked while the new balance is worked out, so two
+// repayments arriving together are both counted.
+export async function recordLoanRepayment(
+  loanId: string,
+  amount: number,
+  options: LoanActionOptions & { actorUid?: string } = {},
+) {
   if (typeof amount !== 'number' || !Number.isFinite(amount) || amount <= 0) {
-    throw Object.assign(new Error('Valid amount required.'), { status: 400 })
+    throw new FinancialError('VALIDATION_ERROR', 400, 'Valid amount required.')
   }
-  const loan = await prisma.staffLoan.findUniqueOrThrow({
-    where:   { id: loanId },
-    include: { staff: { select: { uid: true } } },
+  // The monthly payroll run records repayments itself and passes no person.
+  const actorUid = options.actorUid ?? 'system:payroll'
+  let settled = false
+  const updated = await runFinancialTransaction({ actorUid, idempotency: options.idempotency }, async (tx) => {
+    await tx.$queryRaw`SELECT "id" FROM "staff_loans" WHERE "id" = ${loanId} FOR UPDATE`
+    const loan = await tx.staffLoan.findUnique({
+      where:   { id: loanId },
+      include: { staff: { select: { uid: true } } },
+    })
+    if (!loan) throw loanNotFound()
+    // [Issue 7] Repayments only make sense against a loan that has been paid out.
+    if (loan.status !== 'DISBURSED' && loan.status !== 'REPAYING') {
+      throw loanConflict('Repayments can only be recorded against a disbursed loan.', loan.status)
+    }
+    const remaining = round2(sub(loan.balance, amount))
+    const newBalance = lt(remaining, ZERO) ? ZERO : remaining
+    settled = isZero(newBalance)
+    const claim = await tx.staffLoan.updateMany({
+      where: { id: loanId, status: loan.status, balance: loan.balance },
+      data: {
+        balance: newBalance,
+        totalRepaid: round2(add(loan.totalRepaid, amount)),
+        status: settled ? 'SETTLED' : 'REPAYING',
+      },
+    })
+    if (claim.count !== 1) throw loanConflict('This loan changed while the repayment was being recorded. Try again.')
+    if (settled) {
+      await tx.salaryStructure.updateMany({
+        where: { staffUid: loan.staff.uid },
+        data:  { monthlyLoanDeduction: 0 },
+      })
+    }
+    return tx.staffLoan.findUniqueOrThrow({ where: { id: loanId } })
   })
-  // [Issue 7] Repayments only make sense against a loan that has been paid out.
-  if (loan.status !== 'DISBURSED' && loan.status !== 'REPAYING') {
-    throw Object.assign(new Error('Repayments can only be recorded against a disbursed loan.'), { status: 409 })
-  }
-  const newBalance = Math.max(0, Number(loan.balance) - amount)
-  const newRepaid  = Number(loan.totalRepaid) + amount
-  const settled    = newBalance === 0
-  const updated = await prisma.staffLoan.update({
-    where: { id: loanId },
-    data: { balance: newBalance, totalRepaid: newRepaid, status: settled ? 'SETTLED' : 'REPAYING' },
-  })
-  if (settled) {
-    await prisma.salaryStructure.updateMany({
-      where: { staffUid: loan.staff.uid },
-      data:  { monthlyLoanDeduction: 0 },
+
+  if (settled && !options.idempotency?.replayed) {
+    await auditService.log({
+      action: 'hr.loan_settled', entityType: 'StaffLoan', entityId: loanId,
+      actorUid, actorRole: options.actorRole ?? 'system',
     })
   }
   return updated

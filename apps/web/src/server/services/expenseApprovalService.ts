@@ -10,17 +10,25 @@
  *   expense a second time (double-click, two reviewers, a retried request)
  *   posted a second journal entry and counted the spend against the budget
  *   twice.
- * [DEPENDS ON]: budgetService, accountingService, auditService
+ *   [P1-08] Approve and mark-paid are each one transaction: the row is locked
+ *   and claimed, the budget line is charged, and the register row and journal
+ *   entry are written with it. Nothing is left half done, and nothing is
+ *   posted "best effort" any more: if the entry cannot be written, the expense
+ *   stays as it was and the person is told why.
+ * [DEPENDS ON]: budgetService, financialRegisterService, auditService
  */
 
 import 'server-only'
-import * as Sentry from '@sentry/nextjs'
+import type { Expense } from '@prisma/client'
 import { prisma } from '@/lib/prisma'
-import { logger } from '@/lib/logger'
 import * as budgetService from '@/server/services/budgetService'
-import * as accountingService from '@/server/services/accountingService'
+import * as financialRegister from '@/server/services/financialRegisterService'
 import * as auditService from '@/server/services/auditService'
 import { assertNotSelfReview } from '@/server/lib/selfReview'
+import {
+  FinancialError, runFinancialTransaction, type FinancialTx, type IdempotencyContext,
+} from '@/server/lib/financialUnitOfWork'
+import { gt, toNumber, ZERO } from '@/lib/money'
 
 // [R9] Maps each ExpenseCategory to the chart-of-accounts expense code
 // accountingService.seedChartOfAccounts() seeds. LIBRARY and TRANSPORT
@@ -37,8 +45,31 @@ const EXPENSE_CATEGORY_ACCOUNT: Record<string, string> = {
   MISCELLANEOUS: '5900',
 }
 
-function conflict(message: string): Error & { status: number } {
-  return Object.assign(new Error(message), { status: 409 })
+function alreadyDecided(status: string): FinancialError {
+  return new FinancialError(
+    'STATE_CONFLICT', 409,
+    status === 'PENDING' ? 'This expense has already been decided.' : `This expense is already ${status.toLowerCase()}.`,
+    { status },
+  )
+}
+
+/** Lock the expense row for the rest of the transaction and read it. */
+async function lockExpense(tx: FinancialTx, id: string): Promise<Expense> {
+  await tx.$queryRaw`SELECT "id" FROM "expenses" WHERE "id" = ${id} FOR UPDATE`
+  const expense = await tx.expense.findUnique({ where: { id } })
+  if (!expense) throw new FinancialError('NOT_FOUND', 404, 'Expense not found.')
+  return expense
+}
+
+const supplierParty = (expense: Expense) =>
+  expense.supplierId ? { partyType: 'SUPPLIER' as const, partyId: expense.supplierId } : {}
+
+export interface ApproveExpenseOptions {
+  /** High Rank's reason for approving an expense that no budget line covers. */
+  budgetOverrideReason?: string
+  /** alpha_admin passes every role rule, including who may override a budget. */
+  superUser?: boolean
+  idempotency?: IdempotencyContext
 }
 
 /**
@@ -52,74 +83,170 @@ export async function approveExpense(
   actorUid: string,
   actorRole: string,
   paidImmediately = true,
+  options: ApproveExpenseOptions = {},
 ) {
-  // [Issue 7] Whoever recorded an expense may not approve it (Approvals Hub parity).
-  const pre = await prisma.expense.findUnique({ where: { id }, select: { recordedByUid: true } })
-  if (pre) assertNotSelfReview(pre.recordedByUid, actorUid, 'expense')
-  const now = new Date()
-  // Conditional claim: only one caller can move PENDING → APPROVED.
-  const claim = await prisma.expense.updateMany({
-    where: { id, status: 'PENDING' },
-    data: {
-      status: 'APPROVED',
-      approvedByUid: actorUid,
-      approvedAt: now,
-      ...(paidImmediately ? { paidAt: now, paidByUid: actorUid } : {}),
+  const overrideReason = options.budgetOverrideReason?.trim() || undefined
+  if (overrideReason && actorRole !== 'high_rank' && !options.superUser) {
+    throw new FinancialError('FORBIDDEN', 403, 'Only High Rank can approve an expense that no budget covers.')
+  }
+
+  let budgetId: string | null = null
+  const expense = await runFinancialTransaction(
+    { actorUid, idempotency: options.idempotency },
+    async (tx) => {
+      const current = await lockExpense(tx, id)
+      // [Issue 7] Whoever recorded an expense may not approve it (Approvals Hub parity).
+      assertNotSelfReview(current.recordedByUid, actorUid, 'expense')
+      const now = new Date()
+      // Conditional claim: only one caller can move PENDING → APPROVED.
+      const claim = await tx.expense.updateMany({
+        where: { id, status: 'PENDING' },
+        data: {
+          status: 'APPROVED',
+          approvedByUid: actorUid,
+          approvedAt: now,
+          ...(paidImmediately ? { paidAt: now, paidByUid: actorUid } : {}),
+        },
+      })
+      if (claim.count !== 1) throw alreadyDecided(current.status)
+
+      const approved = await tx.expense.findUniqueOrThrow({ where: { id } })
+      budgetId = (await budgetService.updateBudgetSpent(tx, approved, { overrideReason })).budgetId
+
+      if (gt(approved.amount, ZERO)) {
+        const amount = toNumber(approved.amount)
+        await financialRegister.recordAndPost(
+          tx,
+          {
+            type: 'EXPENSE_RECOGNITION',
+            sourceType: 'EXPENSE',
+            sourceId: id,
+            eventKey: 'RECOGNITION',
+            // An expense that is only owed moves no cash yet.
+            direction: paidImmediately ? 'OUT' : 'NONE',
+            amount: approved.amount,
+            occurredAt: now,
+            actorUid,
+            actorRole,
+            approvedByUid: actorUid,
+            ...supplierParty(approved),
+            idempotency: options.idempotency,
+          },
+          {
+            reference: `EXP-${id.slice(-8).toUpperCase()}`,
+            description: `Expense approved — ${approved.description} (${approved.category})`,
+            lines: [
+              {
+                accountCode: EXPENSE_CATEGORY_ACCOUNT[approved.category] ?? '5900',
+                debit: amount,
+                description: approved.description,
+              },
+              paidImmediately
+                ? { accountCode: '1000', credit: amount, description: 'Cash paid for expense' }
+                : { accountCode: '2000', credit: amount, description: `Owed — ${approved.description}` },
+            ],
+          },
+        )
+      }
+
+      // The override is the reason this approval was allowed: it is recorded with the approval or not at all.
+      if (budgetId === null) {
+        await auditService.log({
+          action: 'finance.expense_budget_overridden', entityType: 'Expense', entityId: id, actorUid, actorRole,
+          metadata: {
+            context: {
+              reason: overrideReason, amount: toNumber(approved.amount), category: approved.category,
+              academicYear: approved.academicYear, term: approved.term,
+            },
+          },
+        }, tx)
+      }
+      return approved
     },
-  })
-  if (claim.count === 0) {
-    const existing = await prisma.expense.findUnique({ where: { id }, select: { status: true } })
-    if (!existing) throw Object.assign(new Error('Expense not found.'), { status: 404 })
-    throw conflict(`This expense is already ${existing.status.toLowerCase()}.`)
-  }
+  )
 
-  const expense = await prisma.expense.findUniqueOrThrow({ where: { id } })
-  await budgetService.updateBudgetSpent(expense.category, expense.academicYear, Number(expense.amount))
-
-  // [R9] Reconnect approved expenses to the double-entry ledger. A posting
-  // failure is logged for reconciliation rather than reverting the
-  // already-applied approval, matching feeService.recordPayment()'s
-  // identical pattern.
-  try {
-    const accountCode = EXPENSE_CATEGORY_ACCOUNT[expense.category] ?? '5900'
-    const entryId = await accountingService.createJournalEntry({
-      reference: `EXP-${expense.id.slice(-8).toUpperCase()}`,
-      description: `Expense approved — ${expense.description} (${expense.category})`,
-      entryDate: new Date(),
+  // A replayed request approved nothing new.
+  if (!options.idempotency?.replayed) {
+    await auditService.log({
+      action: 'finance.expense_approved',
+      entityType: 'Expense',
+      entityId: id,
       actorUid,
-      lines: paidImmediately
-        ? [
-            { accountCode, debit: Number(expense.amount), description: expense.description },
-            { accountCode: '1000', credit: Number(expense.amount), description: 'Cash paid for expense' },
-          ]
-        : [
-            { accountCode, debit: Number(expense.amount), description: expense.description },
-            { accountCode: '2000', credit: Number(expense.amount), description: `Owed — ${expense.description}` },
-          ],
+      actorRole,
+      metadata: { context: { amount: Number(expense.amount), category: expense.category, paidImmediately, budgetId } },
     })
-    await accountingService.postEntry(entryId, actorUid)
-  } catch (err) {
-    // Best-effort secondary write — the approval itself already succeeded.
-    // Captured to Sentry so a record with no posted journal entry (a real
-    // financial-integrity gap) is not invisible.
-    logger.error({ event: 'accounting.expense_posting_failed', expenseId: expense.id, err })
-    Sentry.captureException(err, { tags: { module: 'finances', event: 'accounting.expense_posting_failed' } })
   }
-
-  await auditService.log({
-    action: 'finance.expense_approved',
-    entityType: 'Expense',
-    entityId: id,
-    actorUid,
-    actorRole,
-    metadata: { context: { amount: Number(expense.amount), category: expense.category, paidImmediately } },
-  })
 
   return expense
 }
 
 /**
- * No ledger posting — only an APPROVED expense reaches accountingService.
+ * Settle an approved expense that was left owed: stamps it paid and posts
+ * DR 2000 Accounts Payable / CR 1000 Cash, as one unit.
+ */
+export async function markExpensePaid(
+  id: string,
+  actorUid: string,
+  actorRole: string,
+  options: { idempotency?: IdempotencyContext } = {},
+) {
+  const expense = await runFinancialTransaction(
+    { actorUid, idempotency: options.idempotency },
+    async (tx) => {
+      const current = await lockExpense(tx, id)
+      if (current.status !== 'APPROVED') {
+        throw new FinancialError('STATE_CONFLICT', 409, 'Only approved expenses can be marked as paid.')
+      }
+      const now = new Date()
+      const claim = await tx.expense.updateMany({
+        where: { id, status: 'APPROVED', paidAt: null },
+        data: { paidAt: now, paidByUid: actorUid },
+      })
+      if (claim.count !== 1) {
+        throw new FinancialError('STATE_CONFLICT', 409, 'This expense is already marked as paid.')
+      }
+      if (gt(current.amount, ZERO)) {
+        const amount = toNumber(current.amount)
+        await financialRegister.recordAndPost(
+          tx,
+          {
+            type: 'EXPENSE_PAYMENT',
+            sourceType: 'EXPENSE_PAYMENT',
+            sourceId: id,
+            eventKey: 'PAYMENT',
+            direction: 'OUT',
+            amount: current.amount,
+            occurredAt: now,
+            actorUid,
+            actorRole,
+            ...supplierParty(current),
+            idempotency: options.idempotency,
+          },
+          {
+            reference: `EXP-PAY-${id.slice(-8).toUpperCase()}`,
+            description: `Payable settled — ${current.description}`,
+            lines: [
+              { accountCode: '2000', debit: amount, description: 'Clear payable' },
+              { accountCode: '1000', credit: amount, description: 'Cash paid' },
+            ],
+          },
+        )
+      }
+      return tx.expense.findUniqueOrThrow({ where: { id } })
+    },
+  )
+
+  if (!options.idempotency?.replayed) {
+    await auditService.log({
+      action: 'finance.expense_paid', entityType: 'Expense', entityId: id, actorUid, actorRole,
+      metadata: { context: { amount: Number(expense.amount) } },
+    })
+  }
+  return expense
+}
+
+/**
+ * No ledger posting — only an APPROVED expense reaches the ledger.
  * The reason (when given) goes to the audit trail; Expense has no notes column.
  */
 export async function rejectExpense(id: string, actorUid: string, actorRole: string, reason?: string) {
@@ -131,8 +258,8 @@ export async function rejectExpense(id: string, actorUid: string, actorRole: str
   })
   if (claim.count === 0) {
     const existing = await prisma.expense.findUnique({ where: { id }, select: { status: true } })
-    if (!existing) throw Object.assign(new Error('Expense not found.'), { status: 404 })
-    throw conflict(`This expense is already ${existing.status.toLowerCase()}.`)
+    if (!existing) throw new FinancialError('NOT_FOUND', 404, 'Expense not found.')
+    throw alreadyDecided(existing.status)
   }
 
   await auditService.log({

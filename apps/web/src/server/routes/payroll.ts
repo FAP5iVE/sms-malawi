@@ -69,6 +69,7 @@ import * as payrollApprovalService from '@/server/services/payrollApprovalServic
 import { getSignedViewUrl, canReadFile } from '@/lib/storage'
 import { prisma } from '@/lib/prisma'
 import { sendError } from '@/server/lib/sendError'
+import { financialIdempotency, replayAwareStatus } from '@/server/lib/financialUnitOfWork'
 
 export const payrollRouter = Router()
 
@@ -197,15 +198,23 @@ payrollRouter.get('/payslips/:id/download', verifyAuth, async (req, res) => {
 })
 
 // ── PAYROLL APPROVAL WORKFLOW (R10 — new)
+// [P1-08] Each step is a claim: a step already taken answers 409. Lock and rollback post to the ledger in the same
+// transaction as the status change and take an Idempotency-Key.
+const runTags = (route: string) => ({ tags: { module: 'payroll', route } })
+
 payrollRouter.post(
   '/runs/:id/submit-for-approval',
   verifyAuth,
   requirePermission('finance.runPayroll'),
   async (req, res) => {
-    const run = await payrollApprovalService.submitForApproval(
-      String(req.params.id), req.user!.uid, req.user!.role
-    )
-    res.json(run)
+    try {
+      const run = await payrollApprovalService.submitForApproval(
+        String(req.params.id), req.user!.uid, req.user!.role
+      )
+      return res.json(run)
+    } catch (err: unknown) {
+      return sendError(res, err, runTags('submit-for-approval'))
+    }
   }
 )
 
@@ -214,10 +223,14 @@ payrollRouter.post(
   verifyAuth,
   requirePermission('finance.approvePayroll'),
   async (req, res) => {
-    const run = await payrollApprovalService.approve(
-      String(req.params.id), req.user!.uid, req.user!.role
-    )
-    res.json(run)
+    try {
+      const run = await payrollApprovalService.approve(
+        String(req.params.id), req.user!.uid, req.user!.role
+      )
+      return res.json(run)
+    } catch (err: unknown) {
+      return sendError(res, err, runTags('approve'))
+    }
   }
 )
 
@@ -229,10 +242,14 @@ payrollRouter.post(
   async (req, res) => {
     const reason = typeof req.body?.reason === 'string' ? req.body.reason.trim().slice(0, 500) : ''
     if (!reason) return res.status(400).json({ error: 'A reason is required to return a payroll run.' })
-    const run = await payrollApprovalService.returnToFinance(
-      String(req.params.id), reason, req.user!.uid, req.user!.role
-    )
-    res.json(run)
+    try {
+      const run = await payrollApprovalService.returnToFinance(
+        String(req.params.id), reason, req.user!.uid, req.user!.role
+      )
+      return res.json(run)
+    } catch (err: unknown) {
+      return sendError(res, err, runTags('return'))
+    }
   }
 )
 
@@ -240,11 +257,17 @@ payrollRouter.post(
   '/runs/:id/lock',
   verifyAuth,
   requirePermission('finance.lockPayroll'),
+  idempotent(),
   async (req, res) => {
-    const run = await payrollApprovalService.lock(
-      String(req.params.id), req.user!.uid, req.user!.role
-    )
-    res.json(run)
+    try {
+      const idempotency = await financialIdempotency(req, 'payroll.lock')
+      const run = await payrollApprovalService.lock(
+        String(req.params.id), req.user!.uid, req.user!.role, { idempotency }
+      )
+      return res.status(replayAwareStatus(res, idempotency)).json(run)
+    } catch (err: unknown) {
+      return sendError(res, err, runTags('lock'))
+    }
   }
 )
 
@@ -252,13 +275,19 @@ payrollRouter.post(
   '/runs/:id/rollback',
   verifyAuth,
   requirePermission('finance.rollbackPayroll'),
+  idempotent(),
   async (req, res) => {
-    const { reason } = req.body as { reason: string }
-    if (!reason?.trim()) return res.status(400).json({ error: 'A rollback reason is required.' })
-    const run = await payrollApprovalService.rollback(
-      String(req.params.id), reason.trim(), req.user!.uid, req.user!.role
-    )
-    res.json(run)
+    const reason = typeof req.body?.reason === 'string' ? req.body.reason.trim().slice(0, 500) : ''
+    if (!reason) return res.status(400).json({ error: 'A rollback reason is required.' })
+    try {
+      const idempotency = await financialIdempotency(req, 'payroll.rollback')
+      const run = await payrollApprovalService.rollback(
+        String(req.params.id), reason, req.user!.uid, req.user!.role, { idempotency }
+      )
+      return res.status(replayAwareStatus(res, idempotency)).json(run)
+    } catch (err: unknown) {
+      return sendError(res, err, runTags('rollback'))
+    }
   }
 )
 

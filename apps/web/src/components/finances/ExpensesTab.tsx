@@ -33,6 +33,8 @@ import {
   useRejectExpense,
 } from '@/hooks/useFinances'
 import { usePermissions } from '@/hooks/usePermissions'
+import { useAuthStore } from '@/store/authStore'
+import { ApiError } from '@/lib/api-client'
 import { formatMWK } from '@shared/constants/malawi'
 import { format } from 'date-fns'
 import { ExpenseCategorySchema, type CreateExpenseInput } from '@shared/schemas/finance'
@@ -54,6 +56,9 @@ const CATEGORY_OPTIONS: ExpenseCategoryType[] = [
   'MISCELLANEOUS',
 ]
 
+const isNoBudget = (error: unknown) =>
+  error instanceof ApiError && (error.details as { code?: unknown } | undefined)?.code === 'NO_BUDGET'
+
 export function ExpensesTab({ academicYear, term }: { academicYear: string; term: number }) {
   const { can } = usePermissions()
   const canCreate = can('finance.createExpense')
@@ -66,6 +71,31 @@ export function ExpensesTab({ academicYear, term }: { academicYear: string; term
   const { mutate: viewReceipt, isPending: isFetchingUrl } = useViewExpenseReceipt()
   const { mutate: approveExpense, isPending: isApproving } = useApproveExpense()
   const { mutate: rejectExpense, isPending: isRejecting } = useRejectExpense()
+
+  // [P1-08] An expense no budget covers is refused. High Rank may approve it anyway, saying why.
+  const { role, superUser } = useAuthStore()
+  const mayOverrideBudget = role === 'high_rank' || superUser
+  const [override, setOverride] = useState<{ expenseId: string; paidImmediately: boolean; refusal: string } | null>(null)
+  const [overrideReason, setOverrideReason] = useState('')
+
+  function approve(expenseId: string, paidImmediately: boolean) {
+    approveExpense({ expenseId, paidImmediately }, {
+      onError: (err) => {
+        if (!mayOverrideBudget || !isNoBudget(err)) return
+        setOverrideReason('')
+        setOverride({ expenseId, paidImmediately, refusal: err.message })
+      },
+    })
+  }
+
+  function submitOverride() {
+    const budgetOverrideReason = overrideReason.trim()
+    if (!override || !budgetOverrideReason) return
+    approveExpense(
+      { expenseId: override.expenseId, paidImmediately: override.paidImmediately, budgetOverrideReason },
+      { onSuccess: () => setOverride(null) },
+    )
+  }
 
   const [showCreate, setShowCreate] = useState(false)
   const [category, setCategory] = useState<ExpenseCategoryType>('MISCELLANEOUS')
@@ -236,7 +266,7 @@ export function ExpensesTab({ academicYear, term }: { academicYear: string; term
                         {canApprove && (
                           <>
                             <button
-                              onClick={() => approveExpense({ expenseId: e.id, paidImmediately: true })}
+                              onClick={() => approve(e.id, true)}
                               disabled={isApproving}
                               className="flex items-center gap-1 text-xs text-emerald-700 app-action font-medium min-h-[44px]"
                               type="button"
@@ -246,7 +276,7 @@ export function ExpensesTab({ academicYear, term }: { academicYear: string; term
                               <Check className="w-3.5 h-3.5" /> Approve (paid)
                             </button>
                             <button
-                              onClick={() => approveExpense({ expenseId: e.id, paidImmediately: false })}
+                              onClick={() => approve(e.id, false)}
                               disabled={isApproving}
                               className="flex items-center gap-1 text-xs text-tone-amber app-action font-medium min-h-[44px]"
                               type="button"
@@ -278,6 +308,43 @@ export function ExpensesTab({ academicYear, term }: { academicYear: string; term
         </table>
         </div>
       </div>
+
+      {override && (
+        <Modal
+          title="Approve without a budget?"
+          size="s"
+          onClose={() => setOverride(null)}
+          busy={isApproving}
+          onSubmit={(event) => { event.preventDefault(); submitOverride() }}
+          bodyClassName="space-y-3"
+          footer={
+            <>
+              <button type="button" onClick={() => setOverride(null)} disabled={isApproving} className={MODAL_BTN_SECONDARY}>
+                Cancel
+              </button>
+              <button type="submit" disabled={isApproving || !overrideReason.trim()} className={MODAL_BTN_PRIMARY}>
+                {isApproving ? <Loader2 className="w-4 h-4 animate-spin" /> : null}
+                Approve without budget
+              </button>
+            </>
+          }
+        >
+          <p className="text-sm text-muted">{override.refusal}</p>
+          <p className="text-sm text-muted">No budget line will change. Your reason is recorded in the audit log.</p>
+          <div>
+            <label htmlFor="budget-override-reason" className="block text-sm font-medium mb-1.5">Reason</label>
+            <textarea
+              id="budget-override-reason"
+              value={overrideReason}
+              onChange={(event) => setOverrideReason(event.target.value)}
+              maxLength={500}
+              rows={3}
+              className="input w-full"
+              aria-required
+            />
+          </div>
+        </Modal>
+      )}
 
       {/* Log Expense Modal */}
       {showCreate && (

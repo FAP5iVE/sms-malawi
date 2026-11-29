@@ -196,7 +196,7 @@ export const loanAdapter: ApprovalAdapter = {
   },
 
   async approve(id, actor) {
-    await hrService.approveLoan(id, actor.uid)
+    await hrService.approveLoan(id, actor.uid, { actorRole: actor.role })
   },
 
   async reject(id, actor, input) {

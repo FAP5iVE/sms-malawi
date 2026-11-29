@@ -268,6 +268,13 @@ export const CreateExpenseSchema = z.object({
   incurredAt: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
 })
 
+// [P1-08] paidImmediately: already paid (Cash) or still owed (Accounts Payable). Omitted means paid.
+// budgetOverrideReason: High Rank's reason for approving an expense that no budget covers.
+export const ApproveExpenseSchema = z.object({
+  paidImmediately: z.boolean().optional(),
+  budgetOverrideReason: z.string().trim().min(1).max(500).optional(),
+})
+
 // ─── SCHOLARSHIP ─────────────────────────────────────────
 export const CreateScholarshipSchema = z.object({
   name: z.string().min(1),
@@ -325,6 +332,22 @@ export const CreateLibraryFineSchema = z.object({
 }).refine((data) => !!data.studentId || !!data.staffId, {
   message: 'Either studentId or staffId is required.',
   path: ['studentId'],
+})
+
+// ─── POSTING EXCEPTIONS (Finance Hardening Plan P1-07) ───
+export const PostingExceptionStatusSchema = z.enum(['OPEN', 'ACKNOWLEDGED', 'RESOLVED', 'ACCEPTED'])
+
+export const PostingExceptionQuerySchema = z.object({
+  /** Omit for the unresolved ones (open and acknowledged). */
+  status: PostingExceptionStatusSchema.optional(),
+  limit:  z.coerce.number().int().min(1).max(200).optional(),
+  offset: z.coerce.number().int().min(0).optional(),
+})
+
+export const ResolvePostingExceptionSchema = z.object({
+  note:   z.string().trim().min(1, 'Say what was done about this item.').max(1000),
+  /** Leave the problem as it is for good: later checks will not list it again. */
+  accept: z.boolean().optional(),
 })
 
 // ─── INFERRED TYPES ──────────────────────────────────────

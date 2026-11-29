@@ -584,6 +584,36 @@ export interface ApiDebtsSummary {
   totalStaffLoanBalance: number
 }
 
+/** [P1-07] One financial problem that needs attention (GET /finances/exceptions). */
+export interface ApiPostingException {
+  id: string
+  kind: string
+  severity: 'INFO' | 'WARNING' | 'ERROR' | 'CRITICAL'
+  sourceType: string
+  sourceId: string
+  detail: Record<string, unknown>
+  status: 'OPEN' | 'ACKNOWLEDGED' | 'RESOLVED' | 'ACCEPTED'
+  /** True while the scheduled job will try to put it right by itself. */
+  autoRetry: boolean
+  detectedAt: string
+  acknowledgedByUid?: string | null
+  acknowledgedAt?: string | null
+  resolvedByUid?: string | null
+  resolvedAt?: string | null
+  resolutionNote?: string | null
+}
+
+export interface ApiPostingExceptionList {
+  items: ApiPostingException[]
+  total: number
+  /** Everything unresolved, whatever status was asked for. */
+  attention: {
+    total: number
+    byKind: Partial<Record<string, number>>
+    bySeverity: Partial<Record<ApiPostingException['severity'], number>>
+  }
+}
+
 export interface ApiPayrollRun {
   id: string
   month: number

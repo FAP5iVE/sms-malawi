@@ -50,7 +50,8 @@ import { BudgetWindowsPanel }    from '@/components/finances/BudgetWindowsPanel'
 import { FeeStructureTab }       from '@/components/finances/FeeStructureTab'
 import { FinanceFeeStructureTab } from '@/components/finances/FinanceFeeStructureTab'
 import { BulkInvoiceGenerator }   from '@/components/finances/BulkInvoiceGenerator'
-import { useFinanceSummary }     from '@/hooks/useFinances'
+import { useFinanceSummary, usePostingExceptions } from '@/hooks/useFinances'
+import { Alert, AlertTitle, AlertDescription } from '@/components/ui/alert'
 import { ScholarshipTab }        from '@/components/finances/ScholarshipTab'
 import { ReportsExportPanel }    from '@/components/finances/ReportsExportPanel'
 import { LibraryFinesTab }       from '@/components/finances/LibraryFinesTab'
@@ -59,7 +60,7 @@ import { AccountingLedgerTab }   from '@/components/finances/AccountingLedgerTab
 import { DebtsLoansTab }         from '@/components/finances/DebtsLoansTab'
 import { ProcurementWorkspace, PROCUREMENT_TABS } from '@/components/finances/ProcurementWorkspace'
 import { formatMWK }             from '@shared/constants/malawi'
-import { Banknote, TrendingDown, TrendingUp, PieChart } from 'lucide-react'
+import { Banknote, TrendingDown, TrendingUp, PieChart, TriangleAlert } from 'lucide-react'
 import { ModuleTabs }            from '@/components/shared/ModuleTabs'
 
 type Tab =
@@ -118,6 +119,32 @@ function FinancesLoadingSkeleton() {
       </div>
       <div className="h-64 rounded-xl bg-surface animate-pulse" />
     </div>
+  )
+}
+
+/** [P1-07] What each kind of queue item is called on the banner: one, many. */
+const ATTENTION_LABELS: Record<string, [string, string]> = {
+  MISSING_JOURNAL: ['record with no journal entry', 'records with no journal entry'],
+  POSTING_FAILED:  ['failed ledger posting', 'failed ledger postings'],
+}
+
+/** [P1-07] "N items need attention". Silent when there are none (or while the count is unknown). */
+function FinanceAttentionBanner() {
+  const { data } = usePostingExceptions()
+  const attention = data?.attention
+  if (!attention || attention.total === 0) return null
+  const parts = Object.entries(attention.byKind).map(([kind, count = 0]) => {
+    const [one, many] = ATTENTION_LABELS[kind] ?? ['other problem', 'other problems']
+    return `${count} ${count === 1 ? one : many}`
+  })
+  return (
+    <Alert role="status" variant={attention.bySeverity.CRITICAL ? 'destructive' : 'default'}>
+      <TriangleAlert aria-hidden="true" />
+      <AlertTitle>
+        {attention.total === 1 ? '1 item needs attention' : `${attention.total} items need attention`}
+      </AlertTitle>
+      <AlertDescription>{parts.join(', ')}.</AlertDescription>
+    </Alert>
   )
 }
 
@@ -309,6 +336,8 @@ function FinancesContent() {
       )}
 
       <ModuleSurface>
+      {/* [P1-07] Only the roles that may read the queue ask for it. */}
+      {(isFinance || isHighRank) && <FinanceAttentionBanner />}
       {/* Summary stats — finance staff only (not students, not HR payroll viewers) */}
       {!isStudent && !isHRPayrollViewer && (
         <div className="grid grid-cols-2 xl:grid-cols-4 gap-3 md:gap-4">

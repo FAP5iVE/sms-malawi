@@ -26,7 +26,7 @@ import type {
 } from '@shared/schemas/library'
 import type { ApiResourceRecommendation, ApiFineWaiverRequest, ApiLibraryFine, ApiLibraryConditionEntry, ApiMyBorrowings, ApiMyFine } from '@shared/types/api'
 import type { CreateLibraryFineInput } from '@shared/schemas/finance'
-import { apiFetch, queryKeys } from '@/lib/api-client'
+import { apiAction, apiFetch, queryKeys } from '@/lib/api-client'
 import { uploadFileDirectly } from '@/lib/directUpload'
 
 /**
@@ -305,7 +305,7 @@ export function useFineWaivers(status?: string, options: { enabled?: boolean } =
 export function useCreateFineWaiver() {
   const qc = useQueryClient()
   return useMutation({
-    meta: { successMessage: 'Fine waiver created', failureTitle: 'Could not create fine waiver' },
+    meta: { successMessage: 'Waiver request sent', failureTitle: 'Could not send the waiver request' },
     mutationFn: (data: CreateFineWaiverInput) =>
       apiFetch('/library/fine-waivers', { method: 'POST', body: JSON.stringify(data) }),
     onSuccess: () => {
@@ -320,8 +320,16 @@ export function useApproveFineWaiver() {
   const qc = useQueryClient()
   return useMutation({
     meta: { successMessage: 'Fine waiver approved', failureTitle: 'Could not approve fine waiver', affectsRisk: true },   // refreshes student risk badges (see QueryProvider)
-    mutationFn: (id: string) => apiFetch(`/library/fine-waivers/${id}/approve`, { method: 'PATCH', body: JSON.stringify({}) }),
-    onSuccess: () => qc.invalidateQueries({ queryKey: queryKeys.library.fineWaivers() }),
+    mutationFn: (id: string) =>
+      apiAction(`waiver-approve:${id}`, `/library/fine-waivers/${id}/approve`, { method: 'PATCH', body: JSON.stringify({}) }),
+    // [P1-08] The fine changes too, in the library ledger and in Finance. Also after a refusal: the list is out of date.
+    onSettled: () => {
+      qc.invalidateQueries({ queryKey: queryKeys.library.fineWaivers() })
+      qc.invalidateQueries({ queryKey: ['library', 'fines'] })
+      qc.invalidateQueries({ queryKey: queryKeys.finances.libraryFines() })
+      qc.invalidateQueries({ queryKey: queryKeys.library.stats() })
+      qc.invalidateQueries({ queryKey: queryKeys.reporting.domain('library') })
+    },
     onError: (err) => { console.error('[useApproveFineWaiver] failed', err) },
   })
 }
@@ -338,9 +346,9 @@ export function useRejectFineWaiver() {
 }
 
 // [PRODUCTION FIX 2026-07-28] Catalog editing/archiving, catalog report
-// stats (most-borrowed/most-read/category breakdown), and fines listing/
-// clearing — all real backend capability added this pass, previously
-// missing entirely (not just missing a UI).
+// stats (most-borrowed/most-read/category breakdown), and fines listing —
+// all real backend capability added this pass, previously missing entirely
+// (not just missing a UI). [P1-09] The library no longer marks fines paid.
 
 export function useUpdateBook() {
   const qc = useQueryClient()
@@ -408,28 +416,13 @@ export function useFines(status?: string, options: { enabled?: boolean } = {}) {
   })
 }
 
-export function useClearFine() {
-  const qc = useQueryClient()
-  return useMutation({
-    meta: { successMessage: 'Fine cleared', failureTitle: 'Could not clear the fine', affectsRisk: true },   // refreshes student risk badges (see QueryProvider)
-    mutationFn: (id: string) => apiFetch(`/library/fines/${id}/clear`, { method: 'PATCH', body: JSON.stringify({}) }),
-    onSuccess: () => {
-      qc.invalidateQueries({ queryKey: ['library', 'fines'] })
-      qc.invalidateQueries({ queryKey: queryKeys.library.stats() })
-      // The dashboard's "Fines pending" and the Reports fines tab read a separate cache.
-      qc.invalidateQueries({ queryKey: queryKeys.reporting.domain('library') })
-    },
-  })
-}
-
-// [R21] "+ Assess Fine" (Fines & Penalties Ledger) and the inline "Waive"
-// action on each pending fine row — both had a screenshot button but no
-// UI wiring. Rather than duplicate fine-creation/waiver logic already
-// built and working on the finance side (POST/PATCH /finances/library-
-// fines — the only place a paid fine also posts an accounting-ledger
-// entry), these two call straight through to it and invalidate both this
-// module's fines query key and finance's own, so the Reports & Fines
-// ledger and Finance's Library Fines tab never drift out of sync.
+// [R21] "+ Assess Fine" (Fines & Penalties Ledger). Rather than duplicate
+// the fine-creation logic already built on the finance side (POST
+// /finances/library-fines), this calls straight through to it and
+// invalidates both this module's fines query key and finance's own, so the
+// Reports & Fines ledger and Finance's Library Fines tab never drift apart.
+// [P1-09] There is no direct waive any more: a waiver is requested
+// (useCreateFineWaiver) and approved by another person.
 export function useAssessFine() {
   const qc = useQueryClient()
   return useMutation({
@@ -442,21 +435,6 @@ export function useAssessFine() {
       qc.invalidateQueries({ queryKey: queryKeys.reporting.domain('library') })
     },
     onError: (err) => { console.error('[useAssessFine] failed', err) },
-  })
-}
-
-export function useWaiveFineDirect() {
-  const qc = useQueryClient()
-  return useMutation({
-    meta: { successMessage: 'Fine waived', failureTitle: 'Could not waive the fine', affectsRisk: true },   // refreshes student risk badges (see QueryProvider)
-    mutationFn: (id: string) => apiFetch<ApiLibraryFine>(`/finances/library-fines/${id}/waive`, { method: 'PATCH', body: JSON.stringify({}) }),
-    onSuccess: () => {
-      qc.invalidateQueries({ queryKey: ['library', 'fines'] })
-      qc.invalidateQueries({ queryKey: queryKeys.finances.libraryFines() })
-      qc.invalidateQueries({ queryKey: queryKeys.library.stats() })
-      qc.invalidateQueries({ queryKey: queryKeys.reporting.domain('library') })
-    },
-    onError: (err) => { console.error('[useWaiveFineDirect] failed', err) },
   })
 }
 

@@ -84,14 +84,13 @@ import {
   useCatalogReportStats,
   useConditionReport,
   useFines,
-  useClearFine,
   useAssessFine,
-  useWaiveFineDirect,
   useOverdueByClass,
 }                            from '@/hooks/useLibrary'
 import { apiFetch }          from '@/lib/api-client'
 import { usePermissions }    from '@/hooks/usePermissions'
-import { MyBorrowingsPanel, FineWaiverRequestPanel, FINE_KIND_LABEL } from '@/components/library/MyLibrary'
+import { MyBorrowingsPanel, FineWaiverRequestPanel, RequestWaiverDialog, FINE_KIND_LABEL } from '@/components/library/MyLibrary'
+import { toast } from 'sonner'
 import { DigitalResourceViewer } from '@/components/library/DigitalResourceViewer'
 import {
   BookOpen, Scan, FileText, AlertTriangle, Eye, Check, X as XIcon, Undo2, Pencil, Archive,
@@ -1337,8 +1336,8 @@ function LibraryContent() {
   const { data: allFines = [] } = useFines(undefined, { enabled: isLibStaff })
   const [fineStatusFilter, setFineStatusFilter] = useState<'' | 'PENDING' | 'PAID' | 'WAIVED'>('PENDING')
   const fines = fineStatusFilter ? allFines.filter((f) => f.status === fineStatusFilter) : allFines
-  const clearFine = useClearFine()
-  const waiveFine  = useWaiveFineDirect()
+  // [P1-09] The fine a waiver is being requested for (null = dialog closed)
+  const [waiverFor, setWaiverFor] = useState<(typeof allFines)[number] | null>(null)
   const { data: overdueByClass = [] } = useOverdueByClass()
 
   // Client-side grouping — the backend already returns the right sort
@@ -2305,6 +2304,12 @@ function LibraryContent() {
 
       {/* [R21] Return Book — real condition picker, opened from the
           Active Borrowings table's "Return Book" action. */}
+      {waiverFor && (
+        <RequestWaiverDialog
+          fine={{ id: waiverFor.id, borrower: waiverFor.borrowerName, bookTitle: waiverFor.bookTitle, amount: waiverFor.amount }}
+          onClose={() => setWaiverFor(null)}
+        />
+      )}
       {returningBorrowing && (
         <ReturnBookModal borrowing={returningBorrowing} onClose={() => setReturningBorrowing(null)} />
       )}
@@ -2539,10 +2544,17 @@ function LibraryContent() {
                           {f.status === 'PENDING' ? (
                             <div className="flex items-center gap-3 shrink-0">
                               <PermissionGuard permission="library.clearFine">
-                                <button type="button" onClick={() => clearFine.mutate(f.id)} disabled={clearFine.isPending} className="text-xs font-semibold text-tone-teal app-action disabled:opacity-50">Mark paid</button>
+                                {/* [P1-09] The library takes no payment: Finance records it. */}
+                                <button
+                                  type="button"
+                                  onClick={() => toast.info(`Send ${f.borrowerName} to Finance with ${formatMWK(f.amount)} for "${f.bookTitle}". Finance records the payment and the fine then shows as paid here.`)}
+                                  className="text-xs font-semibold text-tone-teal app-action"
+                                >
+                                  Send to Finance
+                                </button>
                               </PermissionGuard>
                               <PermissionGuard permission="library.waiveFine">
-                                <button type="button" onClick={() => waiveFine.mutate(f.id)} disabled={waiveFine.isPending} className="text-xs font-semibold text-muted app-action disabled:opacity-50">Waive</button>
+                                <button type="button" onClick={() => setWaiverFor(f)} className="text-xs font-semibold text-muted app-action">Request waiver</button>
                               </PermissionGuard>
                             </div>
                           ) : (

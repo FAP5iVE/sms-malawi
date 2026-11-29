@@ -32,6 +32,12 @@
  *   naming the student, book and amount being waived.
  * [DEPENDS ON]: W/components/shared/ConfirmDialog.tsx (same phase)
  */
+/*
+ * Finance Hardening Plan
+ *   P1-08: paying a fine sends the action's idempotency key.
+ *   P1-09: "Waive" became "Request waiver" (the direct waive route is closed);
+ *   another person approves the request.
+ */
 'use client'
 
 import { useState } from 'react'
@@ -39,8 +45,8 @@ import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { formatMWK } from '@shared/constants/malawi'
 import { CheckCircle, XCircle, AlertTriangle, Loader2 } from 'lucide-react'
 import { usePermissions } from '@/hooks/usePermissions'
-import { apiFetch, queryKeys } from '@/lib/api-client'
-import ConfirmDialog from '@/components/shared/ConfirmDialog'
+import { apiAction, apiFetch, queryKeys } from '@/lib/api-client'
+import { RequestWaiverDialog } from '@/components/library/MyLibrary'
 import type { ApiLibraryFine } from '@shared/types/api'
 import { StatusText } from '@/components/shared/StatusText'
 import { statusWord } from '@/lib/hills/statusWord'
@@ -54,8 +60,8 @@ export function LibraryFinesTab() {
   const { can } = usePermissions()
   const canPay   = can('finance.clearLibraryFine')
   const canWaive = can('finance.waiveFine')
-  // R15 — the fine awaiting waive confirmation (null = dialog closed)
-  const [pendingWaive, setPendingWaive] = useState<ApiLibraryFine | null>(null)
+  // The fine a waiver is being requested for (null = dialog closed)
+  const [waiverFor, setWaiverFor] = useState<ApiLibraryFine | null>(null)
 
   const { data: fines = [], isLoading } = useQuery<ApiLibraryFine[]>({
     queryKey: queryKeys.finances.libraryFines(),
@@ -64,15 +70,12 @@ export function LibraryFinesTab() {
 
   const markPaid = useMutation({
     meta: { successMessage: 'Fine marked as paid', failureTitle: 'Could not mark the fine as paid' },
-    mutationFn: (id: string) => apiFetch(`/finances/library-fines/${id}/pay`, { method: 'PATCH' }),
-    onSuccess: () => qc.invalidateQueries({ queryKey: queryKeys.finances.libraryFines() }),
-  })
-
-  const waive = useMutation({
-    meta: { successMessage: 'Fine waived', failureTitle: 'Could not waive the fine' },
-    mutationFn: (id: string) =>
-      apiFetch(`/finances/library-fines/${id}/waive`, { method: 'PATCH' }),
-    onSuccess: () => qc.invalidateQueries({ queryKey: queryKeys.finances.libraryFines() }),
+    mutationFn: (id: string) => apiAction(`fine-pay:${id}`, `/finances/library-fines/${id}/pay`, { method: 'PATCH' }),
+    // Also after a refusal: "already paid" means this list is out of date.
+    onSettled: () => {
+      qc.invalidateQueries({ queryKey: queryKeys.finances.libraryFines() })
+      qc.invalidateQueries({ queryKey: ['library', 'fines'] })
+    },
   })
 
   if (isLoading) return <div className="p-6 text-center text-muted text-sm">Loading fines…</div>
@@ -120,10 +123,10 @@ export function LibraryFinesTab() {
                   {canWaive && (
                     <button
                       type="button"
-                      onClick={() => setPendingWaive(fine)}
+                      onClick={() => setWaiverFor(fine)}
                       className="p-1 text-muted hover:text-body transition-colors min-h-[44px] min-w-[44px] flex items-center justify-center"
-                      aria-label="Waive fine"
-                      title="Waive fine"
+                      aria-label="Request waiver"
+                      title="Request waiver"
                     >
                       <XCircle className="w-4 h-4" />
                     </button>
@@ -135,25 +138,12 @@ export function LibraryFinesTab() {
         </div>
       )}
 
-      {/* R15 — confirmation before permanently writing off a receivable */}
-      <ConfirmDialog
-        open={pendingWaive !== null}
-        title="Waive this fine?"
-        description={
-          pendingWaive
-            ? `The ${formatMWK(pendingWaive.amount)} fine for ${fineStudentName(pendingWaive)} (${pendingWaive.bookTitle}) will be permanently waived. The amount will no longer be collectable.`
-            : ''
-        }
-        confirmLabel="Waive fine"
-        confirmingLabel="Waiving…"
-        confirming={waive.isPending}
-        destructive
-        onConfirm={() => {
-          // Stays open with a spinner until the server answers.
-          if (pendingWaive) waive.mutate(pendingWaive.id, { onSettled: () => setPendingWaive(null) })
-        }}
-        onCancel={() => setPendingWaive(null)}
-      />
+      {waiverFor && (
+        <RequestWaiverDialog
+          fine={{ id: waiverFor.id, borrower: fineStudentName(waiverFor), bookTitle: waiverFor.bookTitle, amount: Number(waiverFor.amount) }}
+          onClose={() => setWaiverFor(null)}
+        />
+      )}
     </div>
   )
 }

@@ -13,7 +13,7 @@
  * database is attached. Services outside the money transaction (receipt PDF, search index, settings) are mocked.
  */
 import { describe, it, expect, beforeAll, afterAll, beforeEach, vi } from 'vitest'
-import { createTestDb, integrationEnabled, type TestDb } from './harness'
+import { createTestDb, integrationEnabled, patient, type TestDb } from './harness'
 
 vi.setConfig({ testTimeout: 240_000 })
 
@@ -96,7 +96,7 @@ describe.skipIf(!integrationEnabled())('financial register and idempotency (P1-0
   beforeAll(async () => {
     db = await createTestDb()
     await db.seed()
-    holder.current = db.prisma as unknown as Record<string, unknown>
+    holder.current = patient(db.prisma) as unknown as Record<string, unknown>
   })
 
   afterAll(async () => {

@@ -24,7 +24,7 @@ import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import type { CreateStaffInput, UpdateStaffInput, UpdateOwnDetailsInput, TerminateStaffInput, StaffResponsibilityInput, LeaveRequestInput, ReviewLeaveInput, LoanRequestInput, PerformanceNoteInput, UpdateSalaryInput, CreateAllowanceInput } from '@shared/schemas/hr'
 import type { ApiStaffLoan, ApiLeaveRequest, ApiContractAlert, ApiStaffProfile, ApiStaffPickerOption, ApiLeaveOption, ApiOnLeaveNow } from '@shared/types/api'
 import type { ConflictCheckResult } from '@/server/services/leaveConflictService'
-import { apiFetch, queryKeys } from '@/lib/api-client'
+import { apiAction, apiFetch, queryKeys } from '@/lib/api-client'
 import { STALE } from '@/components/providers/QueryProvider'
 
 export function useStaffDirectory(filters: { department?: string; jobTitle?: string; status?: string; search?: string } = {}) {
@@ -290,8 +290,9 @@ export function useApproveLoan() {
   const qc = useQueryClient()
   return useMutation({
     meta: { successMessage: 'Loan approved', failureTitle: 'Could not approve loan' },
-    mutationFn: (loanId: string) => apiFetch<ApiStaffLoan>(`/hr/loans/${loanId}/approve`, { method: 'PATCH' }),
-    onSuccess: () => qc.invalidateQueries({ queryKey: queryKeys.hr.all() }),
+    mutationFn: (loanId: string) =>
+      apiAction<ApiStaffLoan>(`loan-approve:${loanId}`, `/hr/loans/${loanId}/approve`, { method: 'PATCH' }),
+    onSettled: () => qc.invalidateQueries({ queryKey: queryKeys.hr.all() }),
   })
 }
 
@@ -299,8 +300,9 @@ export function useDisburseLoan() {
   const qc = useQueryClient()
   return useMutation({
     meta: { successMessage: 'Loan disbursed', failureTitle: 'Could not disburse the loan' },
-    mutationFn: (loanId: string) => apiFetch<ApiStaffLoan>(`/hr/loans/${loanId}/disburse`, { method: 'PATCH' }),
-    onSuccess: () => qc.invalidateQueries({ queryKey: queryKeys.hr.all() }),
+    mutationFn: (loanId: string) =>
+      apiAction<ApiStaffLoan>(`loan-disburse:${loanId}`, `/hr/loans/${loanId}/disburse`, { method: 'PATCH' }),
+    onSettled: () => qc.invalidateQueries({ queryKey: queryKeys.hr.all() }),
   })
 }
 
@@ -309,11 +311,11 @@ export function useRecordLoanRepayment() {
   return useMutation({
     meta: { successMessage: 'Loan repayment recorded', failureTitle: 'Could not record loan repayment' },
     mutationFn: ({ loanId, amount }: { loanId: string; amount: number }) =>
-      apiFetch<ApiStaffLoan>(`/hr/loans/${loanId}/repay`, {
+      apiAction<ApiStaffLoan>(`loan-repay:${loanId}`, `/hr/loans/${loanId}/repay`, {
         method: 'PATCH',
         body: JSON.stringify({ amount }),
       }),
-    onSuccess: () => qc.invalidateQueries({ queryKey: queryKeys.hr.all() }),
+    onSettled: () => qc.invalidateQueries({ queryKey: queryKeys.hr.all() }),
   })
 }
 

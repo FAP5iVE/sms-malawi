@@ -34,7 +34,7 @@ import type {
   ApiPayrollRunWindow,
   ApiStaffProfile,
 } from '@shared/types/api'
-import { apiFetch, queryKeys, ApiError } from '@/lib/api-client'
+import { apiAction, apiFetch, queryKeys, ApiError } from '@/lib/api-client'
 
 function qs(params: Record<string, string | number | undefined>): string {
   const search = new URLSearchParams()
@@ -231,8 +231,8 @@ export function useLockPayrollRun() {
   return useMutation({
     meta: { successMessage: 'Payroll run locked', failureTitle: 'Could not lock payroll run' },
     mutationFn: (runId: string) =>
-      apiFetch<ApiPayrollRun>(`/payroll/runs/${runId}/lock`, { method: 'POST', body: JSON.stringify({}) }),
-    onSuccess: invalidate,
+      apiAction<ApiPayrollRun>(`payroll-lock:${runId}`, `/payroll/runs/${runId}/lock`, { method: 'POST', body: JSON.stringify({}) }),
+    onSettled: invalidate,
   })
 }
 
@@ -241,11 +241,11 @@ export function useRollbackPayrollRun() {
   return useMutation({
     meta: { successMessage: 'Payroll run rolled back', failureTitle: 'Could not roll back the payroll run' },
     mutationFn: ({ runId, reason }: { runId: string; reason: string }) =>
-      apiFetch<ApiPayrollRun>(`/payroll/runs/${runId}/rollback`, {
+      apiAction<ApiPayrollRun>(`payroll-rollback:${runId}`, `/payroll/runs/${runId}/rollback`, {
         method: 'POST',
         body: JSON.stringify({ reason }),
       }),
-    onSuccess: invalidate,
+    onSettled: invalidate,
   })
 }
 

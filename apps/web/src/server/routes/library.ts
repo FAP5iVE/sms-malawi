@@ -62,6 +62,8 @@ import * as libService from '@/server/services/libraryService'
 import * as workflowService from '@/server/services/libraryWorkflowService'
 import { createDirectUploadTicket, FILE_PREFIX } from '@/lib/storage'
 import { sendError } from '@/server/lib/sendError'
+import { idempotent } from '@/server/middleware/idempotency'
+import { FinancialError, financialIdempotency, replayAwareStatus } from '@/server/lib/financialUnitOfWork'
 
 export const libraryRouter = Router()
 
@@ -111,10 +113,14 @@ libraryRouter.get('/fines', verifyAuth, requireAnyPermission(['library.viewInven
     return res.json(await libService.listFines(status))
   })
 
+// [P1-09] Closed (A1-F11, C-04): this route marked any fine paid, with no money received and nothing in the ledger.
+// Payment is recorded by Finance (PATCH /finances/library-fines/:id/pay).
 libraryRouter.patch('/fines/:id/clear', verifyAuth, requirePermission('library.clearFine'),
-  async (req, res) => {
-    return res.json(await libService.clearFine(String(req.params.id), req.user!.uid))
-  })
+  (_req, res) => sendError(res, new FinancialError(
+    'GONE', 410,
+    'Fines are no longer marked paid in the library. Send the borrower to Finance, which records the payment.',
+    { replacement: 'PATCH /finances/library-fines/:id/pay' },
+  ), { tags: { module: 'library', route: 'fine-clear' } }))
 
 // ── BORROWING ──
 libraryRouter.get('/borrowings/list', verifyAuth, requireRole([...LIB_STAFF, 'high_rank']),
@@ -347,18 +353,29 @@ libraryRouter.post('/fine-waivers', verifyAuth,
     }
   })
 
+// [P1-08] The fine and the request are claimed together: a fine already paid or waived is not waived again.
 libraryRouter.patch('/fine-waivers/:id/approve', verifyAuth, requireAnyPermission(['library.waiveFine', 'finance.waiveFine']),
+  idempotent(),
   async (req, res) => {
-    await workflowService.approveFineWaiver(String(req.params.id), req.user!.uid)
-    return res.json({ ok: true })
+    try {
+      const idempotency = await financialIdempotency(req, 'library.waiver_approve')
+      await workflowService.approveFineWaiver(String(req.params.id), req.user!.uid, { idempotency })
+      return res.status(replayAwareStatus(res, idempotency)).json({ ok: true })
+    } catch (err: unknown) {
+      return sendError(res, err, { tags: { module: 'library', route: 'waiver-approve' } })
+    }
   })
 
 libraryRouter.patch('/fine-waivers/:id/reject', verifyAuth, requireAnyPermission(['library.waiveFine', 'finance.waiveFine']),
   async (req, res) => {
     const parsed = RejectFineWaiverSchema.safeParse(req.body)
     if (!parsed.success) return res.status(400).json({ errors: parsed.error.flatten() })
-    await workflowService.rejectFineWaiver(String(req.params.id), parsed.data.reason, req.user!.uid)
-    return res.json({ ok: true })
+    try {
+      await workflowService.rejectFineWaiver(String(req.params.id), parsed.data.reason, req.user!.uid)
+      return res.json({ ok: true })
+    } catch (err: unknown) {
+      return sendError(res, err, { tags: { module: 'library', route: 'waiver-reject' } })
+    }
   })
 
 // ── CATALOG single-item route — MUST be registered after /recommendations

@@ -16,10 +16,11 @@
  * styled like the rest of the Library page (flat lists / tables on the module panel).
  */
 
-import { useState } from 'react'
+import { useState, type FormEvent } from 'react'
 import { formatMWK } from '@shared/constants/malawi'
 import type { ApiLibraryFineKind, ApiMyBorrowing, ApiMyFine } from '@shared/types/api'
 import { useCreateFineWaiver, useMyBorrowings, useMyFines } from '@/hooks/useLibrary'
+import { Modal, MODAL_BTN_PRIMARY, MODAL_BTN_SECONDARY } from '@/components/shared/Modal'
 
 const DAY_MS = 86_400_000
 const DUE_SOON_DAYS = 3
@@ -342,5 +343,57 @@ export function FineWaiverRequestPanel() {
         </ul>
       )}
     </div>
+  )
+}
+
+// ─── Staff: ask for a fine to be waived ─────────────────────────────────────
+
+/**
+ * [P1-09] A fine is waived only through a request that another person approves. Used by the library's fines ledger and
+ * by Finance's library fines tab.
+ */
+export function RequestWaiverDialog({ fine, onClose }: {
+  fine: { id: string; borrower: string; bookTitle: string; amount: number }
+  onClose: () => void
+}) {
+  const createWaiver = useCreateFineWaiver()
+  const [reason, setReason] = useState('')
+  const trimmed = reason.trim()
+
+  const submit = (e: FormEvent) => {
+    e.preventDefault()
+    if (!trimmed) return
+    createWaiver.mutate({ fineId: fine.id, reason: trimmed }, { onSuccess: onClose })
+  }
+
+  return (
+    <Modal
+      title="Request a waiver" size="s" onClose={onClose} busy={createWaiver.isPending} onSubmit={submit} bodyClassName="space-y-3"
+      description={`${fine.borrower} · ${fine.bookTitle} · ${formatMWK(fine.amount)}`}
+      footer={
+        <>
+          <button type="button" onClick={onClose} disabled={createWaiver.isPending} className={MODAL_BTN_SECONDARY}>Cancel</button>
+          <button type="submit" disabled={createWaiver.isPending || !trimmed} className={MODAL_BTN_PRIMARY}>
+            {createWaiver.isPending ? 'Sending…' : 'Send request'}
+          </button>
+        </>
+      }
+    >
+      <p className="text-sm text-muted">The fine stays owed until another person approves the request.</p>
+      <div>
+        <label htmlFor={`request-waiver-${fine.id}`} className="block text-xs font-medium text-body mb-1">
+          Why should this fine be waived? <span className="text-tone-coral" aria-hidden>*</span>
+        </label>
+        <textarea
+          id={`request-waiver-${fine.id}`} value={reason} onChange={(e) => setReason(e.target.value)} rows={3} aria-required
+          className="w-full border border-base rounded-xl px-3 py-2.5 text-sm bg-page text-body focus:outline-none focus:ring-2 focus:ring-brand-teal/25"
+        />
+      </div>
+      {createWaiver.error && (
+        <p role="alert" className="text-sm text-tone-coral">
+          {createWaiver.error instanceof Error ? createWaiver.error.message : 'Something went wrong.'}
+        </p>
+      )}
+    </Modal>
   )
 }

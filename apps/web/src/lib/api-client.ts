@@ -283,6 +283,30 @@ export function isKeyReuseError(error: unknown): boolean {
   )
 }
 
+/**
+ * [P1-08] Send a money action under its idempotency key (see actionKeyFor). The key is released once the server
+ * confirms, so the next action on the same record gets a new one; after a lost connection or a double click the same
+ * key is sent again and the server answers with the first result.
+ */
+export async function apiAction<T>(slot: string, path: string, init: RequestInit): Promise<T> {
+  try {
+    const result = await apiFetch<T>(path, {
+      ...init,
+      headers: { ...(init.headers as Record<string, string> | undefined), 'Idempotency-Key': actionKeyFor(slot) },
+    })
+    releaseActionKey(slot)
+    return result
+  } catch (err) {
+    if (!isKeyReuseError(err)) throw err
+    // An earlier attempt with different details DID go through.
+    releaseActionKey(slot)
+    throw new ApiError(
+      'An earlier attempt at this already went through with different details. Reload and check it before trying again.',
+      422,
+    )
+  }
+}
+
 // ─── TYPED API ERROR ──────────────────────────────────────
 
 // [PRODUCTION FIX] `details` carries the full parsed response body, not
@@ -388,6 +412,7 @@ export const queryKeys = {
     installment: (invoiceId: string) =>
       ['finances', 'installment', invoiceId] as const,
     debts: () => ['finances', 'debts'] as const,
+    postingExceptions: () => ['finances', 'exceptions'] as const,
     libraryFines: (filters?: Record<string, unknown>) =>
       ['finances', 'library-fines', filters ?? {}] as const,
     forecast: (academicYear: string, forwardMonths: number) =>

@@ -50,15 +50,21 @@
  *   accountingService.ts's seeded chart of accounts. This becomes the
  *   second live caller of the ledger, after R9's payment-recording fix.
  *
+ *   [P1-08] Every step is a claim: the status moves only if it is still what
+ *   the step expects, so two people (or two clicks) cannot both take it. Lock
+ *   and rollback post inside the same transaction as the status change,
+ *   through the finance register, so a run is never LOCKED without its entry
+ *   or rolled back with the entry still standing.
+ *
  *   No `journalEntryId` column exists on `PayrollRun` (not authorized by
  *   this phase's schema.prisma change, which adds only
  *   submittedByUid/approvedByUid/approvedAt) — rollback locates the
- *   journal entry to void by its deterministic reference string
- *   (`PAY-{year}-{month}`, the same one lock() creates it with) rather
- *   than a stored foreign key.
+ *   journal entry to reverse through its register row; a run locked before the
+ *   register existed is found by its deterministic reference string
+ *   (`PAY-{year}-{month}`, the same one lock() creates it with).
  * [DEPENDS ON]: apps/web/prisma/schema.prisma (PayrollStatus extension +
  *   PayrollRun.submittedByUid/approvedByUid/approvedAt, same phase),
- *   accountingService.ts (unchanged), auditService.ts
+ *   financialRegisterService.ts, auditService.ts
  */
 
 import 'server-only'
@@ -66,11 +72,14 @@ import { prisma } from '@/lib/prisma'
 import { logger } from '@/lib/logger'
 import * as auditService from '@/server/services/auditService'
 import { assertNotSelfReview } from '@/server/lib/selfReview'
-import { createJournalEntry, postEntry, voidEntry } from '@/server/services/accountingService'
+import * as financialRegister from '@/server/services/financialRegisterService'
+import {
+  FinancialError, runFinancialTransaction, type FinancialTx, type IdempotencyContext,
+} from '@/server/lib/financialUnitOfWork'
 // [P1-03] Exact deductions: the journal now balances to the cent with no tolerance.
 import { sub, gt, lt, isZero, toNumber, ZERO } from '@/lib/money'
 import type { UserRole } from '@shared/types/roles'
-import type { PayrollRun, PayrollStatus } from '@prisma/client'
+import type { PayrollRun, PayrollStatus, Prisma } from '@prisma/client'
 
 // ─────────────────────────────────────────────────────────────────────────────
 // HELPERS
@@ -90,9 +99,37 @@ function hasNothingToBook(run: PayrollRun): boolean {
 
 function assertStatus(run: PayrollRun, expected: PayrollStatus, action: string) {
   if (run.status !== expected) {
-    throw Object.assign(
-      new Error(`Cannot ${action} payroll run ${run.id}: status is ${run.status}, expected ${expected}.`),
-      { status: 409 },
+    throw new FinancialError(
+      'STATE_CONFLICT', 409,
+      `Cannot ${action} payroll run ${run.id}: status is ${run.status}, expected ${expected}.`,
+      { status: run.status },
+    )
+  }
+}
+
+async function findRun(db: Pick<FinancialTx, 'payrollRun'>, runId: string): Promise<PayrollRun> {
+  const run = await db.payrollRun.findUnique({ where: { id: runId } })
+  if (!run) throw new FinancialError('NOT_FOUND', 404, 'Payroll run not found.')
+  return run
+}
+
+/** Lock the run row for the rest of the transaction and read it. */
+async function lockRun(tx: FinancialTx, runId: string): Promise<PayrollRun> {
+  await tx.$queryRaw`SELECT "id" FROM "payroll_runs" WHERE "id" = ${runId} FOR UPDATE`
+  return findRun(tx, runId)
+}
+
+/** Move the run on, only if it is still as the caller saw it. */
+async function claimRun(
+  db: Pick<FinancialTx, 'payrollRun'>,
+  runId: string,
+  expected: Prisma.PayrollRunWhereInput,
+  data: Prisma.PayrollRunUpdateManyMutationInput,
+): Promise<void> {
+  const claim = await db.payrollRun.updateMany({ where: { id: runId, ...expected }, data })
+  if (claim.count !== 1) {
+    throw new FinancialError(
+      'STATE_CONFLICT', 409, 'This payroll run was changed by someone else just now. Reload and check it.',
     )
   }
 }
@@ -107,13 +144,11 @@ export async function submitForApproval(
   actorUid:   string,
   actorRole:  UserRole,
 ): Promise<PayrollRun> {
-  const run = await prisma.payrollRun.findUniqueOrThrow({ where: { id: runId } })
+  const run = await findRun(prisma, runId)
   assertStatus(run, 'COMPLETED', 'submit for approval')
 
-  const updated = await prisma.payrollRun.update({
-    where: { id: runId },
-    data:  { status: 'PENDING_APPROVAL', submittedByUid: actorUid },
-  })
+  await claimRun(prisma, runId, { status: 'COMPLETED' }, { status: 'PENDING_APPROVAL', submittedByUid: actorUid })
+  const updated = await findRun(prisma, runId)
 
   await auditService.log({
     action:     'payroll.submitForApproval',
@@ -133,15 +168,18 @@ export async function approve(
   actorUid:   string,
   actorRole:  UserRole,
 ): Promise<PayrollRun> {
-  const run = await prisma.payrollRun.findUniqueOrThrow({ where: { id: runId } })
+  const run = await findRun(prisma, runId)
   assertStatus(run, 'PENDING_APPROVAL', 'approve')
   // [Issue 7] The person who submitted the run may not approve it.
   assertNotSelfReview(run.submittedByUid, actorUid, 'payroll run')
 
-  const updated = await prisma.payrollRun.update({
-    where: { id: runId },
-    data:  { status: 'APPROVED', approvedByUid: actorUid, approvedAt: new Date() },
-  })
+  // The submitter is part of the claim: the self-review check above holds for the submission being approved.
+  await claimRun(
+    prisma, runId,
+    { status: 'PENDING_APPROVAL', submittedByUid: run.submittedByUid },
+    { status: 'APPROVED', approvedByUid: actorUid, approvedAt: new Date() },
+  )
+  const updated = await findRun(prisma, runId)
 
   await auditService.log({
     action:     'payroll.approve',
@@ -169,14 +207,16 @@ export async function returnToFinance(
   actorUid:   string,
   actorRole:  UserRole,
 ): Promise<PayrollRun> {
-  const run = await prisma.payrollRun.findUniqueOrThrow({ where: { id: runId } })
+  const run = await findRun(prisma, runId)
   assertStatus(run, 'PENDING_APPROVAL', 'return')
   assertNotSelfReview(run.submittedByUid, actorUid, 'payroll run')
 
-  const updated = await prisma.payrollRun.update({
-    where: { id: runId },
-    data:  { status: 'COMPLETED', submittedByUid: null },
-  })
+  await claimRun(
+    prisma, runId,
+    { status: 'PENDING_APPROVAL', submittedByUid: run.submittedByUid },
+    { status: 'COMPLETED', submittedByUid: null },
+  )
+  const updated = await findRun(prisma, runId)
 
   await auditService.log({
     action:     'finance.payroll_returned',
@@ -196,7 +236,7 @@ export async function returnToFinance(
 
 /**
  * finance locks an approved run — no further edits are possible after
- * this point. Posts the payroll journal entry:
+ * this point. Posts the payroll journal entry, in the same transaction:
  *   DR 5000 Staff Salaries Expense   (gross payroll)
  *   CR 2100 Salaries Payable         (net payroll; a DR when net pay is negative)
  *   CR 2000 Accounts Payable         (deductions — PAYE, pension, loans)
@@ -205,67 +245,139 @@ export async function lock(
   runId:      string,
   actorUid:   string,
   actorRole:  UserRole,
+  options:    { idempotency?: IdempotencyContext } = {},
 ): Promise<PayrollRun> {
-  const run = await prisma.payrollRun.findUniqueOrThrow({ where: { id: runId } })
-  assertStatus(run, 'APPROVED', 'lock')
-
-  const grossPayroll = Number(run.totalGross)
-  const netPayroll   = Number(run.totalNet)
-  // [P1-03] Was `grossPayroll - netPayroll` in floats with a `> 0.01` guard. That guard dropped the
-  // deductions line when the difference was exactly 0.01, leaving a 0.01 imbalance that only the old
-  // balancing tolerance let through. Now exact: the line is skipped only when there is nothing to book.
-  const deductionsExact = sub(run.totalGross, run.totalNet)
-  const deductions      = toNumber(deductionsExact)
-
-  // [P1-05] A journal line cannot be zero or negative (CHK-01): a zero amount gets no line, negative net pay (staff
-  // owe more than they earned) is the same amount DEBITED to 2100, and a run with nothing to pay books no entry.
   let entryId: string | null = null
-  if (hasNothingToBook(run)) {
-    logger.warn({ event: 'payroll.lock_nothing_to_book', runId })
-  } else {
-    entryId = await createJournalEntry({
-      reference:   journalReference(run.month, run.year),
-      description: `Payroll run — ${run.month}/${run.year}`,
-      entryDate:   new Date(),
+  const updated = await runFinancialTransaction({ actorUid, idempotency: options.idempotency }, async (tx) => {
+    const run = await lockRun(tx, runId)
+    assertStatus(run, 'APPROVED', 'lock')
+    await claimRun(tx, runId, { status: 'APPROVED' }, { status: 'LOCKED' })
+
+    // [P1-05] A journal line cannot be zero or negative (CHK-01): a zero amount gets no line, negative net pay (staff
+    // owe more than they earned) is the same amount DEBITED to 2100, and a run with nothing to pay books no entry.
+    if (hasNothingToBook(run)) {
+      logger.warn({ event: 'payroll.lock_nothing_to_book', runId })
+    } else {
+      const grossPayroll = toNumber(run.totalGross)
+      const netPayroll   = toNumber(run.totalNet)
+      // [P1-03] Was `grossPayroll - netPayroll` in floats with a `> 0.01` guard. That guard dropped the
+      // deductions line when the difference was exactly 0.01, leaving a 0.01 imbalance that only the old
+      // balancing tolerance let through. Now exact: the line is skipped only when there is nothing to book.
+      const deductionsExact = sub(run.totalGross, run.totalNet)
+      const deductions      = toNumber(deductionsExact)
+
+      // A run can be locked again after a rollback: each lock is its own version of the recognition.
+      const earlier = await tx.financialTransaction.count({
+        where: { sourceType: 'PAYROLL_RUN', sourceId: runId, type: 'PAYROLL_RECOGNITION' },
+      })
+      const registered = await financialRegister.recordAndPost(
+        tx,
+        {
+          type: 'PAYROLL_RECOGNITION',
+          sourceType: 'PAYROLL_RUN',
+          sourceId: runId,
+          eventKey: `RECOGNITION:v${earlier + 1}`,
+          direction: 'NONE',
+          amount: run.totalGross,
+          occurredAt: new Date(),
+          actorUid,
+          actorRole,
+          approvedByUid: run.approvedByUid,
+          idempotency: options.idempotency,
+        },
+        {
+          reference:   journalReference(run.month, run.year),
+          description: `Payroll run — ${run.month}/${run.year}`,
+          lines: [
+            ...(isZero(run.totalGross)
+              ? []
+              : [{ accountCode: '5000', debit: grossPayroll, description: 'Gross staff salaries' }]),
+            ...(isZero(run.totalNet)
+              ? []
+              : [{
+                  accountCode: '2100',
+                  ...(lt(run.totalNet, ZERO) ? { debit: -netPayroll } : { credit: netPayroll }),
+                  description: 'Net payroll payable',
+                }]),
+            ...(gt(deductionsExact, ZERO)
+              ? [{ accountCode: '2000', credit: deductions, description: 'PAYE tax, pension, loans' }]
+              : []),
+          ],
+        },
+      )
+      entryId = registered.journalEntryId
+    }
+    return findRun(tx, runId)
+  })
+
+  // A replayed request locked nothing new.
+  if (!options.idempotency?.replayed) {
+    await auditService.log({
+      action:     'payroll.lock',
+      entityType: 'PayrollRun',
+      entityId:   runId,
       actorUid,
-      lines: [
-        ...(isZero(run.totalGross)
-          ? []
-          : [{ accountCode: '5000', debit: grossPayroll, description: 'Gross staff salaries' }]),
-        ...(isZero(run.totalNet)
-          ? []
-          : [{
-              accountCode: '2100',
-              ...(lt(run.totalNet, ZERO) ? { debit: -netPayroll } : { credit: netPayroll }),
-              description: 'Net payroll payable',
-            }]),
-        ...(gt(deductionsExact, ZERO)
-          ? [{ accountCode: '2000', credit: deductions, description: 'PAYE tax, pension, loans' }]
-          : []),
-      ],
+      actorRole,
+      metadata:   { before: { status: 'APPROVED' }, after: { status: 'LOCKED', journalEntryId: entryId } },
     })
-    await postEntry(entryId, actorUid)
+    logger.info({ event: 'payroll.locked', runId, entryId, actorUid })
   }
-
-  const updated = await prisma.payrollRun.update({
-    where: { id: runId },
-    data:  { status: 'LOCKED' },
-  })
-
-  await auditService.log({
-    action:     'payroll.lock',
-    entityType: 'PayrollRun',
-    entityId:   runId,
-    actorUid,
-    actorRole,
-    metadata:   { before: { status: run.status }, after: { status: 'LOCKED', journalEntryId: entryId } },
-  })
-  logger.info({ event: 'payroll.locked', runId, entryId, actorUid })
   return updated
 }
 
 /**
- * finance rolls back a LOCKED payroll run — voids the accounting journal
+ * Reverse what locking this run put in the ledger, inside the rollback's transaction. A run locked through the
+ * register is reversed through its row; one locked before the register existed is found by its journal reference.
+ */
+async function reverseRecognition(
+  tx: FinancialTx,
+  run: PayrollRun,
+  reason: string,
+  actor: { actorUid: string; actorRole: UserRole; idempotency?: IdempotencyContext },
+): Promise<void> {
+  const event = {
+    type: 'PAYROLL_REVERSAL' as const,
+    sourceType: 'PAYROLL_RUN' as const,
+    sourceId: run.id,
+    direction: 'NONE' as const,
+    occurredAt: new Date(),
+    actorUid: actor.actorUid,
+    actorRole: actor.actorRole,
+    idempotency: actor.idempotency,
+  }
+  const original = await tx.financialTransaction.findFirst({
+    where: { sourceType: 'PAYROLL_RUN', sourceId: run.id, type: 'PAYROLL_RECOGNITION', status: 'POSTED' },
+    orderBy: { createdAt: 'desc' },
+  })
+  if (original?.journalEntryId) {
+    await financialRegister.reverseAndPost(tx, {
+      originalTransactionId: original.id,
+      journalEntryId: original.journalEntryId,
+      reason,
+      // RECOGNITION:v2 is undone by REVERSAL:v2.
+      event: { ...event, eventKey: original.eventKey.replace('RECOGNITION', 'REVERSAL'), amount: original.amount },
+    })
+    return
+  }
+  const reference = journalReference(run.month, run.year)
+  const entry = await tx.journalEntry.findFirst({
+    where:   { reference, status: 'POSTED' },
+    orderBy: { createdAt: 'desc' },
+  })
+  if (!entry) {
+    // Nothing is in the ledger to reverse (the scan for missing journal entries lists such runs).
+    logger.warn({ event: 'payroll.rollback_no_journal_entry', runId: run.id, reference })
+    return
+  }
+  await financialRegister.reverseAndPost(tx, {
+    journalEntryId: entry.id,
+    reason,
+    event: { ...event, eventKey: `REVERSAL:${entry.id}`, amount: run.totalGross },
+  })
+}
+
+/**
+ * finance rolls back a LOCKED payroll run — reverses the accounting journal
  * entry and returns the run to PENDING_APPROVAL (not a distinct terminal
  * status; the audit log is the durable record of the rollback and its
  * reason).
@@ -275,38 +387,30 @@ export async function rollback(
   reason:     string,
   actorUid:   string,
   actorRole:  UserRole,
+  options:    { idempotency?: IdempotencyContext } = {},
 ): Promise<PayrollRun> {
-  const run = await prisma.payrollRun.findUniqueOrThrow({ where: { id: runId } })
-  assertStatus(run, 'LOCKED', 'roll back')
+  const updated = await runFinancialTransaction({ actorUid, idempotency: options.idempotency }, async (tx) => {
+    const run = await lockRun(tx, runId)
+    assertStatus(run, 'LOCKED', 'roll back')
+    await claimRun(tx, runId, { status: 'LOCKED' }, { status: 'PENDING_APPROVAL' })
+    // [P1-05] A run with nothing to book posted no entry, so there is none to look for (an older entry with the same
+    // reference belongs to an earlier lock of this month).
+    if (!hasNothingToBook(run)) {
+      await reverseRecognition(tx, run, reason, { actorUid, actorRole, idempotency: options.idempotency })
+    }
+    return findRun(tx, runId)
+  })
 
-  const reference = journalReference(run.month, run.year)
-  // [P1-05] A run with nothing to book posted no entry, so there is none to look for (an older entry with the same
-  // reference belongs to an earlier lock of this month).
-  const entry = hasNothingToBook(run)
-    ? null
-    : await prisma.journalEntry.findFirst({
-        where:   { reference, isPosted: true },
-        orderBy: { createdAt: 'desc' },
-      })
-  if (entry) {
-    await voidEntry(entry.id, actorUid, reason)
-  } else {
-    logger.warn({ event: 'payroll.rollback_no_journal_entry', runId, reference })
+  if (!options.idempotency?.replayed) {
+    await auditService.log({
+      action:     'payroll.rollback',
+      entityType: 'PayrollRun',
+      entityId:   runId,
+      actorUid,
+      actorRole,
+      metadata:   { before: { status: 'LOCKED' }, after: { status: 'PENDING_APPROVAL', reason } },
+    })
+    logger.info({ event: 'payroll.rolled_back', runId, reason, actorUid })
   }
-
-  const updated = await prisma.payrollRun.update({
-    where: { id: runId },
-    data:  { status: 'PENDING_APPROVAL' },
-  })
-
-  await auditService.log({
-    action:     'payroll.rollback',
-    entityType: 'PayrollRun',
-    entityId:   runId,
-    actorUid,
-    actorRole,
-    metadata:   { before: { status: run.status }, after: { status: 'PENDING_APPROVAL', reason } },
-  })
-  logger.info({ event: 'payroll.rolled_back', runId, reason, actorUid })
   return updated
 }

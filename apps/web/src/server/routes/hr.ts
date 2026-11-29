@@ -62,6 +62,8 @@ import { CreateStaffSchema, UpdateStaffSchema, UpdateOwnDetailsSchema, Terminate
 import * as hrService from '@/server/services/hrService'
 import { getSignedViewUrl, createDirectUploadTicket, FILE_PREFIX } from '@/lib/storage'
 import { sendError } from '@/server/lib/sendError'
+import { idempotent } from '@/server/middleware/idempotency'
+import { financialIdempotency, replayAwareStatus } from '@/server/lib/financialUnitOfWork'
 import { prisma } from '@/lib/prisma'
 
 export const hrRouter = Router()
@@ -485,7 +487,11 @@ hrRouter.post('/loans/request', verifyAuth,
     if (!parsed.success) return res.status(400).json({ errors: parsed.error.flatten() })
     const sp = await prisma.staffProfile.findFirst({ where: { uid: req.user!.uid }, select: { id: true } })
     if (!sp) return res.status(404).json({ error: 'Staff profile not found.' })
-    return res.status(201).json(await hrService.requestLoan(sp.id, parsed.data))
+    try {
+      return res.status(201).json(await hrService.requestLoan(sp.id, parsed.data))
+    } catch (err) {
+      return sendError(res, err, { tags: { module: 'hr', route: 'loan-request' } })
+    }
   })
 
 // [POST-R11] Converted to requirePermission('hr.approveLoan') from
@@ -498,8 +504,18 @@ hrRouter.post('/loans/request', verifyAuth,
 // perpetuating the one inconsistent exception. disburse/repay below are
 // intentionally left role-gated: no dedicated permission exists for
 // either action in the matrix, so there is no real mismatch to correct.
-hrRouter.patch('/loans/:id/approve', verifyAuth, requirePermission('hr.approveLoan'),
-  async (req, res) => {return res.json(await hrService.approveLoan(String(req.params.id), req.user!.uid))})
+// [P1-08] Approve, disburse and repay are claims: a step already taken answers 409. Each takes an Idempotency-Key.
+hrRouter.patch('/loans/:id/approve', verifyAuth, requirePermission('hr.approveLoan'), idempotent(),
+  async (req, res) => {
+    try {
+      const idempotency = await financialIdempotency(req, 'hr.loan_approve')
+      const loan = await hrService.approveLoan(String(req.params.id), req.user!.uid,
+        { actorRole: req.user!.role, idempotency })
+      return res.status(replayAwareStatus(res, idempotency)).json(loan)
+    } catch (err) {
+      return sendError(res, err, { tags: { module: 'hr', route: 'loan-approve' } })
+    }
+  })
 
 // [NEW — Approvals Hub] The missing half of loan review — the schema has a
 // REJECTED status but nothing could ever set it.
@@ -507,17 +523,37 @@ hrRouter.patch('/loans/:id/reject', verifyAuth, requirePermission('hr.approveLoa
   async (req, res) => {
     const reason = typeof req.body?.reason === 'string' ? req.body.reason.trim().slice(0, 500) : ''
     if (!reason) return res.status(400).json({ error: 'A reason is required to reject a loan.' })
-    return res.json(await hrService.rejectLoan(String(req.params.id), req.user!.uid, req.user!.role, reason))
+    try {
+      return res.json(await hrService.rejectLoan(String(req.params.id), req.user!.uid, req.user!.role, reason))
+    } catch (err) {
+      return sendError(res, err, { tags: { module: 'hr', route: 'loan-reject' } })
+    }
   })
 
-hrRouter.patch('/loans/:id/disburse', verifyAuth, requireRole(['admin','finance']),
-  async (req, res) => {return res.json(await hrService.disburseLoan(String(req.params.id)))})
+hrRouter.patch('/loans/:id/disburse', verifyAuth, requireRole(['admin','finance']), idempotent(),
+  async (req, res) => {
+    try {
+      const idempotency = await financialIdempotency(req, 'hr.loan_disburse')
+      const loan = await hrService.disburseLoan(String(req.params.id), req.user!.uid,
+        { actorRole: req.user!.role, idempotency })
+      return res.status(replayAwareStatus(res, idempotency)).json(loan)
+    } catch (err) {
+      return sendError(res, err, { tags: { module: 'hr', route: 'loan-disburse' } })
+    }
+  })
 
-hrRouter.patch('/loans/:id/repay', verifyAuth, requireRole(['admin','finance','hr']),
+hrRouter.patch('/loans/:id/repay', verifyAuth, requireRole(['admin','finance','hr']), idempotent(),
   async (req, res) => {
     const { amount } = req.body as { amount: number }
     if (!amount || amount <= 0) return res.status(400).json({ error: 'Valid amount required.' })
-    return res.json(await hrService.recordLoanRepayment(String(req.params.id), amount))
+    try {
+      const idempotency = await financialIdempotency(req, 'hr.loan_repay')
+      const loan = await hrService.recordLoanRepayment(String(req.params.id), amount,
+        { actorUid: req.user!.uid, actorRole: req.user!.role, idempotency })
+      return res.status(replayAwareStatus(res, idempotency)).json(loan)
+    } catch (err) {
+      return sendError(res, err, { tags: { module: 'hr', route: 'loan-repay' } })
+    }
   })
 
 // ── PERFORMANCE ──

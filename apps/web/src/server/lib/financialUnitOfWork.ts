@@ -236,3 +236,44 @@ export async function runFinancialTransaction<T>(
     throw err
   }
 }
+
+// ─────────────────────────────────────────────────────────────────────────────
+// SCHEDULED JOBS (Part 4 §1.7)
+// ─────────────────────────────────────────────────────────────────────────────
+
+/** A claim left unfinished this long belongs to a run that died; the next run may take it over. */
+export const JOB_CLAIM_STALE_MS = 10 * 60 * 1000
+
+export type JobOutcome<T> = { ran: true; result: T } | { ran: false }
+
+/**
+ * Run a finance job at most once per window, however many invocations arrive: `(jobName, windowKey)` can be inserted
+ * once. A run that fails gives its window back, so it can be run again. The claim only stops overlapping and repeated
+ * runs; each row a job changes still needs its own conditional write.
+ */
+export async function runJobOnce<T>(jobName: string, windowKey: string, work: () => Promise<T>): Promise<JobOutcome<T>> {
+  const startedAt = new Date()
+  const claim = await prisma.jobRun.createMany({ data: [{ jobName, windowKey, startedAt }], skipDuplicates: true })
+  if (claim.count !== 1) {
+    const takeover = await prisma.jobRun.updateMany({
+      where: { jobName, windowKey, finishedAt: null, startedAt: { lt: new Date(startedAt.getTime() - JOB_CLAIM_STALE_MS) } },
+      data: { startedAt },
+    })
+    if (takeover.count !== 1) return { ran: false }
+  }
+
+  let result: T
+  try {
+    result = await work()
+  } catch (err) {
+    // Only our own unfinished claim. If this delete fails too, the claim goes stale and is taken over.
+    await prisma.jobRun.deleteMany({ where: { jobName, windowKey, startedAt, finishedAt: null } }).catch(() => undefined)
+    throw err
+  }
+  const summary = JSON.stringify(result ?? null)
+  await prisma.jobRun.updateMany({
+    where: { jobName, windowKey, startedAt },
+    data: { finishedAt: new Date(), summary: summary === 'null' ? undefined : (JSON.parse(summary) as Prisma.InputJsonValue) },
+  })
+  return { ran: true, result }
+}

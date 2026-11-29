@@ -679,45 +679,80 @@ async function resolveLatePenaltyRate(): Promise<number> {
   return pct / 100
 }
 
+/** Who the late-penalty run acts as. */
+export const LATE_PENALTY_ACTOR = 'system:late-penalties'
+
+/**
+ * Add the late-payment penalty, once, to every unpaid or part-paid invoice past its due date.
+ *
+ * [P1-08] (A1-F13, A3-F18; plan Part 4 §2.4) Each invoice is its own transaction: the row is locked, claimed on
+ * "no penalty yet, still owing, still unpaid", and the penalty is worked out from the balance as it is under that
+ * lock. Two runs at once, or a payment arriving during a run, cannot add a second penalty or a penalty on money
+ * already paid. Nothing is posted to the ledger (Phase 3 posts penalties).
+ *
+ * @returns how many invoices were penalised by this call.
+ */
 export async function applyLatePenalties(penaltyRate?: number): Promise<number> {
   const rate = penaltyRate ?? (await resolveLatePenaltyRate())
-  const overdue = await prisma.invoice.findMany({
-    where: { status: { in: ['UNPAID', 'PARTIAL'] }, dueDate: { lt: new Date() }, latePenalty: { equals: 0 } },
-  })
-  for (const inv of overdue) {
-    // [P1-01] Rounded to the cent. It was an unrounded float, stored through three separate columns.
-    const penalty = round2(mul(inv.balance, rate))
-    if (lte(penalty, 0)) continue
-    // [FIX] Previously this only bumped the invoice's own totalAmount/
-    // balance fields — nothing ever represented the penalty as a line a
-    // parent/student can see an itemised breakdown of, and (more
-    // importantly) it silently broke the invariant every other charge on
-    // an invoice honours: sum(lineItems.amount) === invoice.totalAmount.
-    // A late penalty is a real, distinct charge like any fee line, so it
-    // gets its own InvoiceLineItem, created atomically with the invoice
-    // update so the two can never drift apart (a crash between them is
-    // impossible, not just unlikely).
-    const updated = await prisma.$transaction(async (tx) => {
-      const bumped = await tx.invoice.update({
-        where: { id: inv.id },
-        data: { latePenalty: { increment: penalty }, totalAmount: { increment: penalty }, balance: { increment: penalty }, status: 'OVERDUE' },
-      })
-      await tx.invoiceLineItem.create({
-        data: {
-          invoiceId: inv.id,
-          feeStructureId: null,
-          feeName: 'Late Payment Penalty',
-          amount: penalty,
-          paidAmount: 0,
-          balance: penalty,
-        },
-      })
-      return bumped
-    })
-    void algolia.updateInvoice({ objectID: updated.id, status: updated.status, balance: Number(updated.balance) })
+  const now = new Date()
+  const stillLate = {
+    status: { in: ['UNPAID', 'PARTIAL'] as ('UNPAID' | 'PARTIAL')[] },
+    dueDate: { lt: now },
+    latePenalty: { equals: 0 },
+    balance: { gt: 0 },
   }
-  logger.info({ event: 'late_penalties.applied', count: overdue.length, rate })
-  return overdue.length
+  const candidates = await prisma.invoice.findMany({ where: stillLate, select: { id: true }, orderBy: { id: 'asc' } })
+
+  let applied = 0
+  const failures: unknown[] = []
+  for (const { id } of candidates) {
+    try {
+      const updated = await runFinancialTransaction({ actorUid: LATE_PENALTY_ACTOR }, async (tx) => {
+        await tx.$queryRaw`SELECT "id" FROM "invoices" WHERE "id" = ${id} FOR UPDATE`
+        const invoice = await tx.invoice.findFirst({ where: { id, ...stillLate } })
+        if (!invoice) return null
+        // [P1-01] Rounded to the cent. It was an unrounded float, stored through three separate columns.
+        const penalty = round2(mul(invoice.balance, rate))
+        if (lte(penalty, 0)) return null
+        const claim = await tx.invoice.updateMany({
+          where: { id, ...stillLate },
+          data: {
+            latePenalty: { increment: penalty }, totalAmount: { increment: penalty },
+            balance: { increment: penalty }, status: 'OVERDUE',
+          },
+        })
+        if (claim.count !== 1) return null
+        // [FIX] The penalty is a charge like any fee line, so it gets its own InvoiceLineItem, written with the
+        // invoice update: sum(lineItems.amount) === invoice.totalAmount stays true.
+        await tx.invoiceLineItem.create({
+          data: {
+            invoiceId: id,
+            feeStructureId: null,
+            feeName: 'Late Payment Penalty',
+            amount: penalty,
+            paidAmount: 0,
+            balance: penalty,
+          },
+        })
+        return tx.invoice.findUniqueOrThrow({ where: { id }, select: { id: true, status: true, balance: true } })
+      })
+      if (!updated) continue
+      applied += 1
+      void algolia.updateInvoice({ objectID: updated.id, status: updated.status, balance: Number(updated.balance) })
+    } catch (err) {
+      // One invoice that cannot be updated does not stop the others; the run still reports failure at the end.
+      failures.push(err)
+      logger.error({ event: 'late_penalties.invoice_failed', invoiceId: id, err })
+    }
+  }
+  logger.info({ event: 'late_penalties.applied', count: applied, candidates: candidates.length, rate })
+  if (failures.length > 0) {
+    throw new Error(
+      `Late penalties: ${failures.length} of ${candidates.length} invoices could not be updated (${applied} were).`,
+      { cause: failures[0] },
+    )
+  }
+  return applied
 }
 
 // [REPAIR] One-time-per-invoice backfill for invoices that already accrued

@@ -73,6 +73,27 @@ After the merge:
 - The previous code keeps working against the new tables. Redeploying it needs no database change; payments it records have no register row.
 - A script that empties the journal with `TRUNCATE` must now empty `financial_transactions` in the same statement, because of the new foreign key.
 
+## 2c. Merging P1-07 to P1-09 (`20261128090000_posting_exceptions`, `20261128150000_staff_loan_claims`)
+
+Before the merge:
+1. The integration suite has passed on the test branch.
+2. Run on production (read-only). It must return no row, or the second migration stops and the build fails:
+   `SELECT "staffId", count(*) FROM staff_loans WHERE status IN ('APPROVED','DISBURSED','REPAYING') GROUP BY 1 HAVING count(*) > 1;`
+   (No row on 2026-11-29.)
+3. Make sure one budget line covers each category and period. On 2026-11-29, 2026/2027 PROCUREMENT term 1 had three; those approvals will be refused.
+4. Accounts `1000`, `2000`, `2100`, `4300` and `5000` to `5900` as used by expenses exist and are active, or approvals, fine payments and payroll locks are
+   refused. (All present on 2026-11-29.)
+5. Someone other than the requester can approve fine waivers (a second library-role person, or the super user).
+
+After the merge:
+- `_prisma_migrations` shows both migrations with `finished_at` set.
+- Approve one small expense: it must have a `financial_transactions` row, status `POSTED`, and a journal entry.
+- After the next daily run (04:00 UTC, 06:00 in Malawi) the Finance page lists records with no journal entry (75 on 2026-11-29: 69 paid library fines,
+  6 fee payments). **Do not post them by hand**; that is the historical repair (§4).
+- If the build failed on a migration, fix the cause, run `prisma migrate resolve --rolled-back <migration folder name>` against production (`DIRECT_URL`), and
+  redeploy. If the loan migration stopped on duplicate loans, someone must decide which loan is right; the migration changes none.
+- The previous code keeps working against the new schema, except that approving a second active loan is refused. Redeploying it needs no database change.
+
 ## 3. Rolling a migration back
 
 Because migrations are additive, the first response to a problem is **to switch the module's flag off**

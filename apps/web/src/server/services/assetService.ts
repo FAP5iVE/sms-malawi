@@ -24,6 +24,7 @@ import { prisma } from '@/lib/prisma'
 import { logger } from '@/lib/logger'
 import * as auditService from '@/server/services/auditService'
 import { assertNotSelfReview } from '@/server/lib/selfReview'
+import { FinancialError, runFinancialTransaction, type IdempotencyContext } from '@/server/lib/financialUnitOfWork'
 import * as algolia from '@/server/services/algoliaService'
 import type { UserRole } from '@shared/types/roles'
 import type { Decimal } from '@prisma/client/runtime/library'
@@ -453,41 +454,60 @@ export async function recordAdvance(assetRequestId: string, data: RecordAdvanceI
   return serializeAdvance(advance)
 }
 
-export async function reconcileAdvance(id: string, data: ReconcileAdvanceInput, actorUid: string, actorRole: UserRole) {
-  const existing = await prisma.assetAdvance.findUnique({ where: { id }, select: { id: true, status: true } })
-  if (!existing) throw Object.assign(new Error('Advance not found.'), { status: 404 })
-  if (existing.status !== 'PENDING') {
-    throw Object.assign(new Error('This advance has already been resolved.'), { status: 409 })
-  }
-
-  const advance = await prisma.assetAdvance.update({
-    where: { id },
-    data: { status: 'RECONCILED', reconciledByUid: actorUid, reconciledAt: new Date(), notes: data.notes ?? undefined },
+/**
+ * [P1-08] (A1-OP-16/17) A pending advance is resolved once. The claim moves it only while it is still PENDING, so a
+ * second reconcile or write-off (a double click, or two people at once) is refused and cannot overwrite the first.
+ */
+async function resolveAdvance(
+  id: string,
+  status: 'RECONCILED' | 'WRITTEN_OFF',
+  notes: string | undefined,
+  actorUid: string,
+  idempotency?: IdempotencyContext,
+) {
+  return runFinancialTransaction({ actorUid, idempotency }, async (tx) => {
+    const claim = await tx.assetAdvance.updateMany({
+      where: { id, status: 'PENDING' },
+      data: { status, reconciledByUid: actorUid, reconciledAt: new Date(), notes },
+    })
+    if (claim.count !== 1) {
+      const existing = await tx.assetAdvance.findUnique({ where: { id }, select: { status: true } })
+      if (!existing) throw new FinancialError('NOT_FOUND', 404, 'Advance not found.')
+      throw new FinancialError(
+        'STATE_CONFLICT', 409, 'This advance has already been resolved.', { status: existing.status },
+      )
+    }
+    return serializeAdvance(await tx.assetAdvance.findUniqueOrThrow({ where: { id } }))
   })
-  await auditService.log({
-    action: 'assetAdvance.reconcile', entityType: 'AssetAdvance', entityId: advance.id,
-    actorUid, actorRole, metadata: { after: { notes: data.notes } },
-  })
-  return serializeAdvance(advance)
 }
 
-export async function writeOffAdvance(id: string, data: WriteOffAdvanceInput, actorUid: string, actorRole: UserRole) {
-  const existing = await prisma.assetAdvance.findUnique({ where: { id }, select: { id: true, status: true } })
-  if (!existing) throw Object.assign(new Error('Advance not found.'), { status: 404 })
-  if (existing.status !== 'PENDING') {
-    throw Object.assign(new Error('This advance has already been resolved.'), { status: 409 })
+export async function reconcileAdvance(
+  id: string, data: ReconcileAdvanceInput, actorUid: string, actorRole: UserRole,
+  options: { idempotency?: IdempotencyContext } = {},
+) {
+  const advance = await resolveAdvance(id, 'RECONCILED', data.notes ?? undefined, actorUid, options.idempotency)
+  if (!options.idempotency?.replayed) {
+    await auditService.log({
+      action: 'assetAdvance.reconcile', entityType: 'AssetAdvance', entityId: id,
+      actorUid, actorRole, metadata: { after: { notes: data.notes } },
+    })
   }
+  return advance
+}
 
-  const advance = await prisma.assetAdvance.update({
-    where: { id },
-    data: { status: 'WRITTEN_OFF', reconciledByUid: actorUid, reconciledAt: new Date(), notes: data.notes ?? undefined },
-  })
-  await auditService.log({
-    action: 'assetAdvance.writeOff', entityType: 'AssetAdvance', entityId: advance.id,
-    actorUid, actorRole, metadata: { after: { notes: data.notes } },
-  })
-  logger.info({ event: 'assetAdvance.writeOff', advanceId: advance.id, actorUid })
-  return serializeAdvance(advance)
+export async function writeOffAdvance(
+  id: string, data: WriteOffAdvanceInput, actorUid: string, actorRole: UserRole,
+  options: { idempotency?: IdempotencyContext } = {},
+) {
+  const advance = await resolveAdvance(id, 'WRITTEN_OFF', data.notes ?? undefined, actorUid, options.idempotency)
+  if (!options.idempotency?.replayed) {
+    await auditService.log({
+      action: 'assetAdvance.writeOff', entityType: 'AssetAdvance', entityId: id,
+      actorUid, actorRole, metadata: { after: { notes: data.notes } },
+    })
+    logger.info({ event: 'assetAdvance.writeOff', advanceId: id, actorUid })
+  }
+  return advance
 }
 
 export async function listAdvances(filters: { assetRequestId?: string; status?: string } = {}) {

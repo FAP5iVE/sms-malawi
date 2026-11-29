@@ -1,31 +1,30 @@
 # Finance hardening: carry-over guide
 
-For the chat that continues this work from **P1-07**. Written 2026-11-28 by the chat that did P1-05 and P1-06.
+For the chat that continues this work from **P1-10**. Written 2026-11-28 by the chat that did P1-05 and P1-06; §1 updated 2026-11-29 after P1-09.
+P1-07 to P1-09 are done: where §2 and §8 speak of them, `IMPLEMENTATION-LOG.md` is the record.
 Read it all before touching code. `IMPLEMENTATION-LOG.md` and `DECISIONS.md` are the detailed record; if this guide and the plan
 (Parts 1 to 6) disagree, the plan wins.
 
 ## 0. First message for the owner to paste into the new chat
 
-> Continue the SMS Malawi finance hardening from P1-07.
+> Continue the SMS Malawi finance hardening from P1-10.
 > Repository: https://github.com/FAP5iVE/sms-malawi, branch `finance-hardening/p1-06-to-p1-13`.
 > First read `apps/web/docs/finance-hardening/CARRY-OVER.md` completely, then the files it lists, and follow it.
-> Implement P1-07 to P1-13 with their test files, one task and one commit at a time, then test all of P1 thoroughly at the end.
+> Implement P1-10 to P1-13 with their test files, one task and one commit at a time, then test all of P1 thoroughly at the end.
 > Commit and push to that branch. Never push or merge to main. Use the connected Neon database only as the guide describes, and do not change production.
 
-## 1. Where things stand (2026-11-28)
+## 1. Where things stand (2026-11-29)
 
 | Item | State |
 |---|---|
-| `main` (production) | `ac77473`. Latest migration applied in production: `20261126090000_journal_reversal_columns` (P1-04). |
-| P1-05 | Branch `finance-hardening/p1-05-journal-immutability`, commit `0607c6e`, pushed. Not merged. |
-| P1-06 | Branch `finance-hardening/p1-06-to-p1-13` (contains P1-05). Not merged. |
-| Integration suite | **Never shown green for P1-02 to P1-06.** Written, not run. |
+| `main` (production) | `921808b`, which contains P1-05 and P1-06. Latest migration applied in production: `20261127090000_financial_register`. |
+| P1-07 to P1-09 | Branch `finance-hardening/p1-06-to-p1-13`, one commit. Not merged. |
+| Integration suite | **Never shown green for P1-02 to P1-09.** Written, not run. |
 | Neon trial (rolled back) | Done for P1-05 only. |
-| Independent review | Done for P1-05. **Not done for P1-06.** |
-| Screens in a browser | Not tried for P1-06. |
-| Preview build | Success for P1-05 and for P1-06 (`6baf467`). |
+| Independent review | Done for P1-05. **Not done for P1-06 to P1-09.** |
+| Screens in a browser | Not tried for P1-06 to P1-09. |
 
-Next numbers: implementer decision **I-37**; migration folder timestamps after `20261127090000`.
+Next numbers: implementer decision **I-51**; migration folder timestamps after `20261128150000`.
 
 ## 2. The owner's instructions (standing)
 
@@ -48,7 +47,7 @@ All in `apps/web/docs/finance-hardening/`:
 2. `04-workflow-and-service-spec.md` §1 (transaction, claim, error and idempotency rules), §3, §4, §14, §15.
 3. `03-data-model-and-accounting-spec.md` §4, §14, §15 and the constraint, trigger and invariant lists.
 4. `05-permissions-and-ui-spec.md` §1 (needed for P1-10).
-5. `IMPLEMENTATION-LOG.md` (P1-01 to P1-06), `DECISIONS.md` (I-01 to I-36), `runbooks/backup-and-freeze.md`.
+5. `IMPLEMENTATION-LOG.md` (P1-01 to P1-09), `DECISIONS.md` (I-01 to I-50), `runbooks/backup-and-freeze.md`.
 
 The repository also has the earlier "hills" gates and rules (see §6). The owner asked for them to be remembered during implementation.
 
@@ -101,11 +100,11 @@ export default { root,
 
 `npx vitest run -c vitest.tmp.config.mts > out.txt`
 
-The suite is not green on `main`: **33 tests fail** there and on this branch (2071 pass, 2104 total after P1-06). Compare names, not counts:
+The suite is not green on `main`: **33 tests fail** there and on this branch (2185 pass, 2218 total after P1-09). Compare names, not counts:
 `grep -E '^ FAIL ' out.txt | sed -E 's/ [0-9]+ms$//' | sort -u`. Make the baseline list by running the same command on the branch **before** changing anything.
 
 **Types.** `node --max-old-space-size=4096 ./node_modules/typescript/bin/tsc --noEmit --incremental false`
-Baseline after P1-06: **1011 errors**, nearly all because the Prisma client is not generated. Compare the lists; every new line must be explained.
+Baseline after P1-09: **1030 errors**, nearly all because the Prisma client is not generated. Compare the lists; every new line must be explained.
 
 **Lint.** `npx eslint <changed files>` must be clean.
 
@@ -113,7 +112,7 @@ Baseline after P1-06: **1011 errors**, nearly all because the Prisma client is n
 other files: compare their output before and after. `pnpm hills:logic-diff --base origin/main` reports "needs review" for finance files; do not add allowlist entries.
 
 **SQL on a real database.** A local PostgreSQL 16 was available (`pg_ctlcluster 16 main start`; create a throwaway superuser and database). Check, as done before:
-1. all `prisma/migrations/*/migration.sql` apply in name order to an empty database (35 after P1-06);
+1. all `prisma/migrations/*/migration.sql` apply in name order to an empty database (37 after P1-09);
 2. each new migration runs twice without error and the data does not change;
 3. an old-shaped database with data upgrades correctly;
 4. every new constraint and trigger refuses what it should (direct SQL), including two sessions at once for locks and claims;
@@ -154,14 +153,14 @@ pnpm --filter web test:integration
 
 The task text in Part 6 §3 is the authority. The notes under each are the earlier chat's **design intentions, not implemented**; check them against the code.
 
-### P1-07 Posting exceptions and recovery worker
+### P1-07 Posting exceptions and recovery worker (done)
 - Migration (next part of M01): `posting_exceptions`. A partial unique index on a fingerprint while unresolved, so one problem is listed once.
 - Retry worker: takes register rows in `PENDING_POSTING` / `POSTING_FAILED` that carry a `postingPlan` and posts them with `postRegistered`; idempotent by source key;
   attempts, backoff, critical after N.
 - Legacy records with no journal entry are listed with automatic retry **off**: posting them is a historical repair that needs approval (P9, D-05).
 - List API and a small Finance banner ("N items need attention").
 
-### P1-08 Claims on every read-then-update
+### P1-08 Claims on every read-then-update (done)
 - Expense **approve** (claim, budget and journal in one transaction; `updateBudgetSpent` must accept the transaction) and **mark-paid**; library fine **pay**;
   `libraryWorkflowService.approveFineWaiver` (`PENDING → WAIVED`); `feeService.applyLatePenalties` (claim `late_penalty = 0`, lock with `job_runs`);
   `hrService` loan approve and disburse (+ `disbursedByUid`) and the `requestLoan` partial unique **UQ-16** (check the data first);
@@ -173,7 +172,7 @@ The task text in Part 6 §3 is the authority. The notes under each are the earli
 - The screens that call these need the same per-action key as payments (`actionKeyFor` / `releaseActionKey` in `lib/api-client.ts`).
 - Tests: concurrent double submit for each (**T-06**).
 
-### P1-09 Close the fine bypasses
+### P1-09 Close the fine bypasses (done)
 - `PATCH /library/fines/:id/clear` and `/finances/library-fines/:id/waive` answer 410 `GONE` with guidance; the clear route goes, `libraryService.clearFine` stays.
 - Same change in the screens: `useLibrary.ts` clear → "Send to Finance"; `LibraryFinesTab.tsx` Waive → "Request waiver" (`/library/fine-waivers`).
 
@@ -200,7 +199,7 @@ The task text in Part 6 §3 is the authority. The notes under each are the earli
 - Expired idempotency records are never deleted; nothing uploads financial evidence yet.
 - `postEntry` computes balance changes from lines read before its claim; nothing edits draft lines today.
 - Posting checks that an account exists, not that it is active (P2-01).
-- Decisions I-15 to I-36 await the owner's confirmation.
+- Decisions I-15 to I-50 await the owner's confirmation.
 
 ## 10. Thorough testing at the end of P1
 

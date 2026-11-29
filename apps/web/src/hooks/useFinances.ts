@@ -18,7 +18,7 @@ import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import type {
   ApiFinanceSummary, ApiInvoice, ApiExpense, ApiScholarship, ApiDebtsSummary,
   ApiStudentCredit, ApiFeeStructure, ApiStudentFeeCommitment, ApiBulkInvoiceResult,
-  ApiStudentBillingStandingResponse,
+  ApiStudentBillingStandingResponse, ApiPostingExceptionList,
 } from '@shared/types/api'
 import type {
   RecordPaymentInput, CreateExpenseInput, CreateBudgetInput,
@@ -27,7 +27,7 @@ import type {
   UpdateStudentFeeCommitmentInput, BulkGenerateInvoicesInput,
 } from '@shared/schemas/finance'
 import { toast } from 'sonner'
-import { apiFetch, ApiError, actionKeyFor, isKeyReuseError, newIdempotencyKey, queryKeys, releaseActionKey } from '@/lib/api-client'
+import { apiAction, apiFetch, ApiError, actionKeyFor, isKeyReuseError, newIdempotencyKey, queryKeys, releaseActionKey } from '@/lib/api-client'
 import { openPdfPreview, PdfPreviewError } from '@/lib/pdfPreview'
 
 export function useFinanceSummary(academicYear: string, term: number) {
@@ -282,12 +282,15 @@ export function useApproveExpense() {
   const qc = useQueryClient()
   return useMutation({
     meta: { successMessage: 'Expense approved', failureTitle: 'Could not approve expense' },
-    mutationFn: ({ expenseId, paidImmediately = true }: { expenseId: string; paidImmediately?: boolean }) =>
-      apiFetch<ApiExpense>(`/finances/expenses/${expenseId}/approve`, {
+    mutationFn: ({ expenseId, paidImmediately = true, budgetOverrideReason }: {
+      expenseId: string; paidImmediately?: boolean; budgetOverrideReason?: string
+    }) =>
+      apiAction<ApiExpense>(`expense-approve:${expenseId}`, `/finances/expenses/${expenseId}/approve`, {
         method: 'PATCH',
-        body:   JSON.stringify({ paidImmediately }),
+        body:   JSON.stringify({ paidImmediately, budgetOverrideReason }),
       }),
-    onSuccess: () => {
+    // [P1-08] Also after a refusal: "already approved" means this list is out of date.
+    onSettled: () => {
       qc.invalidateQueries({ queryKey: queryKeys.finances.all() })
       qc.invalidateQueries({ queryKey: queryKeys.finances.debts() })
     },
@@ -300,11 +303,23 @@ export function useMarkExpensePaid() {
   return useMutation({
     meta: { successMessage: 'Expense marked as paid', failureTitle: 'Could not mark the expense as paid' },
     mutationFn: (expenseId: string) =>
-      apiFetch<ApiExpense>(`/finances/expenses/${expenseId}/mark-paid`, { method: 'PATCH' }),
-    onSuccess: () => {
+      apiAction<ApiExpense>(`expense-paid:${expenseId}`, `/finances/expenses/${expenseId}/mark-paid`, { method: 'PATCH' }),
+    onSettled: () => {
       qc.invalidateQueries({ queryKey: queryKeys.finances.all() })
       qc.invalidateQueries({ queryKey: queryKeys.finances.debts() })
     },
+  })
+}
+
+/**
+ * [P1-07] Financial problems that need a person. The Finance page shows how many there are; the Control Centre
+ * (plan P8-04) will list them and act on them.
+ */
+export function usePostingExceptions() {
+  return useQuery({
+    queryKey: queryKeys.finances.postingExceptions(),
+    queryFn:  () => apiFetch<ApiPostingExceptionList>('/finances/exceptions?limit=1'),
+    refetchInterval: 60_000,
   })
 }
 

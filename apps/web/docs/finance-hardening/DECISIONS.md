@@ -136,3 +136,24 @@ Proposed, **not yet confirmed by the owner**. Each states the default taken so i
 | I-34 | The register's `occurredAt` becomes the journal entry date (X-14). A payment uses its `paidAt`, which is still the time of recording; business dates entered by people arrive with the P3 and P4 posting rules. | `financialRegisterService.ts` |
 | I-35 | A reversal of an entry made before the register existed is registered without `reversalOfId`; the journal's own once-only rule (UQ-02) still applies. | `financialRegisterService.ts` |
 | I-36 | The screen keeps one key per invoice in the browser session until the server confirms the payment. If the key turns out to be used by an earlier, different payment, the screen reloads finance data and asks the user to check before recording again. | `api-client.ts`, `useFinances.ts` |
+
+## 7. Implementer choices made in P1-07 to P1-09
+
+Proposed, **not yet confirmed by the owner**. Each states the default taken so it can be reversed.
+
+| ID | Choice | Where it applies |
+|---|---|---|
+| I-37 | The queue and the retry worker are in one new file the plan does not list, so the register service stays free of scheduling and listing. | `postingRecoveryService.ts` |
+| I-38 | `acknowledgedByUid` and `acknowledgedAt` are added beyond the specification. An ACCEPTED problem is never listed again (and its row is not retried); a RESOLVED one is listed again if it is still there. Resolving needs a note. | migration, service |
+| I-39 | Automatic retry stops after 5 failures, with waits of 15, 60, 360 and 1440 minutes; `postingAttempts` counts failures only. "Retry now" stays possible. A retry that fails again answers 200 with `posted: false`, because the failure was recorded. | service, route |
+| I-40 | Records with no journal entry are listed, never posted. They are matched by the reference the old code built (fee payments also by amount, since payments on one invoice share it). An item closes itself when the record is covered. If one kind has more than 2,000, nothing of that kind is closed. | service |
+| I-41 | The check runs with the daily tasks (04:00 UTC), at most once per hour. There is no "scan now" endpoint, so the first listing appears after the next daily run. | cron, service |
+| I-42 | Until P1-10 the routes use role lists that follow Part 5 §1.3: Admin, High Rank and Finance read; Finance and High Rank act. The banner counts everything unresolved. | `routes/finances.ts`, `finances/page.tsx` |
+| I-43 | Expense approval and mark-paid are all or nothing: if the entry cannot be posted the action is refused. A zero amount books nothing. Mark-paid of an expense that is not approved answers 409 (was 400). | `expenseApprovalService.ts` |
+| I-44 | A budget line covers an expense when year and category match and its term is the expense's or full-year. More than one: refused. None: refused unless High Rank (or the super user) gives a reason of 1 to 500 characters, audited in the same transaction; no line moves. The Approvals Hub cannot give a reason. | `budgetService.ts`, `ExpensesTab.tsx` |
+| I-45 | Fine payment moved from the route into `libraryWorkflowService` (DR 1000, CR 4300, as before). P6 replaces the posting rule. | service |
+| I-46 | Late penalties: one transaction per invoice; one run per school day, shared by the cron and the single-task route; a failed run gives the day back; the count is of penalties actually applied. | `feeService.ts`, `latePenaltiesJob.ts` |
+| I-47 | A loan request locks the staff row, which also stops two PENDING requests; UQ-16 covers APPROVED, DISBURSED and REPAYING. The approver may also disburse (segregation of duties is P1-10). No new upper limit on repayments (P5-06). Loans and advances still post nothing to the ledger. | `hrService.ts`, migration |
+| I-48 | Idempotency keys: expense approve and mark-paid, fine pay, waiver approve, payroll lock and rollback, loan approve, disburse and repay, advance reconcile and write-off. Other steps rely on their claims. The Approvals Hub calls without keys. A key kept after a lost answer can replay an old lock result if the run was rolled back since, in the same browser session. | routes, hooks |
+| I-49 | Payroll register events are `RECOGNITION:vN` and `REVERSAL:vN`; a run locked before the register is reversed as `REVERSAL:{entryId}`. Discarding a stuck run is unchanged. | `payrollApprovalService.ts` |
+| I-50 | The two closed fine routes keep their permission checks and answer 410 naming the replacement. "Send to Finance" shows instructions and records nothing. | routes, library screens |

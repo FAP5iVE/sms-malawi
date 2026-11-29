@@ -1264,6 +1264,36 @@ enum IdempotencyStatus {
   FAILED
 }
 
+enum PostingExceptionKind {
+  MISSING_JOURNAL
+  POSTING_FAILED
+  UNBALANCED_ENTRY
+  DUPLICATE_SOURCE
+  ORPHAN_SOURCE
+  LEDGER_CACHE_MISMATCH
+  SUBLEDGER_MISMATCH
+  INVARIANT_VIOLATION
+  STALE_COMMITMENT
+  UNMATCHED_RECEIPT
+  EVIDENCE_MISSING
+  PERIOD_BLOCKED
+  JOB_FAILURE
+}
+
+enum PostingExceptionSeverity {
+  INFO
+  WARNING
+  ERROR
+  CRITICAL
+}
+
+enum PostingExceptionStatus {
+  OPEN
+  ACKNOWLEDGED
+  RESOLVED
+  ACCEPTED
+}
+
 enum FinancialEvidenceKind {
   RECEIPT
   BANK_SLIP
@@ -1349,6 +1379,32 @@ model JobRun {
 
   @@unique([jobName, windowKey])
   @@map("job_runs")
+}
+
+// [P1-07] A financial problem that needs a person (plan Part 3 §4.3). One unresolved row per problem: the database
+// holds a partial unique index on `fingerprint` for OPEN and ACKNOWLEDGED rows (migration only; Prisma cannot
+// declare it). `sourceType`/`sourceId` name the record concerned.
+model PostingException {
+  id                String                   @id @default(cuid())
+  kind              PostingExceptionKind
+  severity          PostingExceptionSeverity
+  sourceType        String
+  sourceId          String
+  fingerprint       String
+  detail            Json                     @default("{}")
+  status            PostingExceptionStatus   @default(OPEN)
+  autoRetry         Boolean                  @default(false)
+  detectedAt        DateTime                 @default(now())
+  acknowledgedByUid String?
+  acknowledgedAt    DateTime?
+  resolvedByUid     String?
+  resolvedAt        DateTime?
+  resolutionNote    String?
+
+  @@index([fingerprint])
+  @@index([status, severity])
+  @@index([sourceType, sourceId])
+  @@map("posting_exceptions")
 }
 
 // Append-only in the database (TRG-06): the only change ever allowed is setting `supersededById` once.
@@ -1903,10 +1959,14 @@ model StaffLoan {
   approvedByUid   String?
   approvedAt      DateTime?
   disbursedAt     DateTime?
+  // [P1-08] Who released the money (X-38).
+  disbursedByUid  String?
   createdAt       DateTime     @default(now())
   updatedAt       DateTime     @updatedAt
 
   @@index([staffId])
+  // UQ-16, one active loan per staff member, is a partial unique index declared in migration
+  // 20261128150000_staff_loan_claims (Prisma cannot declare it).
   @@map("staff_loans")
 }
 

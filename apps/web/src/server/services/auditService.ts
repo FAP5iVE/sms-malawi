@@ -183,6 +183,14 @@ export const ACTION_SEVERITY: Readonly<Record<string, Severity>> = {
   'finance.expense_created':      SEVERITY.MEDIUM,
   'finance.expense_approved':     SEVERITY.HIGH,
   'finance.expense_rejected':     SEVERITY.HIGH,
+  'finance.expense_paid':         SEVERITY.HIGH,
+  'finance.expense_budget_overridden': SEVERITY.CRITICAL,
+
+  // ── Finance — posting exceptions and recovery (Finance Hardening Plan P1-07)
+  'finance.posting_retried':      SEVERITY.HIGH,
+  'finance.exception_acknowledged':SEVERITY.MEDIUM,
+  'finance.exception_resolved':   SEVERITY.HIGH,
+  'finance.exception_accepted':   SEVERITY.CRITICAL,
 
   // ── Finance — v2 rollout flags (Finance Hardening Plan D-28 / P0-03)
   'finance.flag_proposed':        SEVERITY.HIGH,
@@ -482,10 +490,14 @@ export function createDiff(
  *     metadata: { context: { classId, term, academicYear } },
  *   })
  */
-export async function log(entry: AuditEntry): Promise<void> {
+export async function log(
+  entry: AuditEntry,
+  // [P1-08] Pass the caller's transaction when the entry must exist if, and only if, the change does.
+  db: Pick<Prisma.TransactionClient, 'auditLog'> = prisma,
+): Promise<void> {
   noteEntries(1)
   await trackWrite(
-    prisma.auditLog.create({
+    db.auditLog.create({
       data: {
         action:     entry.action,
         entityType: entry.entityType,

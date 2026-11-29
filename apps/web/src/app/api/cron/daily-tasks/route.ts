@@ -33,6 +33,7 @@ import { overdueLibraryJob } from '@/server/jobs/overdueLibraryJob'
 import { runRiskAssessmentJob } from '@/server/services/riskJob'
 import * as settingsService from '@/server/services/settingsService'
 import * as hrService from '@/server/services/hrService'
+import { runPostingRecovery } from '@/server/services/postingRecoveryService'
 import { SETTING_KEYS } from '@shared/types/settings'
 import * as Sentry from '@sentry/nextjs'
 
@@ -79,6 +80,8 @@ export async function GET() {
         await runTask('contract-alerts', contractExpiryJob),
         await runTask('installment-check', dailyInstallmentCheckJob),
         await runTask('late-penalties', dailyLatePenaltiesJob),
+        // [P1-07] Post what is still waiting for the ledger, and list money records that have no journal entry.
+        await runTask('posting-recovery', () => runPostingRecovery()),
         await runTask('risk-detection', () => runRiskAssessmentJob(academicTerm, academicYear)),
         // Leave: staff whose approved leave has ended go back to ACTIVE (and
         // those whose leave starts today go ON_LEAVE); on 1 January this also

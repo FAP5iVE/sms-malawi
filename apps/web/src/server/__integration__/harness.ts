@@ -189,6 +189,27 @@ function makeClient(url: string): PrismaClient {
   })
 }
 
+/**
+ * [P1-08] The app's unit of work sets its own transaction limits (10 s to start, 20 s to finish), which override the
+ * test client's. This wraps a client so those transactions get the same allowance as every other test transaction:
+ * a payroll lock is some twenty statements, each a network round trip from the machine running the tests.
+ */
+export function patient(client: PrismaClient): PrismaClient {
+  return new Proxy(client, {
+    get(target, prop) {
+      const value = (target as unknown as Record<string | symbol, unknown>)[prop]
+      if (prop === '$transaction') {
+        return (work: unknown, options?: object) =>
+          (value as (...a: unknown[]) => unknown).call(
+            target, work,
+            typeof work === 'function' ? { ...options, maxWait: 30_000, timeout: 120_000 } : options,
+          )
+      }
+      return typeof value === 'function' ? (value as (...a: unknown[]) => unknown).bind(target) : value
+    },
+  })
+}
+
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms))
 
 /** Wake a suspended compute: retry a trivial query until the server answers (or give up after `ms`). */

@@ -455,6 +455,81 @@ Remains / open questions:
 - Neon rolled-back trial of this migration, as done for P1-05.
 - Before merging, follow the runbook (§2, §2a, §2b): merging applies the migrations to production.
 
+### P1-07 Posting exceptions and recovery worker  (2026-11-29)
+Status: **code done; unit-tested; the SQL proven on local Postgres 16; the integration cases are written but NOT run; no Neon trial; no independent review.**
+Branch `finance-hardening/p1-06-to-p1-13`. P1-07, P1-08 and P1-09 are **one commit** (owner's instruction of 2026-11-28). Not merged. **Needs `prisma generate`.**
+What was done:
+- **Migration `20261128090000_posting_exceptions`** (next part of M01; one transaction, additive, safe to run twice): three enum types, table
+  `posting_exceptions`, one unresolved row per fingerprint (partial unique index), a closed row names who and when, an accepted row has a note. No row is written.
+- **`services/postingRecoveryService.ts`** (new): the queue (list, acknowledge, resolve or accept); "Retry now" and a worker for register rows in
+  `PENDING_POSTING` / `POSTING_FAILED` with a stored posting plan (5 attempts, waits of 15, 60, 360 and 1440 minutes, then CRITICAL); a check that **lists**
+  payments, expenses, expense settlements, paid fines and locked payroll runs with no journal entry. Nothing is posted for those (P9, D-05).
+- Routes: `GET /finances/exceptions`, `POST /finances/exceptions/:id/acknowledge` and `/resolve`, `POST /finances/transactions/:id/retry-posting`.
+- The daily cron runs `posting-recovery`; `runJobOnce` (in `financialUnitOfWork.ts`) stops overlapping runs.
+- Screen: the Finance page shows "N items need attention", by kind, to Finance, Admin and High Rank. Nothing when there is none.
+Decisions: I-37 to I-42. Not done by design: the list screen and its actions (Control Centre, P8-04); other exception kinds (P1-13 onward).
+
+### P1-08 Claims on every read-then-update  (2026-11-29)
+Status: as P1-07.
+What was done:
+- **Migration `20261128150000_staff_loan_claims`** (additive, one transaction, safe to run twice): `staff_loans.disbursedByUid` and **UQ-16** (one
+  APPROVED, DISBURSED or REPAYING loan per staff member). It **stops, changing nothing**, if a staff member already has two.
+- Expense **approve**: claim, budget, register row, journal entry and (for an override) the audit row in one transaction. **Mark paid**: one transaction.
+  A posting failure now refuses the action; before, the record changed and the entry was silently missing.
+- **Budget guard**: more than one covering budget line is `AMBIGUOUS_BUDGET`; none is `NO_BUDGET` unless High Rank gives a reason. The Expenses tab asks
+  High Rank for it.
+- Library **fine payment** moved into `libraryWorkflowService.payLibraryFine` (claim and posting together). Waiver request, approval and rejection are claims.
+- **Late penalties**: one transaction per invoice with a claim, once per school day (`job_runs`).
+- **Payroll** submit, approve, return: claims. Lock and rollback: register rows `RECOGNITION:vN` / `REVERSAL:vN` with the journal entry in the same transaction.
+- **Staff loans**: request (staff row locked), approve, reject, disburse, repay. **Asset advances**: reconcile and write off.
+- Routes answer refusals with their status, message and code. The money actions listed in I-48 take an `Idempotency-Key`; their screens send one per
+  record (`apiAction` in `lib/api-client.ts`) and reload after a refusal.
+Decisions: I-43 to I-49.
+Behaviour changes to expect: mark-paid of an expense that is not approved answers 409 (was 400); an approval with two covering budget lines or none is
+refused; disbursing records who did it; a second daily penalty run does nothing.
+
+### P1-09 Fine bypasses closed  (2026-11-29)
+Status: as P1-07.
+What was done:
+- `PATCH /library/fines/:id/clear` and `PATCH /finances/library-fines/:id/waive` answer **410 `GONE`** with guidance. `libraryService.clearFine` is kept, unused by routes.
+- Library ledger: "Mark paid" became **Send to Finance**; "Waive" became **Request waiver**. Finance's library fines tab: "Request waiver".
+- A fine now becomes PAID only through the guarded pay route, and WAIVED only through an approved waiver request.
+Decisions: I-50.
+
+### P1-07 to P1-09 files and verification  (2026-11-29)
+Files: both migration folders; `prisma/schema.prisma`; services `postingRecoveryService` (new), `auditService`, `budgetService`, `expenseApprovalService`,
+`libraryWorkflowService`, `feeService`, `payrollApprovalService`, `hrService`, `assetService`, `approvals/hrAdapters`; `lib/financialUnitOfWork`;
+`jobs/latePenaltiesJob`; routes `finances`, `library`, `payroll`, `hr`, `assets`, cron `daily-tasks`; `lib/api-client`; hooks `useFinances`, `useLibrary`,
+`usePayroll`, `useHR`, `useAssets`; screens `finances/page`, `library/page`, `ExpensesTab`, `LibraryFinesTab`, `MyLibrary`; shared `schemas/finance` and
+`types/api`; tests (new: `postingRecoveryService`, `financeClaims`, `financeClaimRoutes`, `ExpensesTab.budgetOverride`, `financeClaims.itest`; updated:
+`approvalParity`, `payrollApprovalService.lockBalance`, `feeService.money`, `actionKeys`; `harness.ts` gains `patient()`); these documents.
+Verification:
+- Unit: **33 failed, 2185 passed (2218)**, run with a throwaway config without the setup file. The failing test names are the same as before this work.
+  114 tests added. Removing six key guards one at a time made at least one test fail each time.
+- eslint clean on the changed files under `apps/web` (the two files in `packages/shared` are outside its base path). `tsc`: 1030 errors against 1006
+  before (25 new, 1 gone); all new ones are missing Prisma types or implicit `any` that follows from them. The check also found two audit entries with the
+  wrong metadata shape in the new service; fixed.
+- `finance:baseline:test`, `hills:test`, `hills:contrast` pass. `hills:ratchets` output is unchanged. `hills:inventory:check` failed before and now also lists
+  the screens and hooks changed here (not regenerated). `hills:logic-diff` flags the finance files (expected; no allowlist entry added).
+- Local Postgres 16: all 37 migration folders apply to an empty database; both new ones run twice; data in the old shape upgrades unchanged; the UQ-16 guard
+  stops on duplicate loans and leaves no column or index; the new constraints refuse bad SQL; two sessions behaved as intended for loan approval, row
+  claims, repayments, the staff lock, listing the same problem and the job claim; the missing-journal queries, run from the real service, listed exactly the
+  expected records. `schema.prisma` agrees with the database for the new table, enums and column.
+- **Not run:** the integration suite (including `financeClaims.itest.ts`, 24 cases, with **T-06**); anything through a real Prisma client; the screens in a browser.
+Production, read-only, 2026-11-29 (nothing written):
+- Migrations through `20261127090000_financial_register` are applied (P1-05 and P1-06 are in `main`).
+- No staff member has two active loans. Accounts 1000, 2000, 2100, 4300, 5000, 5100, 5200, 5300 and 5900 exist and are active.
+- **2026/2027 PROCUREMENT term 1 is covered by 3 budget lines**, so such approvals will be refused until one line remains.
+- The missing-journal queries find **69 paid library fines (MWK 199,350.00)** and **6 fee payments (MWK 1,355,400.00)**; no expense or payroll run. No
+  entry on account 4300 exists. Five payments have no entry; one (`cmuml84x300d1ig6or6ywygy1`, 210,500) has an entry still in DRAFT. They include
+  `cmwwtsqgj0001jp07bhd9jid1` (97,900) and `cmwwuwtub0001jn07eekpslkv` (200,000). The Finance banner will show these after the first run.
+Remains / open questions:
+- **Run the integration suite** on the `itest-harness` branch (it covers P1-02 to P1-09) and record the result here.
+- Neon rolled-back trial of the two new migrations; independent review of P1-06 to P1-09; screen check on the preview.
+- Only the library role holds `finance.waiveFine` and `library.waiveFine`, and nobody approves their own request: a waiver needs a second library-role
+  person or the super user. Until P1-10 the library role can also record a fine payment through the Finance route.
+- Before merging, follow the runbook (§2 and §2c): merging applies the migrations to production.
+
 ### Next in order
-P1-07 Posting exceptions and recovery worker, then P1-08 to P1-13, on the same branch (see `CARRY-OVER.md`). By the owner's instruction of
-2026-11-27, the rest of P1 is implemented first and tested thoroughly together at the end of P1; P1-05 and P1-06 have not passed the integration suite.
+P1-10 Permission alignment, then P1-11 to P1-13, on the same branch (see `CARRY-OVER.md`). Work stopped after P1-09 to wait for the owner's instructions
+(2026-11-28). The integration suite has not been shown fully green for P1-02 to P1-09.

@@ -28,12 +28,14 @@
  *   caller (finances.ts's expense-approval handler) already passes
  *   `expense.category`, which has always been an ExpenseCategory, so this
  *   is a tightening of an already-correct call, not a behaviour change.
+ * [P1-08] updateBudgetSpent() now runs in the approval's transaction and charges exactly one line.
  * [DEPENDS ON]: apps/web/prisma/schema.prisma (Budget.category enum)
  */
 
 import 'server-only'
 import { prisma } from '@/lib/prisma'
-import type { ExpenseCategory } from '@prisma/client'
+import type { ExpenseCategory, Prisma } from '@prisma/client'
+import { FinancialError } from '@/server/lib/financialUnitOfWork'
 import type { CreateBudgetInput } from '@shared/schemas/finance'
 
 export async function createBudget(data: CreateBudgetInput, actorUid: string) {
@@ -113,13 +115,45 @@ export async function getBudgetVsActual(academicYear: string, term?: number) {
   })
 }
 
+/**
+ * [P1-08] Record an approved expense against its budget, inside the approval's transaction (A1-F6, A2-PH1-3).
+ * Exactly one budget line may cover the expense: same academic year and category, for the expense's term or for the
+ * full year. Several lines → AMBIGUOUS_BUDGET (the amount is never counted on all of them). None → NO_BUDGET, unless
+ * a High Rank override reason is given, and then no budget line moves. Choosing the exact line arrives with P4-01.
+ */
 export async function updateBudgetSpent(
-  category: ExpenseCategory,
-  academicYear: string,
-  amount: number,
-) {
-  await prisma.budget.updateMany({
-    where: { academicYear, category },
-    data: { spent: { increment: amount } },
+  tx: Prisma.TransactionClient,
+  expense: { category: ExpenseCategory; academicYear: string; term: number; amount: Prisma.Decimal | number },
+  options: { overrideReason?: string } = {},
+): Promise<{ budgetId: string | null }> {
+  const matches = await tx.budget.findMany({
+    where: {
+      academicYear: expense.academicYear,
+      category: expense.category,
+      OR: [{ term: expense.term }, { term: null }],
+    },
+    select: { id: true, department: true, term: true },
+    orderBy: { id: 'asc' },
   })
+  const wanted = `${expense.category.toLowerCase()} in ${expense.academicYear}, term ${expense.term}`
+  if (matches.length > 1) {
+    throw new FinancialError(
+      'AMBIGUOUS_BUDGET', 422,
+      `${matches.length} budget lines cover ${wanted}, so the expense cannot be charged to one of them. `
+        + 'Leave one budget line for this category and period, then approve again.',
+      { budgets: matches },
+    )
+  }
+  const budget = matches[0]
+  if (!budget) {
+    if (options.overrideReason) return { budgetId: null }
+    throw new FinancialError(
+      'NO_BUDGET', 422,
+      `There is no budget for ${wanted}. Create the budget first, or High Rank can approve it from `
+        + 'Finances → Expenses with a reason.',
+      { category: expense.category, academicYear: expense.academicYear, term: expense.term },
+    )
+  }
+  await tx.budget.update({ where: { id: budget.id }, data: { spent: { increment: expense.amount } } })
+  return { budgetId: budget.id }
 }

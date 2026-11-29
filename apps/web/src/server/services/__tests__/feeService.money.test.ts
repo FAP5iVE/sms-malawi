@@ -292,22 +292,64 @@ describe('recordPayment', () => {
 
 // ─────────────────────────────────────────────────────────────────────────────
 describe('applyLatePenalties', () => {
+  /** The transaction one invoice is penalised in. */
+  const penaltyTx = (invoice: unknown, claimed = 1) => ({
+    $queryRaw: vi.fn(async () => []),
+    invoice: {
+      findFirst: vi.fn(async () => invoice),
+      updateMany: vi.fn(async () => ({ count: claimed })),
+      findUniqueOrThrow: vi.fn(async () => ({ id: 'inv1', status: 'OVERDUE', balance: dec('350.00') })),
+    },
+    invoiceLineItem: { create: vi.fn() },
+  })
+  const run = (tx: ReturnType<typeof penaltyTx>) =>
+    h.prisma.$transaction.mockImplementationOnce((async (fn: (t: unknown) => unknown) => fn(tx)) as never)
+  const late = { id: 'inv1', balance: dec('333.33') }
+
   it('the penalty is rounded to the cent and the same figure goes into every column', async () => {
     // 5% of 333.33 = 16.6665 -> 16.67
-    h.prisma.invoice.findMany.mockResolvedValue([{ id: 'inv1', balance: dec('333.33') }])
-    h.prisma.invoice.update.mockResolvedValue({ id: 'inv1', status: 'OVERDUE', balance: dec('350.00') })
-    const tx = {
-      invoice: { update: vi.fn().mockResolvedValue({ id: 'inv1', status: 'OVERDUE', balance: dec('350.00') }) },
-      invoiceLineItem: { create: vi.fn() },
-    }
-    h.prisma.$transaction.mockImplementationOnce((async (fn: (t: unknown) => unknown) => fn(tx)) as never)
-    await applyLatePenalties(0.05)
-    const bump = tx.invoice.update.mock.calls[0]![0].data
-    expect(String(bump.latePenalty.increment)).toBe('16.67')
-    expect(String(bump.totalAmount.increment)).toBe('16.67')
-    expect(String(bump.balance.increment)).toBe('16.67')
+    h.prisma.invoice.findMany.mockResolvedValue([{ id: 'inv1' }])
+    const tx = penaltyTx(late)
+    run(tx)
+    await expect(applyLatePenalties(0.05)).resolves.toBe(1)
+    const bump = (tx.invoice.updateMany.mock.calls[0] as unknown as [{ data: Record<string, { increment: unknown }> }])[0].data
+    expect(String(bump.latePenalty!.increment)).toBe('16.67')
+    expect(String(bump.totalAmount!.increment)).toBe('16.67')
+    expect(String(bump.balance!.increment)).toBe('16.67')
     const line = tx.invoiceLineItem.create.mock.calls[0]![0].data
     expect(String(line.amount)).toBe('16.67')
     expect(String(line.balance)).toBe('16.67')
+  })
+
+  it('claims the invoice only while it has no penalty, still owes money and is unpaid', async () => {
+    h.prisma.invoice.findMany.mockResolvedValue([{ id: 'inv1' }])
+    const tx = penaltyTx(late)
+    run(tx)
+    await applyLatePenalties(0.05)
+    expect(tx.invoice.updateMany).toHaveBeenCalledWith(expect.objectContaining({
+      where: expect.objectContaining({
+        id: 'inv1', latePenalty: { equals: 0 }, balance: { gt: 0 }, status: { in: ['UNPAID', 'PARTIAL'] },
+      }),
+    }))
+  })
+
+  it.each([
+    ['was paid or penalised meanwhile', null, 1],
+    ['loses the claim', late, 0],
+  ])('an invoice that %s gets no penalty line and is not counted', async (_name, invoice, claimed) => {
+    h.prisma.invoice.findMany.mockResolvedValue([{ id: 'inv1' }])
+    const tx = penaltyTx(invoice, claimed)
+    run(tx)
+    await expect(applyLatePenalties(0.05)).resolves.toBe(0)
+    expect(tx.invoiceLineItem.create).not.toHaveBeenCalled()
+  })
+
+  it('one invoice that fails does not stop the others, and the run still reports failure', async () => {
+    h.prisma.invoice.findMany.mockResolvedValue([{ id: 'inv0' }, { id: 'inv1' }])
+    h.prisma.$transaction.mockImplementationOnce((async () => { throw new Error('boom') }) as never)
+    const tx = penaltyTx(late)
+    run(tx)
+    await expect(applyLatePenalties(0.05)).rejects.toThrow(/1 of 2 invoices could not be updated \(1 were\)/)
+    expect(tx.invoiceLineItem.create).toHaveBeenCalledTimes(1)
   })
 })

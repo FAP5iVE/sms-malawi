@@ -17,7 +17,7 @@ import type {
   RecordAdvanceInput, ReconcileAdvanceInput, WriteOffAdvanceInput,
 } from '@shared/schemas/assets'
 import type { ApiAsset, ApiAssetAssignment, ApiAssetRequest, ApiAssetAdvance } from '@shared/types/api'
-import { apiFetch, queryKeys } from '@/lib/api-client'
+import { apiAction, apiFetch, queryKeys } from '@/lib/api-client'
 
 export interface ApiInventoryStats {
   byCategory: { category: string; count: number; totalQuantity: number }[]
@@ -235,8 +235,8 @@ export function useReconcileAdvance() {
   return useMutation({
     meta: { successMessage: 'Advance reconciled', failureTitle: 'Could not reconcile the advance' },
     mutationFn: ({ id, data }: { id: string; data: ReconcileAdvanceInput }) =>
-      apiFetch(`/assets/advances/${id}/reconcile`, { method: 'PATCH', body: JSON.stringify(data) }),
-    onSuccess: () => qc.invalidateQueries({ queryKey: queryKeys.assets.all() }),
+      apiAction(`advance-reconcile:${id}`, `/assets/advances/${id}/reconcile`, { method: 'PATCH', body: JSON.stringify(data) }),
+    onSettled: () => qc.invalidateQueries({ queryKey: queryKeys.assets.all() }),
   })
 }
 
@@ -245,7 +245,7 @@ export function useWriteOffAdvance() {
   return useMutation({
     meta: { successMessage: 'Advance written off', failureTitle: 'Could not write off the advance' },
     mutationFn: ({ id, data }: { id: string; data: WriteOffAdvanceInput }) =>
-      apiFetch(`/assets/advances/${id}/write-off`, { method: 'PATCH', body: JSON.stringify(data) }),
-    onSuccess: () => qc.invalidateQueries({ queryKey: queryKeys.assets.all() }),
+      apiAction(`advance-write-off:${id}`, `/assets/advances/${id}/write-off`, { method: 'PATCH', body: JSON.stringify(data) }),
+    onSettled: () => qc.invalidateQueries({ queryKey: queryKeys.assets.all() }),
   })
 }

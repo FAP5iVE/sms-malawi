@@ -26,6 +26,8 @@
 import { Router } from 'express'
 import { verifyAuth } from '@/lib/verifyAuth'
 import { requirePermission } from '@/server/middleware/verifyPermission'
+import { idempotent } from '@/server/middleware/idempotency'
+import { financialIdempotency, replayAwareStatus } from '@/server/lib/financialUnitOfWork'
 import { prisma } from '@/lib/prisma'
 import {
   CreateAssetSchema, UpdateAssetSchema, MarkAssetConditionSchema, DisposeAssetSchema,
@@ -34,6 +36,7 @@ import {
   RecordAdvanceSchema, ReconcileAdvanceSchema, WriteOffAdvanceSchema,
 } from '@shared/schemas/assets'
 import * as assetService from '@/server/services/assetService'
+import { sendError } from '@/server/lib/sendError'
 
 export const assetsRouter = Router()
 
@@ -126,24 +129,40 @@ assetsRouter.post('/requests/:id/advances', verifyAuth, requirePermission('asset
     return res.status(201).json(await assetService.recordAdvance(requestId, parsed.data, req.user.uid, req.user.role))
   })
 
-assetsRouter.patch('/advances/:id/reconcile', verifyAuth, requirePermission('assets.manageAdvances'),
+assetsRouter.patch('/advances/:id/reconcile', verifyAuth, requirePermission('assets.manageAdvances'), idempotent(),
   async (req, res) => {
     if (!req.user) return res.status(401).json({ error: 'Not authenticated.' })
     const advanceId = getRequiredRouteParam(req.params.id)
     if (!advanceId) return res.status(400).json({ error: 'Advance id is required.' })
     const parsed = ReconcileAdvanceSchema.safeParse(req.body)
     if (!parsed.success) return res.status(400).json({ errors: parsed.error.flatten() })
-    return res.json(await assetService.reconcileAdvance(advanceId, parsed.data, req.user.uid, req.user.role))
+    try {
+      const idempotency = await financialIdempotency(req, 'asset.advance_reconcile')
+      const advance = await assetService.reconcileAdvance(
+        advanceId, parsed.data, req.user.uid, req.user.role, { idempotency },
+      )
+      return res.status(replayAwareStatus(res, idempotency)).json(advance)
+    } catch (err) {
+      return sendError(res, err, { tags: { module: 'assets', route: 'advance-reconcile' } })
+    }
   })
 
-assetsRouter.patch('/advances/:id/write-off', verifyAuth, requirePermission('assets.manageAdvances'),
+assetsRouter.patch('/advances/:id/write-off', verifyAuth, requirePermission('assets.manageAdvances'), idempotent(),
   async (req, res) => {
     if (!req.user) return res.status(401).json({ error: 'Not authenticated.' })
     const advanceId = getRequiredRouteParam(req.params.id)
     if (!advanceId) return res.status(400).json({ error: 'Advance id is required.' })
     const parsed = WriteOffAdvanceSchema.safeParse(req.body)
     if (!parsed.success) return res.status(400).json({ errors: parsed.error.flatten() })
-    return res.json(await assetService.writeOffAdvance(advanceId, parsed.data, req.user.uid, req.user.role))
+    try {
+      const idempotency = await financialIdempotency(req, 'asset.advance_write_off')
+      const advance = await assetService.writeOffAdvance(
+        advanceId, parsed.data, req.user.uid, req.user.role, { idempotency },
+      )
+      return res.status(replayAwareStatus(res, idempotency)).json(advance)
+    } catch (err) {
+      return sendError(res, err, { tags: { module: 'assets', route: 'advance-write-off' } })
+    }
   })
 
 // ── REGISTER ──

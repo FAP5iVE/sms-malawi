@@ -42,12 +42,26 @@
  *    On approval, the fine balance is zeroed and the linked finance
  *    record is updated.
  *    Status: PENDING → APPROVED | REJECTED
+ *
+ * 3. Library Fine Payment [P1-08]
+ *    A pending fine is paid once: the claim, the register row and the journal
+ *    entry are one transaction. Status: PENDING → PAID
+ *
+ * [P1-08] Every decision on a fine locks the fine row first and claims it with
+ * a conditional update, so a fine ends PAID or WAIVED once, never both.
  */
 
 import 'server-only'
+import type { LibraryFine } from '@prisma/client'
 import { prisma }    from '@/lib/prisma'
 import { logger }    from '@/lib/logger'
 import { assertNotSelfReview } from '@/server/lib/selfReview'
+import {
+  FinancialError, runFinancialTransaction, type FinancialTx, type IdempotencyContext,
+} from '@/server/lib/financialUnitOfWork'
+import * as financialRegister from '@/server/services/financialRegisterService'
+import * as auditService from '@/server/services/auditService'
+import { gt, toNumber, ZERO } from '@/lib/money'
 
 // ─────────────────────────────────────────────────────────────────────────────
 // RESOURCE RECOMMENDATIONS
@@ -138,72 +152,109 @@ function fineBalance(fine: { amount: import('@prisma/client/runtime/library').De
   return fine.status === 'PENDING' ? Number(fine.amount) : 0
 }
 
+/** Lock the fine row for the rest of the transaction and read it. */
+async function lockFine(tx: FinancialTx, fineId: string): Promise<LibraryFine> {
+  await tx.$queryRaw`SELECT "id" FROM "library_fines" WHERE "id" = ${fineId} FOR UPDATE`
+  const fine = await tx.libraryFine.findUnique({ where: { id: fineId } })
+  if (!fine) throw new FinancialError('NOT_FOUND', 404, 'Library fine not found.')
+  return fine
+}
+
+function fineAlreadySettled(status: string): FinancialError {
+  return new FinancialError(
+    'STATE_CONFLICT', 409,
+    status === 'PENDING' ? 'This fine has already been settled.' : `This fine is already ${status.toLowerCase()}.`,
+    { status },
+  )
+}
+
+/** The waiver, still waiting for a decision. */
+async function pendingWaiver(tx: Pick<FinancialTx, 'fineWaiverRequest'>, waiverId: string) {
+  const waiver = await tx.fineWaiverRequest.findUnique({ where: { id: waiverId } })
+  if (!waiver) throw new FinancialError('NOT_FOUND', 404, 'Waiver request not found.')
+  if (waiver.status !== 'PENDING') throw waiverAlreadyDecided(waiver.status)
+  return waiver
+}
+
+function waiverAlreadyDecided(status: string): FinancialError {
+  return new FinancialError(
+    'STATE_CONFLICT', 409,
+    status === 'PENDING'
+      ? 'This waiver request has already been decided.'
+      : `This waiver request is already ${status.toLowerCase()}.`,
+    { status },
+  )
+}
+
 export async function createFineWaiverRequest(
   input: CreateFineWaiverInput,
 ): Promise<string> {
-  // Confirm the fine exists and has a balance
-  const fine = await prisma.libraryFine.findUniqueOrThrow({
-    where: { id: input.fineId },
+  // The fine is locked while the request is made, so two requests cannot both pass the "none pending" check.
+  const id = await runFinancialTransaction({ actorUid: input.requestedByUid }, async (tx) => {
+    // Confirm the fine exists and has a balance
+    const fine = await lockFine(tx, input.fineId)
+    const balance = fineBalance(fine)
+    if (balance <= 0) {
+      throw new FinancialError('STATE_CONFLICT', 409, 'This fine has no outstanding balance — waiver not needed.')
+    }
+
+    // Check no existing pending waiver for this fine
+    const existing = await tx.fineWaiverRequest.findFirst({
+      where: { fineId: input.fineId, status: 'PENDING' },
+    })
+    if (existing) {
+      throw new FinancialError('STATE_CONFLICT', 409, 'A waiver request for this fine is already pending.')
+    }
+
+    const req = await tx.fineWaiverRequest.create({
+      data: {
+        fineId:          input.fineId,
+        requestedByUid:  input.requestedByUid,
+        reason:          input.reason,
+        amount:          balance,
+        status:          'PENDING',
+      },
+    })
+    return req.id
   })
 
-  const balance = fineBalance(fine)
-  if (balance <= 0) {
-    throw new Error('This fine has no outstanding balance — waiver not needed.')
-  }
-
-  // Check no existing pending waiver for this fine
-  const existing = await prisma.fineWaiverRequest.findFirst({
-    where: { fineId: input.fineId, status: 'PENDING' },
-  })
-  if (existing) {
-    throw new Error('A waiver request for this fine is already pending.')
-  }
-
-  const req = await prisma.fineWaiverRequest.create({
-    data: {
-      fineId:          input.fineId,
-      requestedByUid:  input.requestedByUid,
-      reason:          input.reason,
-      amount:          balance,
-      status:          'PENDING',
-    },
-  })
-
-  logger.info({ event: 'library.waiver.requested', id: req.id, fineId: input.fineId })
-  return req.id
+  logger.info({ event: 'library.waiver.requested', id, fineId: input.fineId })
+  return id
 }
 
 export async function approveFineWaiver(
   waiverId:  string,
   actorUid:  string,
+  options:   { idempotency?: IdempotencyContext } = {},
 ): Promise<void> {
-  const waiver = await prisma.fineWaiverRequest.findUniqueOrThrow({
-    where:   { id: waiverId },
-    include: { fine: true },
-  })
+  await runFinancialTransaction({ actorUid, idempotency: options.idempotency }, async (tx) => {
+    const first = await tx.fineWaiverRequest.findUnique({ where: { id: waiverId } })
+    if (!first) throw new FinancialError('NOT_FOUND', 404, 'Waiver request not found.')
+    // Lock order: the fine first (payment locks it too), then look at the request again.
+    const fine = await lockFine(tx, first.fineId)
+    const waiver = await pendingWaiver(tx, waiverId)
+    // [Issue 7] A waiver may not be decided by the person who requested it.
+    assertNotSelfReview(waiver.requestedByUid, actorUid, 'fine waiver request')
 
-  if (waiver.status !== 'PENDING') {
-    throw new Error(`Waiver ${waiverId} is already ${waiver.status}`)
-  }
-  // [Issue 7] A waiver may not be decided by the person who requested it.
-  assertNotSelfReview(waiver.requestedByUid, actorUid, 'fine waiver request')
-
-  await prisma.$transaction([
+    const now = new Date()
+    const decided = await tx.fineWaiverRequest.updateMany({
+      where: { id: waiverId, status: 'PENDING' },
+      data:  { status: 'APPROVED', reviewedByUid: actorUid, reviewedAt: now },
+    })
+    if (decided.count !== 1) throw waiverAlreadyDecided(waiver.status)
     // Waiving the fine zeroes its balance by moving it to WAIVED status —
     // balance is computed from status (this file's header comment), so no
-    // separate balance column needs zeroing.
-    prisma.libraryFine.update({
-      where: { id: waiver.fineId },
-      data:  { status: 'WAIVED', waivedAt: new Date(), waivedByUid: actorUid },
-    }),
-    // Mark waiver as approved
-    prisma.fineWaiverRequest.update({
-      where: { id: waiverId },
-      data:  { status: 'APPROVED', reviewedByUid: actorUid, reviewedAt: new Date() },
-    }),
-  ])
+    // separate balance column needs zeroing. A fine paid in the meantime
+    // stays paid, and the request is not approved.
+    const waived = await tx.libraryFine.updateMany({
+      where: { id: waiver.fineId, status: 'PENDING' },
+      data:  { status: 'WAIVED', waivedAt: now, waivedByUid: actorUid },
+    })
+    if (waived.count !== 1) throw fineAlreadySettled(fine.status)
+    return { fineId: waiver.fineId }
+  })
 
-  logger.info({ event: 'library.waiver.approved', waiverId, fineId: waiver.fineId, actorUid })
+  logger.info({ event: 'library.waiver.approved', waiverId, actorUid })
 }
 
 export async function rejectFineWaiver(
@@ -211,18 +262,83 @@ export async function rejectFineWaiver(
   reason:    string,
   actorUid:  string,
 ): Promise<void> {
-  const waiver = await prisma.fineWaiverRequest.findUniqueOrThrow({ where: { id: waiverId } })
-  if (waiver.status !== 'PENDING') {
-    throw new Error(`Waiver ${waiverId} is already ${waiver.status}`)
-  }
+  const waiver = await pendingWaiver(prisma, waiverId)
   assertNotSelfReview(waiver.requestedByUid, actorUid, 'fine waiver request')
 
-  await prisma.fineWaiverRequest.update({
-    where: { id: waiverId },
+  const decided = await prisma.fineWaiverRequest.updateMany({
+    where: { id: waiverId, status: 'PENDING' },
     data:  { status: 'REJECTED', reviewNotes: reason, reviewedByUid: actorUid, reviewedAt: new Date() },
   })
+  if (decided.count !== 1) throw waiverAlreadyDecided(waiver.status)
 
   logger.info({ event: 'library.waiver.rejected', waiverId, actorUid })
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// FINE PAYMENT [P1-08] (A1-F7, A2-HR-1)
+// ─────────────────────────────────────────────────────────────────────────────
+
+/**
+ * Take payment of a pending fine in full: DR 1000 Cash / CR 4300 Library Fine Revenue, in the same transaction as
+ * the claim. A second payment of the same fine is refused. (Stopgap until fines get their own receivable in Phase 6.)
+ */
+export async function payLibraryFine(
+  fineId:    string,
+  actorUid:  string,
+  actorRole: string,
+  options:   { idempotency?: IdempotencyContext } = {},
+) {
+  const fine = await runFinancialTransaction({ actorUid, idempotency: options.idempotency }, async (tx) => {
+    const current = await lockFine(tx, fineId)
+    const now = new Date()
+    const claim = await tx.libraryFine.updateMany({
+      where: { id: fineId, status: 'PENDING' },
+      data:  { status: 'PAID', paidAt: now, clearedByUid: actorUid },
+    })
+    if (claim.count !== 1) throw fineAlreadySettled(current.status)
+
+    if (gt(current.amount, ZERO)) {
+      const amount = toNumber(current.amount)
+      const party = current.studentId
+        ? { partyType: 'STUDENT' as const, partyId: current.studentId }
+        : current.staffId
+          ? { partyType: 'STAFF' as const, partyId: current.staffId }
+          : {}
+      await financialRegister.recordAndPost(
+        tx,
+        {
+          type: 'LIBRARY_FINE_PAYMENT',
+          sourceType: 'LIBRARY_FINE',
+          sourceId: fineId,
+          eventKey: 'PAYMENT',
+          direction: 'IN',
+          amount: current.amount,
+          occurredAt: now,
+          actorUid,
+          actorRole,
+          ...party,
+          idempotency: options.idempotency,
+        },
+        {
+          reference:   `LIB-${fineId.slice(-8).toUpperCase()}`,
+          description: `Library fine paid — ${current.bookTitle} (${current.reason})`,
+          lines: [
+            { accountCode: '1000', debit: amount, description: 'Cash received' },
+            { accountCode: '4300', credit: amount, description: 'Library fine revenue' },
+          ],
+        },
+      )
+    }
+    return tx.libraryFine.findUniqueOrThrow({ where: { id: fineId } })
+  })
+
+  if (!options.idempotency?.replayed) {
+    await auditService.log({
+      action: 'library.fine_cleared', entityType: 'LibraryFine', entityId: fineId, actorUid, actorRole,
+      metadata: { context: { amount: Number(fine.amount), bookTitle: fine.bookTitle } },
+    })
+  }
+  return fine
 }
 
 export async function listFineWaiverRequests(
