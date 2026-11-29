@@ -201,6 +201,8 @@ describe('payroll lock and rollback go through the register (P1-08)', () => {
       ],
     })
     await rollback('run1', 'wrong month', 'u1', 'finance' as never)
+    // The register's creation time is `recordedAt`; it has no `createdAt`.
+    expect(h.prisma.financialTransaction.findFirst.mock.calls[0]![0].orderBy).toEqual({ recordedAt: 'desc' })
     expect(h.prisma.financialTransaction.updateMany).toHaveBeenCalledWith({
       where: { id: 'ft0', status: 'POSTED' }, data: { status: 'REVERSED' },
     })

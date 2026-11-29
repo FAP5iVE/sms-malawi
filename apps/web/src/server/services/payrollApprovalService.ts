@@ -347,7 +347,7 @@ async function reverseRecognition(
   }
   const original = await tx.financialTransaction.findFirst({
     where: { sourceType: 'PAYROLL_RUN', sourceId: run.id, type: 'PAYROLL_RECOGNITION', status: 'POSTED' },
-    orderBy: { createdAt: 'desc' },
+    orderBy: { recordedAt: 'desc' },
   })
   if (original?.journalEntryId) {
     await financialRegister.reverseAndPost(tx, {
