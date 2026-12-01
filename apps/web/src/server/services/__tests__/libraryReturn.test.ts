@@ -33,6 +33,7 @@ vi.mock('../digitalViewRecorder', () => ({ recordDigitalResourceView: vi.fn() })
 vi.mock('@/server/services/algoliaService', () => ({ indexBook: vi.fn(), updateBook: vi.fn() }))
 vi.mock('@/server/services/settingsService', () => ({ get: vi.fn(async () => 100) })) // MWK 100 / day
 vi.mock('@/server/services/notificationFeedService', () => ({ pushToFeed }))
+vi.mock('@/server/services/auditService', () => ({ recordFinancial: vi.fn() }))
 
 import { returnBook, describeReturnCharges, listMyBorrowings, listMyFines, fineBelongsTo } from '../libraryService'
 import { ReturnBorrowingSchema } from '@shared/schemas/library'

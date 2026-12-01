@@ -17,7 +17,7 @@
  *   4. Students never reach staff mutations (except the declared self-service list).
  *   5. Route handlers (cron / webhooks / file proxy / gateway) and Server Actions.
  */
-import { describe, it, expect } from 'vitest'
+import { describe, it, expect, vi } from 'vitest'
 import fs from 'node:fs'
 import path from 'node:path'
 import {
@@ -39,9 +39,21 @@ import {
   requirePermission,
   requireAnyPermission,
   requireAllPermissions,
+  requireFinancePermission,
 } from '@/server/middleware/verifyPermission'
-import { hasPermission, ROLE_PERMISSIONS, type Permission } from '@shared/types/permissions'
+import {
+  hasPermission,
+  canPassFinanceGate,
+  FINANCE_GATES,
+  ROLE_PERMISSIONS,
+  type FinanceGate,
+  type Permission,
+} from '@shared/types/permissions'
 import { USER_ROLES, STAFF_ROLES, isStaffRole, type UserRole } from '@shared/types/roles'
+
+/** The `finance.v2.permissions` flag as requireFinancePermission() reads it. */
+const flag = vi.hoisted(() => ({ permissionsV2: false }))
+vi.mock('@/server/services/settingsService', () => ({ isFinanceV2: async () => flag.permissionsV2 }))
 
 const webRoot = process.cwd()
 const inventory = collectAll(webRoot)
@@ -135,10 +147,18 @@ describe('Express endpoints: authentication + declared access policy', () => {
 
 type Outcome = { allowed: boolean; status: number }
 
-function runGate(spec: GateSpec, user: { uid: string; role: string; superUser?: boolean } | undefined): Outcome {
+/** Finance gates answer under whichever flag position `permissionsV2` names; other gates ignore it. */
+async function runGate(
+  spec: GateSpec,
+  user: { uid: string; role: string; superUser?: boolean } | undefined,
+  permissionsV2 = false,
+): Promise<Outcome> {
+  flag.permissionsV2 = permissionsV2
   const mw =
     spec.kind === 'role'
       ? requireRole(spec.roles as UserRole[])
+      : spec.kind === 'finance'
+        ? requireFinancePermission(spec.gate as FinanceGate)
       : spec.mode === 'one'
         ? requirePermission(spec.permissions[0] as Permission)
         : spec.mode === 'any'
@@ -151,12 +171,20 @@ function runGate(spec: GateSpec, user: { uid: string; role: string; superUser?: 
     status(c: number) { status = c; return this },
     json() { return this },
   } as never
-  mw(req, res, () => { allowed = true })
+  await mw(req, res, () => { allowed = true })
   return { allowed, status }
 }
 
-function expected(spec: GateSpec, role: string): boolean {
+/** The flag positions a gate behaves differently under. */
+const flagPositions = (spec: GateSpec): boolean[] => (spec.kind === 'finance' ? [false, true] : [false])
+
+function expected(spec: GateSpec, role: string, permissionsV2?: boolean): boolean {
   if (spec.kind === 'role') return spec.roles.includes(role)
+  if (spec.kind === 'finance') {
+    // With no flag position named: whether the role passes under either one.
+    const positions = permissionsV2 === undefined ? [false, true] : [permissionsV2]
+    return positions.some((v2) => canPassFinanceGate(spec.gate as FinanceGate, { role: role as UserRole }, v2))
+  }
   const has = (p: string) => hasPermission(role as UserRole, p as Permission, false)
   return spec.mode === 'one' ? has(spec.permissions[0]!)
     : spec.mode === 'any' ? spec.permissions.some(has)
@@ -182,42 +210,70 @@ describe('behavioural access matrix (real middleware, all roles)', () => {
     expect(unresolved.length).toBeLessThanOrEqual(10)
   })
 
-  it('an unauthenticated caller is refused by every gate (401/403, next() never called)', () => {
+  it('an unauthenticated caller is refused by every gate (401/403, next() never called)', async () => {
     const offenders: string[] = []
     for (const e of gated) {
       for (const g of gatesOf(e)) {
-        const o = runGate(g, undefined)
-        if (o.allowed || (o.status !== 401 && o.status !== 403)) offenders.push(key(e))
+        for (const v2 of flagPositions(g)) {
+          const o = await runGate(g, undefined, v2)
+          if (o.allowed || (o.status !== 401 && o.status !== 403)) offenders.push(key(e))
+        }
       }
     }
     expect(offenders).toEqual([])
   })
 
-  it('for all ten roles the real middleware agrees with the role/permission definition', () => {
+  it('for all ten roles the real middleware agrees with the role/permission definition', async () => {
     const mismatches: string[] = []
     for (const e of gated) {
       for (const g of gatesOf(e)) {
-        for (const role of USER_ROLES) {
-          const o = runGate(g, { uid: 'u1', role })
-          if (o.allowed !== expected(g, role)) mismatches.push(`${key(e)} as ${role}`)
-          if (!o.allowed && o.status !== 403) mismatches.push(`${key(e)} as ${role}: denial must be 403, was ${o.status}`)
+        for (const v2 of flagPositions(g)) {
+          for (const role of USER_ROLES) {
+            const o = await runGate(g, { uid: 'u1', role }, v2)
+            const at = `${key(e)} as ${role}${v2 ? ' (finance.v2.permissions on)' : ''}`
+            if (o.allowed !== expected(g, role, v2)) mismatches.push(at)
+            if (!o.allowed && o.status !== 403) mismatches.push(`${at}: denial must be 403, was ${o.status}`)
+          }
         }
       }
     }
     expect(mismatches).toEqual([])
   })
 
-  it('the super user (alpha_admin claim) passes every gate, a non-admin forging superUser:"true" does not', () => {
+  it('the super user (alpha_admin claim) passes every gate, a non-admin forging superUser:"true" does not', async () => {
     const offenders: string[] = []
     for (const e of gated) {
       for (const g of gatesOf(e)) {
-        if (!runGate(g, { uid: 'su', role: 'admin', superUser: true }).allowed) offenders.push(`${key(e)} (super user denied)`)
+        // Finance gates: the bypass holds only while finance.v2.permissions is off (next test).
+        if (!(await runGate(g, { uid: 'su', role: 'admin', superUser: true })).allowed) offenders.push(`${key(e)} (super user denied)`)
         // isSuperUserClaim is strict: only boolean true counts.
-        const forged = runGate(g, { uid: 'x', role: 'student', superUser: 'true' as unknown as boolean })
-        if (forged.allowed && !expected(g, 'student')) offenders.push(`${key(e)} (string superUser accepted)`)
+        const forged = await runGate(g, { uid: 'x', role: 'student', superUser: 'true' as unknown as boolean })
+        if (forged.allowed && !expected(g, 'student', false)) offenders.push(`${key(e)} (string superUser accepted)`)
       }
     }
     expect(offenders).toEqual([])
+  })
+
+  it('with finance.v2.permissions on, the super user is judged by the account’s own role', async () => {
+    const offenders: string[] = []
+    let checked = 0
+    for (const e of gated) {
+      for (const g of gatesOf(e)) {
+        if (g.kind !== 'finance') continue
+        checked++
+        const o = await runGate(g, { uid: 'su', role: 'admin', superUser: true }, true)
+        if (o.allowed !== expected(g, 'admin', true)) offenders.push(key(e))
+      }
+    }
+    expect(checked).toBeGreaterThan(50)
+    expect(offenders).toEqual([])
+  })
+
+  it('every finance gate names a row of FINANCE_GATES', () => {
+    const unknown = gated.flatMap((e) =>
+      gatesOf(e).filter((g) => g.kind === 'finance' && !(g.gate in FINANCE_GATES)).map(() => key(e)),
+    )
+    expect(unknown).toEqual([])
   })
 })
 

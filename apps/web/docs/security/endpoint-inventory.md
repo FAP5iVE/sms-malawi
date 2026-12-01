@@ -8,17 +8,17 @@ Every server entry point, extracted from source by `test/security/endpointInvent
 
 | Measure | Count |
 |---|---:|
-| Express endpoints (mounted under `/api`) | 626 |
-| — mutations (non-GET) | 292 |
-| — with a role/permission gate | 537 (262 mutations) |
+| Express endpoints (mounted under `/api`) | 639 |
+| — mutations (non-GET) | 300 |
+| — with a role/permission gate | 550 (270 mutations) |
 | — signed-in only, with a declared policy | 64 |
 | — public (no identity) | 25 |
 | — declared `cron-or-admin` | 1 |
-| — declared `object-checked` | 32 |
+| — declared `object-checked` | 31 |
 | — declared `own-data` | 26 |
 | — declared `public-site` | 23 |
 | — declared `public-telemetry` | 1 |
-| — declared `reference-data` | 6 |
+| — declared `reference-data` | 7 |
 | Next.js route handlers | 14 |
 | Server Actions | 7 |
 | Routers declared but never mounted | 0 |
@@ -77,6 +77,71 @@ A student token passes `verifyAuth`; any mutation that is reachable without a ga
 | `POST /api/placements/advisory` | Stateless advisory calculator (placement.view). |
 | `POST /api/placements/advisory/explain` | Stateless AI explanation of the advisory result; rate-limited (ai-explain). |
 | `POST /api/placements/me/claim` | placement.recordOwnChoice — writes only the caller's own claim. |
+
+## Finance access rules
+
+`requireFinancePermission(name)` applies one row of `FINANCE_GATES` (`packages/shared/types/permissions.ts`). With `finance.v2.permissions` **off** the route keeps its earlier check and the super user passes. With it **on** the permission list decides and the super user counts as its own role. `(own)` = that role, for its own record only.
+
+| Rule | Roles with the flag off | Roles with the flag on | Permission (flag on) |
+|---|---|---|---|
+| `advance.reconcile` | finance | finance | `assets.manageAdvances` |
+| `advance.record` | finance | finance | `assets.manageAdvances` |
+| `advance.writeOff` | finance | high_rank | `finance.approveAdvanceWriteOff` |
+| `balance.view` | admin, high_rank, finance, student | high_rank, finance, student (own) | `finance.viewInvoices` |
+| `budget.manage` | admin, high_rank, finance | finance | `finance.manageBudget` |
+| `budget.view` | admin, high_rank, finance | high_rank, finance | `finance.viewBudget` |
+| `budgetWindow.manage` | high_rank, finance | high_rank, finance | `finance.manageBudgetWindows` |
+| `budgetWindow.view` | high_rank, finance, academic, hr | high_rank, finance, academic, hr | `finance.viewBudget`, `procurement.createRequisition` |
+| `controlCentre.view` | admin, high_rank, finance | admin, high_rank, finance | `finance.viewControlCentre` |
+| `credit.view` | admin, high_rank, finance, student | high_rank, finance, student (own) | `finance.viewPayments` |
+| `exception.resolve` | high_rank, finance | high_rank, finance | `finance.resolveExceptions` |
+| `expense.approve` | admin, high_rank | high_rank | `finance.approveExpense` |
+| `expense.create` | admin, finance | finance | `finance.createExpense` |
+| `expense.markPaid` | admin, finance | finance | `finance.recordExpensePayment` |
+| `expense.reject` | high_rank | high_rank | `finance.rejectExpense` |
+| `expense.view` | admin, high_rank, finance | high_rank, finance | `finance.viewExpenses` |
+| `expenseReceipt.view` | admin, finance | high_rank, finance | `finance.viewExpenses` |
+| `feeCommitment.manage` | admin, finance | finance | `finance.manageFeeStructures` |
+| `feeCommitment.view` | admin, high_rank, finance | high_rank, finance | `finance.viewFeeStructures` |
+| `feeStructure.manage` | admin, finance | finance | `finance.manageFeeStructures` |
+| `feeStructure.view` | admin, high_rank, finance, student | high_rank, finance, student (own) | `finance.viewFeeStructures` |
+| `financeConfig.manage` | admin, finance | finance | `settings.manageFinanceConfig` |
+| `financeReport.view` | admin, high_rank, finance | high_rank, finance | `finance.viewReports` |
+| `fineWaiver.decide` | library | high_rank | `finance.approveFineWaiver` |
+| `fineWaiver.list` | library | high_rank, finance, library | `finance.viewLibraryFines` |
+| `fineWaiver.requestForOthers` | library | library | `library.requestFineWaiver` |
+| `forecast.view` | admin, high_rank, finance | high_rank, finance | `finance.viewForecast` |
+| `installment.manage` | admin, finance | finance | `finance.manageInstallmentPlans` |
+| `installment.view` | admin, finance, student | high_rank, finance, student (own) | `finance.viewInstallmentPlans` |
+| `invoice.bulkGenerate` | admin, finance | finance | `finance.bulkGenerateInvoices` |
+| `invoice.edit` | admin, finance | finance | `finance.editInvoice` |
+| `invoice.generate` | admin, finance | finance | `finance.generateInvoice` |
+| `invoice.list` | admin, high_rank, finance | high_rank, finance | `finance.viewInvoices` |
+| `invoice.view` | admin, high_rank, finance, student | high_rank, finance, student (own) | `finance.viewInvoices` |
+| `invoiceNote.add` | admin, finance | finance | `finance.addInvoiceNote` |
+| `invoiceNote.view` | admin, high_rank, finance | high_rank, finance | `finance.viewInvoices` |
+| `ledger.view` | admin, high_rank, finance | high_rank, finance | `finance.viewLedger` |
+| `libraryFine.assess` | admin, library | library | `library.applyFine` |
+| `libraryFine.clearClosed` | library | library | `library.applyFine` |
+| `libraryFine.list` | high_rank, finance, library | high_rank, finance, library | `finance.viewLibraryFines` |
+| `libraryFine.receive` | finance, library | finance | `finance.receiveLibraryFine` |
+| `libraryFine.report` | admin, high_rank, library | high_rank, finance, library | `finance.viewLibraryFines` |
+| `libraryFine.waiveClosed` | library | library | `library.requestFineWaiver` |
+| `loan.decide` | high_rank, hr | high_rank, hr | `hr.approveLoan` |
+| `loan.disburse` | admin, finance | finance | `finance.disburseLoan` |
+| `loan.list` | admin, high_rank, finance, hr | high_rank, finance, hr | `hr.approveLoan`, `finance.disburseLoan`, `finance.recordLoanRepayment` |
+| `loan.recordRepayment` | admin, finance, hr | finance | `finance.recordLoanRepayment` |
+| `payment.record` | admin, finance | finance | `finance.recordPayment` |
+| `payroll.approve` | high_rank | high_rank | `finance.approvePayroll` |
+| `payroll.lock` | finance | finance | `finance.lockPayroll` |
+| `payroll.rollback` | finance | finance | `finance.rollbackPayroll` |
+| `payroll.run` | finance | finance | `finance.runPayroll` |
+| `payroll.view` | high_rank, finance, hr | high_rank, finance, hr | `finance.viewPayrollRuns` |
+| `receipt.view` | admin, high_rank, finance, student | high_rank, finance, student (own) | `finance.viewPayments` |
+| `salaryStructure.manage` | high_rank, finance, hr | high_rank, finance, hr | `hr.manageSalaryStructure`, `finance.manageSalaryStructure` |
+| `scholarship.manage` | admin, finance | finance | `finance.manageScholarships` |
+| `scholarship.view` | admin, high_rank, finance | high_rank, finance | `finance.viewScholarships` |
+| `summary.view` | admin, high_rank, finance | admin, high_rank, finance | `finance.viewSummary` |
 
 ## Express endpoints
 
@@ -160,7 +225,7 @@ Columns: **Client IDs** = path params plus `body` / `query` when the handler rea
 | ● | PATCH | `/api/announcements/:id/reject` | `requirePermission(announcement.reject)` |  | :id, body |
 | ● | POST | `/api/announcements/draft` | `requireAnyPermission([announcement.create, announcement.createWithApproval])` |  | body |
 |  | GET | `/api/announcements/drafts` | `requireAnyPermission([announcement.create, announcement.createWithApproval])` |  | — |
-| ● | POST | `/api/announcements/image/upload-ticket` | `requireAnyPermission([announcement.create, announcement.createWithApproval])` |  | — |
+| ● | POST | `/api/announcements/image/upload-ticket` | `requireAnyPermission([announcement.create, announcement.createWithApproval])` |  | body |
 |  | GET | `/api/announcements/pending` | `requirePermission(announcement.approvePublish)` |  | — |
 
 ### applications
@@ -198,14 +263,14 @@ Columns: **Client IDs** = path params plus `body` / `query` when the handler rea
 | ● | PATCH | `/api/assets/:id/condition` | `requirePermission(assets.markCondition)` |  | :id, body |
 | ● | POST | `/api/assets/:id/dispose` | `requirePermission(assets.dispose)` |  | :id, body |
 |  | GET | `/api/assets/advances` | `requirePermission(assets.viewAdvances)` |  | query |
-| ● | PATCH | `/api/assets/advances/:id/reconcile` | `requirePermission(assets.manageAdvances)` |  | :id, body |
-| ● | PATCH | `/api/assets/advances/:id/write-off` | `requirePermission(assets.manageAdvances)` |  | :id, body |
+| ● | PATCH | `/api/assets/advances/:id/reconcile` | `requireFinancePermission(advance.reconcile)` |  | :id, body |
+| ● | PATCH | `/api/assets/advances/:id/write-off` | `requireFinancePermission(advance.writeOff)` |  | :id, body |
 | ● | POST | `/api/assets/assignments/:assignmentId/return` | `requirePermission(assets.allocateItem)` |  | :assignmentId, body |
 |  | GET | `/api/assets/my-assigned` | `requirePermission(assets.viewOwnAssigned)` |  | — |
 |  | GET | `/api/assets/requests` | `requirePermission(assets.approveRequest)` |  | query |
 | ● | POST | `/api/assets/requests` | `requirePermission(assets.requestItem)` |  | body |
 |  | GET | `/api/assets/requests/:id/advances` | `requirePermission(assets.viewAdvances)` |  | :id |
-| ● | POST | `/api/assets/requests/:id/advances` | `requirePermission(assets.manageAdvances)` |  | :id, body |
+| ● | POST | `/api/assets/requests/:id/advances` | `requireFinancePermission(advance.record)` |  | :id, body |
 | ● | PATCH | `/api/assets/requests/:id/approve` | `requirePermission(assets.approveRequest)` |  | :id, body |
 | ● | PATCH | `/api/assets/requests/:id/reject` | `requirePermission(assets.approveRequest)` |  | :id, body |
 |  | GET | `/api/assets/requests/by-department` | `requirePermission(assets.approveRequest)` |  | — |
@@ -226,9 +291,9 @@ Columns: **Client IDs** = path params plus `body` / `query` when the handler rea
 | ● | PUT | `/api/assignments/:id/submissions/:studentId` | `requireRole([academic])` |  | :id, :studentId, body |
 |  | GET | `/api/assignments/:id/submissions/:studentId/file` | signed-in user | object-checked | :id, :studentId |
 | ● | POST | `/api/assignments/:id/submit` | signed-in user | object-checked | :id, body |
-| ● | POST | `/api/assignments/:id/submit/upload-ticket` | signed-in user | object-checked | :id |
+| ● | POST | `/api/assignments/:id/submit/upload-ticket` | signed-in user | object-checked | :id, body |
 | ● | POST | `/api/assignments/:id/view` | `requireRole([student])` |  | :id |
-| ● | POST | `/api/assignments/attachments/${kind}/upload-ticket` | `requireRole([academic])` |  | — |
+| ● | POST | `/api/assignments/attachments/${kind}/upload-ticket` | `requireRole([academic])` |  | body |
 |  | GET | `/api/classes/:classId/assignments` | signed-in user | object-checked | :classId |
 | ● | POST | `/api/classes/:classId/assignments` | `requireRole([academic])` |  | :classId, body |
 | ● | DELETE | `/api/classes/:classId/assignments/:id` | `requireRole([academic])` |  | :classId, :id |
@@ -238,9 +303,9 @@ Columns: **Client IDs** = path params plus `body` / `query` when the handler rea
 | ● | PUT | `/api/classes/:classId/assignments/:id/submissions/:studentId` | `requireRole([academic])` |  | :classId, :id, :studentId, body |
 |  | GET | `/api/classes/:classId/assignments/:id/submissions/:studentId/file` | signed-in user | object-checked | :classId, :id, :studentId |
 | ● | POST | `/api/classes/:classId/assignments/:id/submit` | signed-in user | object-checked | :classId, :id, body |
-| ● | POST | `/api/classes/:classId/assignments/:id/submit/upload-ticket` | signed-in user | object-checked | :classId, :id |
+| ● | POST | `/api/classes/:classId/assignments/:id/submit/upload-ticket` | signed-in user | object-checked | :classId, :id, body |
 | ● | POST | `/api/classes/:classId/assignments/:id/view` | `requireRole([student])` |  | :classId, :id |
-| ● | POST | `/api/classes/:classId/assignments/attachments/${kind}/upload-ticket` | `requireRole([academic])` |  | :classId |
+| ● | POST | `/api/classes/:classId/assignments/attachments/${kind}/upload-ticket` | `requireRole([academic])` |  | :classId, body |
 
 ### attendance
 
@@ -339,6 +404,8 @@ Columns: **Client IDs** = path params plus `body` / `query` when the handler rea
 |  | GET | `/api/exams/report-card/:studentId/data` | signed-in user | object-checked | :studentId, query |
 | ● | POST | `/api/exams/report-card/mine` | signed-in user | own-data | body |
 |  | GET | `/api/exams/report-cards/:classId/:term` | `requireRole([admin, exam_officer])` |  | :classId, :term, query |
+|  | GET | `/api/exams/report-comments/:classId/:term` | `requireRole([admin, high_rank, exam_officer, academic, hr, finance, library, lower_rank])` |  | :classId, :term, query |
+| ● | PUT | `/api/exams/report-comments/:studentId` | `requireRole([admin, high_rank, exam_officer, academic, hr, finance, library, lower_rank])` |  | :studentId, body |
 |  | GET | `/api/exams/results/:studentId` | signed-in user | object-checked | :studentId, query |
 |  | GET | `/api/exams/results/:studentId/class-standing` | signed-in user | object-checked | :studentId, query |
 | ● | POST | `/api/exams/transcript` | `requireRole([admin, exam_officer])` |  | body |
@@ -347,53 +414,59 @@ Columns: **Client IDs** = path params plus `body` / `query` when the handler rea
 
 | M | Method | Path | Access | Declared policy | Client IDs |
 |:-:|---|---|---|---|---|
-|  | GET | `/api/finances/accounting/income-statement` | `requireRole([...FINANCE_ROLES])` |  | query |
-|  | GET | `/api/finances/accounting/ledger/:code` | `requireRole([...FINANCE_ROLES])` |  | :code, query |
-|  | GET | `/api/finances/accounting/trial-balance` | `requireRole([...FINANCE_ROLES])` |  | — |
-|  | GET | `/api/finances/balance/:studentId` | `requireRole([admin, finance, high_rank, student])` |  | :studentId, query |
-|  | GET | `/api/finances/budget` | `requireRole([...FINANCE_ROLES, high_rank])` |  | query |
-| ● | POST | `/api/finances/budget` | `requireRole([...FINANCE_ROLES])` |  | body |
-|  | GET | `/api/finances/budget-windows` | `requireAnyPermission([finance.viewBudget, procurement.createRequisition])` |  | query |
-| ● | POST | `/api/finances/budget-windows` | `requirePermission(finance.manageBudgetWindows)` |  | body |
-| ● | POST | `/api/finances/budget-windows/:id/close` | `requirePermission(finance.manageBudgetWindows)` |  | :id |
-| ● | POST | `/api/finances/budget-windows/:id/open` | `requirePermission(finance.manageBudgetWindows)` |  | :id |
-| ● | POST | `/api/finances/budget-windows/:id/status` | `requirePermission(finance.manageBudgetWindows)` |  | :id, body |
-|  | GET | `/api/finances/credits/:studentId` | signed-in user | object-checked | :studentId |
-|  | GET | `/api/finances/debts` | `requireRole([...FINANCE_ROLES])` |  | — |
-|  | GET | `/api/finances/expenses` | `requireRole([...FINANCE_ROLES])` |  | query |
-| ● | POST | `/api/finances/expenses` | `requireRole([admin, finance])` |  | body |
-| ● | PATCH | `/api/finances/expenses/:id/approve` | `requireRole([admin, high_rank])` |  | :id, body |
-| ● | PATCH | `/api/finances/expenses/:id/mark-paid` | `requireRole([admin, finance])` |  | :id |
-|  | GET | `/api/finances/expenses/:id/receipt` | `requireRole([admin, finance])` |  | :id |
-| ● | POST | `/api/finances/expenses/:id/receipt` | `requireRole([admin, finance])` |  | :id |
-| ● | PATCH | `/api/finances/expenses/:id/reject` | `requirePermission(finance.rejectExpense)` |  | :id, body |
-|  | GET | `/api/finances/fee-commitments` | `requireRole([...FINANCE_ROLES, high_rank])` |  | query |
-| ● | POST | `/api/finances/fee-commitments` | `requireRole([admin, finance])` |  | body |
-| ● | PATCH | `/api/finances/fee-commitments/:id` | `requireRole([admin, finance])` |  | :id, body |
-|  | GET | `/api/finances/fee-structures` | `requireRole([...FINANCE_ROLES, high_rank, student])` |  | query |
-| ● | POST | `/api/finances/fee-structures` | `requireRole([admin, finance])` |  | body |
-| ● | PATCH | `/api/finances/fee-structures/:id` | `requireRole([admin, finance])` |  | :id, body |
-|  | GET | `/api/finances/forecast` | `requireRole([...FINANCE_ROLES])` |  | query |
-|  | GET | `/api/finances/invoices` | `requireRole([...FINANCE_ROLES])` |  | query |
-|  | GET | `/api/finances/invoices/:id` | `requireRole([...FINANCE_ROLES, student])` |  | :id |
-|  | GET | `/api/finances/invoices/:id/installments` | `requireRole([admin, finance, student])` |  | :id |
-| ● | POST | `/api/finances/invoices/:id/installments` | `requireRole([admin, finance])` |  | :id, body |
-| ● | POST | `/api/finances/invoices/:id/line-items` | `requireRole([admin, finance])` |  | :id, body |
-|  | GET | `/api/finances/invoices/:id/notes` | `requireRole([admin, finance, high_rank])` |  | :id |
-| ● | POST | `/api/finances/invoices/:id/notes` | `requireRole([admin, finance])` |  | :id, body |
-| ● | POST | `/api/finances/invoices/bulk-generate` | `requireRole([admin, finance])` |  | body |
-| ● | POST | `/api/finances/invoices/generate` | `requireRole([admin, finance])` |  | body |
-|  | GET | `/api/finances/library-fines` | `requireRole([high_rank, finance, library])` |  | query |
-| ● | POST | `/api/finances/library-fines` | `requireRole([admin, library])` |  | body |
-| ● | PATCH | `/api/finances/library-fines/:id/pay` | `requireRole([finance, library])` |  | :id |
-| ● | PATCH | `/api/finances/library-fines/:id/waive` | `requireRole([library])` |  | :id |
-| ● | POST | `/api/finances/payments` | `requireRole([admin, finance])` |  | body |
-|  | GET | `/api/finances/payments/:id/receipt` | `requireRole([...FINANCE_ROLES, student])` |  | :id |
-|  | GET | `/api/finances/reports/data` | `requireRole([admin, finance, high_rank])` |  | query |
-| ● | POST | `/api/finances/reports/export` | `requireRole([admin, finance, high_rank])` |  | body |
-|  | GET | `/api/finances/scholarships` | `requireRole([...FINANCE_ROLES])` |  | — |
-| ● | POST | `/api/finances/scholarships` | `requireRole([admin, finance])` |  | body |
-|  | GET | `/api/finances/summary` | `requireRole([...FINANCE_ROLES])` |  | query |
+|  | GET | `/api/finances/access` | signed-in user | reference-data | — |
+|  | GET | `/api/finances/accounting/income-statement` | `requireFinancePermission(ledger.view)` |  | query |
+|  | GET | `/api/finances/accounting/ledger/:code` | `requireFinancePermission(ledger.view)` |  | :code, query |
+|  | GET | `/api/finances/accounting/trial-balance` | `requireFinancePermission(ledger.view)` |  | — |
+|  | GET | `/api/finances/balance/:studentId` | `requireFinancePermission(balance.view)` |  | :studentId, query |
+|  | GET | `/api/finances/billing-standing` | `requireFinancePermission(invoice.list)` |  | query |
+|  | GET | `/api/finances/budget` | `requireFinancePermission(budget.view)` |  | query |
+| ● | POST | `/api/finances/budget` | `requireFinancePermission(budget.manage)` |  | body |
+|  | GET | `/api/finances/budget-windows` | `requireFinancePermission(budgetWindow.view)` |  | query |
+| ● | POST | `/api/finances/budget-windows` | `requireFinancePermission(budgetWindow.manage)` |  | body |
+| ● | POST | `/api/finances/budget-windows/:id/close` | `requireFinancePermission(budgetWindow.manage)` |  | :id |
+| ● | POST | `/api/finances/budget-windows/:id/open` | `requireFinancePermission(budgetWindow.manage)` |  | :id |
+| ● | POST | `/api/finances/budget-windows/:id/status` | `requireFinancePermission(budgetWindow.manage)` |  | :id, body |
+|  | GET | `/api/finances/credits/:studentId` | `requireFinancePermission(credit.view)` |  | :studentId |
+|  | GET | `/api/finances/debts` | `requireFinancePermission(expense.view)` |  | — |
+|  | GET | `/api/finances/exceptions` | `requireFinancePermission(controlCentre.view)` |  | query |
+| ● | POST | `/api/finances/exceptions/:id/acknowledge` | `requireFinancePermission(exception.resolve)` |  | :id |
+| ● | POST | `/api/finances/exceptions/:id/resolve` | `requireFinancePermission(exception.resolve)` |  | :id, body |
+|  | GET | `/api/finances/expenses` | `requireFinancePermission(expense.view)` |  | query |
+| ● | POST | `/api/finances/expenses` | `requireFinancePermission(expense.create)` |  | body |
+| ● | PATCH | `/api/finances/expenses/:id/approve` | `requireFinancePermission(expense.approve)` |  | :id, body |
+| ● | PATCH | `/api/finances/expenses/:id/mark-paid` | `requireFinancePermission(expense.markPaid)` |  | :id |
+|  | GET | `/api/finances/expenses/:id/receipt` | `requireFinancePermission(expenseReceipt.view)` |  | :id |
+| ● | POST | `/api/finances/expenses/:id/receipt` | `requireFinancePermission(expense.create)` |  | :id |
+| ● | PATCH | `/api/finances/expenses/:id/reject` | `requireFinancePermission(expense.reject)` |  | :id, body |
+|  | GET | `/api/finances/fee-commitments` | `requireFinancePermission(feeCommitment.view)` |  | query |
+| ● | POST | `/api/finances/fee-commitments` | `requireFinancePermission(feeCommitment.manage)` |  | body |
+| ● | PATCH | `/api/finances/fee-commitments/:id` | `requireFinancePermission(feeCommitment.manage)` |  | :id, body |
+|  | GET | `/api/finances/fee-structures` | `requireFinancePermission(feeStructure.view)` |  | query |
+| ● | POST | `/api/finances/fee-structures` | `requireFinancePermission(feeStructure.manage)` |  | body |
+| ● | PATCH | `/api/finances/fee-structures/:id` | `requireFinancePermission(feeStructure.manage)` |  | :id, body |
+|  | GET | `/api/finances/forecast` | `requireFinancePermission(forecast.view)` |  | query |
+|  | GET | `/api/finances/invoices` | `requireFinancePermission(invoice.list)` |  | query |
+|  | GET | `/api/finances/invoices/:id` | `requireFinancePermission(invoice.view)` |  | :id |
+|  | GET | `/api/finances/invoices/:id/installments` | `requireFinancePermission(installment.view)` |  | :id |
+| ● | POST | `/api/finances/invoices/:id/installments` | `requireFinancePermission(installment.manage)` |  | :id, body |
+| ● | POST | `/api/finances/invoices/:id/line-items` | `requireFinancePermission(invoice.edit)` |  | :id, body |
+|  | GET | `/api/finances/invoices/:id/notes` | `requireFinancePermission(invoiceNote.view)` |  | :id |
+| ● | POST | `/api/finances/invoices/:id/notes` | `requireFinancePermission(invoiceNote.add)` |  | :id, body |
+| ● | POST | `/api/finances/invoices/bulk-generate` | `requireFinancePermission(invoice.bulkGenerate)` |  | body |
+| ● | POST | `/api/finances/invoices/generate` | `requireFinancePermission(invoice.generate)` |  | body |
+|  | GET | `/api/finances/library-fines` | `requireFinancePermission(libraryFine.list)` |  | query |
+| ● | POST | `/api/finances/library-fines` | `requireFinancePermission(libraryFine.assess)` |  | body |
+| ● | PATCH | `/api/finances/library-fines/:id/pay` | `requireFinancePermission(libraryFine.receive)` |  | :id |
+| ● | PATCH | `/api/finances/library-fines/:id/waive` | `requireFinancePermission(libraryFine.waiveClosed)` |  | :id |
+| ● | POST | `/api/finances/payments` | `requireFinancePermission(payment.record)` |  | body |
+|  | GET | `/api/finances/payments/:id/receipt` | `requireFinancePermission(receipt.view)` |  | :id |
+|  | GET | `/api/finances/reports/data` | `requireFinancePermission(financeReport.view)` |  | query |
+| ● | POST | `/api/finances/reports/export` | `requireFinancePermission(financeReport.view)` |  | body |
+|  | GET | `/api/finances/scholarships` | `requireFinancePermission(scholarship.view)` |  | — |
+| ● | POST | `/api/finances/scholarships` | `requireFinancePermission(scholarship.manage)` |  | body |
+|  | GET | `/api/finances/summary` | `requireFinancePermission(summary.view)` |  | query |
+| ● | POST | `/api/finances/transactions/:id/retry-posting` | `requireFinancePermission(exception.resolve)` |  | :id |
 
 ### gallery
 
@@ -402,7 +475,7 @@ Columns: **Client IDs** = path params plus `body` / `query` when the handler rea
 |  | GET | `/api/gallery` | `requireRole([admin, high_rank, lower_rank])` |  | — |
 | ● | POST | `/api/gallery` | `requireRole([admin, high_rank, lower_rank])` |  | body |
 | ● | DELETE | `/api/gallery/:id` | `requireRole([admin, high_rank, lower_rank])` |  | :id |
-| ● | POST | `/api/gallery/upload-ticket` | `requireRole([admin, high_rank, lower_rank])` |  | — |
+| ● | POST | `/api/gallery/upload-ticket` | `requireRole([admin, high_rank, lower_rank])` |  | body |
 
 ### guardianClaim
 
@@ -464,18 +537,18 @@ Columns: **Client IDs** = path params plus `body` / `query` when the handler rea
 |  | GET | `/api/hr/:id` | `requireRole([...REVIEWERS])` |  | :id |
 | ● | PATCH | `/api/hr/:id` | `requirePermission(hr.editStaff)` |  | :id, body |
 |  | GET | `/api/hr/:id/allowances` | `requireAnyPermission([hr.manageSalaryStructure, finance.manageSalaryStructure])` |  | :id |
-| ● | POST | `/api/hr/:id/allowances` | `requireAnyPermission([hr.manageSalaryStructure, finance.manageSalaryStructure])` |  | :id, body |
+| ● | POST | `/api/hr/:id/allowances` | `requireFinancePermission(salaryStructure.manage)` |  | :id, body |
 | ● | POST | `/api/hr/:id/photo` | `requireRole([...HR_ADMIN])` |  | :id, body |
-| ● | POST | `/api/hr/:id/photo/upload-ticket` | `requireRole([...HR_ADMIN])` |  | :id |
+| ● | POST | `/api/hr/:id/photo/upload-ticket` | `requireRole([...HR_ADMIN])` |  | :id, body |
 | ● | POST | `/api/hr/:id/responsibilities` | `requirePermission(hr.editStaff)` |  | :id, body |
 | ● | DELETE | `/api/hr/:id/responsibilities/:responsibilityId` | `requirePermission(hr.editStaff)` |  | :id, :responsibilityId |
 | ● | PATCH | `/api/hr/:id/responsibilities/:responsibilityId` | `requirePermission(hr.editStaff)` |  | :id, :responsibilityId, body |
 |  | GET | `/api/hr/:id/salary` | `requireAnyPermission([hr.manageSalaryStructure, finance.manageSalaryStructure])` |  | :id |
-| ● | PUT | `/api/hr/:id/salary` | `requireAnyPermission([hr.manageSalaryStructure, finance.manageSalaryStructure])` |  | :id, body |
+| ● | PUT | `/api/hr/:id/salary` | `requireFinancePermission(salaryStructure.manage)` |  | :id, body |
 | ● | POST | `/api/hr/:id/terminate` | `requirePermission(hr.terminateStaff)` |  | :id, body |
 |  | GET | `/api/hr/alerts/contracts` | `requireRole([...HR_ADMIN])` |  | query |
 |  | GET | `/api/hr/alerts/contracts-upcoming` | `requireRole([...HR_ADMIN])` |  | query |
-| ● | DELETE | `/api/hr/allowances/:allowanceId` | `requireAnyPermission([hr.manageSalaryStructure, finance.manageSalaryStructure])` |  | :allowanceId |
+| ● | DELETE | `/api/hr/allowances/:allowanceId` | `requireFinancePermission(salaryStructure.manage)` |  | :allowanceId |
 | ● | POST | `/api/hr/leave/apply` | signed-in user | own-data | body |
 |  | GET | `/api/hr/leave/mine` | signed-in user | own-data | — |
 |  | GET | `/api/hr/leave/on-leave` | `requireRole([...REVIEWERS])` |  | — |
@@ -483,11 +556,11 @@ Columns: **Client IDs** = path params plus `body` / `query` when the handler rea
 |  | GET | `/api/hr/leave/requests` | `requireRole([...REVIEWERS])` |  | query |
 | ● | PATCH | `/api/hr/leave/requests/:id/cancel` | signed-in user | object-checked | :id |
 | ● | PATCH | `/api/hr/leave/requests/:id/review` | `requireRole([...REVIEWERS])` |  | :id, body |
-|  | GET | `/api/hr/loans` | `requireRole([admin, hr, finance, high_rank])` |  | query |
-| ● | PATCH | `/api/hr/loans/:id/approve` | `requirePermission(hr.approveLoan)` |  | :id |
-| ● | PATCH | `/api/hr/loans/:id/disburse` | `requireRole([admin,finance])` |  | :id |
-| ● | PATCH | `/api/hr/loans/:id/reject` | `requirePermission(hr.approveLoan)` |  | :id, body |
-| ● | PATCH | `/api/hr/loans/:id/repay` | `requireRole([admin,finance,hr])` |  | :id, body |
+|  | GET | `/api/hr/loans` | `requireFinancePermission(loan.list)` |  | query |
+| ● | PATCH | `/api/hr/loans/:id/approve` | `requireFinancePermission(loan.decide)` |  | :id |
+| ● | PATCH | `/api/hr/loans/:id/disburse` | `requireFinancePermission(loan.disburse)` |  | :id |
+| ● | PATCH | `/api/hr/loans/:id/reject` | `requireFinancePermission(loan.decide)` |  | :id, body |
+| ● | PATCH | `/api/hr/loans/:id/repay` | `requireFinancePermission(loan.recordRepayment)` |  | :id, body |
 |  | GET | `/api/hr/loans/mine` | signed-in user | own-data | — |
 | ● | POST | `/api/hr/loans/request` | signed-in user | own-data | body |
 |  | GET | `/api/hr/me/details` | `requirePermission(hr.editOwnLimitedFields)` |  | — |
@@ -531,13 +604,13 @@ Columns: **Client IDs** = path params plus `body` / `query` when the handler rea
 | ● | PATCH | `/api/library/digital/:id/reject` | `requirePermission(library.approveDigitalResource)` |  | :id, body |
 |  | GET | `/api/library/digital/:id/view` | `requirePermission(library.viewDigitalResources)` |  | :id |
 | ● | POST | `/api/library/digital/upload` | `requirePermission(library.uploadDigitalResource)` |  | body |
-| ● | POST | `/api/library/digital/upload-ticket` | `requirePermission(library.uploadDigitalResource)` |  | — |
-|  | GET | `/api/library/fine-waivers` | `requireAnyPermission([library.waiveFine, finance.waiveFine])` |  | query |
+| ● | POST | `/api/library/digital/upload-ticket` | `requirePermission(library.uploadDigitalResource)` |  | body |
+|  | GET | `/api/library/fine-waivers` | `requireFinancePermission(fineWaiver.list)` |  | query |
 | ● | POST | `/api/library/fine-waivers` | signed-in user | object-checked | body |
-| ● | PATCH | `/api/library/fine-waivers/:id/approve` | `requireAnyPermission([library.waiveFine, finance.waiveFine])` |  | :id |
-| ● | PATCH | `/api/library/fine-waivers/:id/reject` | `requireAnyPermission([library.waiveFine, finance.waiveFine])` |  | :id, body |
-|  | GET | `/api/library/fines` | `requireAnyPermission([library.viewInventoryReports, library.clearFine])` |  | query |
-| ● | PATCH | `/api/library/fines/:id/clear` | `requirePermission(library.clearFine)` |  | :id |
+| ● | PATCH | `/api/library/fine-waivers/:id/approve` | `requireFinancePermission(fineWaiver.decide)` |  | :id |
+| ● | PATCH | `/api/library/fine-waivers/:id/reject` | `requireFinancePermission(fineWaiver.decide)` |  | :id, body |
+|  | GET | `/api/library/fines` | `requireFinancePermission(libraryFine.report)` |  | query |
+| ● | PATCH | `/api/library/fines/:id/clear` | `requireFinancePermission(libraryFine.clearClosed)` |  | :id |
 |  | GET | `/api/library/my/borrowings` | `requirePermission(library.viewOwnBorrowings)` |  | — |
 |  | GET | `/api/library/my/fines` | `requirePermission(library.viewOwnFines)` |  | — |
 |  | GET | `/api/library/recommendations` | `requirePermission(library.recommendResource)` |  | query |
@@ -620,19 +693,19 @@ Columns: **Client IDs** = path params plus `body` / `query` when the handler rea
 
 | M | Method | Path | Access | Declared policy | Client IDs |
 |:-:|---|---|---|---|---|
-|  | GET | `/api/payroll` | `requirePermission(finance.viewPayrollRuns)` |  | query |
-|  | GET | `/api/payroll/:id` | `requirePermission(finance.viewPayrollRuns)` |  | :id |
+|  | GET | `/api/payroll` | `requireFinancePermission(payroll.view)` |  | query |
+|  | GET | `/api/payroll/:id` | `requireFinancePermission(payroll.view)` |  | :id |
 |  | GET | `/api/payroll/my-payslips` | signed-in user | own-data | — |
 |  | GET | `/api/payroll/my-salary` | signed-in user | own-data | — |
 |  | GET | `/api/payroll/payslips/:id/download` | signed-in user | object-checked | :id |
-| ● | POST | `/api/payroll/run` | `requirePermission(finance.runPayroll)` |  | body |
-|  | GET | `/api/payroll/run-window` | `requirePermission(finance.viewPayrollRuns)` |  | query |
-| ● | POST | `/api/payroll/runs/:id/approve` | `requirePermission(finance.approvePayroll)` |  | :id |
-| ● | POST | `/api/payroll/runs/:id/discard` | `requirePermission(finance.runPayroll)` |  | :id |
-| ● | POST | `/api/payroll/runs/:id/lock` | `requirePermission(finance.lockPayroll)` |  | :id |
-| ● | POST | `/api/payroll/runs/:id/return` | `requirePermission(finance.approvePayroll)` |  | :id, body |
-| ● | POST | `/api/payroll/runs/:id/rollback` | `requirePermission(finance.rollbackPayroll)` |  | :id, body |
-| ● | POST | `/api/payroll/runs/:id/submit-for-approval` | `requirePermission(finance.runPayroll)` |  | :id |
+| ● | POST | `/api/payroll/run` | `requireFinancePermission(payroll.run)` |  | body |
+|  | GET | `/api/payroll/run-window` | `requireFinancePermission(payroll.view)` |  | query |
+| ● | POST | `/api/payroll/runs/:id/approve` | `requireFinancePermission(payroll.approve)` |  | :id |
+| ● | POST | `/api/payroll/runs/:id/discard` | `requireFinancePermission(payroll.run)` |  | :id |
+| ● | POST | `/api/payroll/runs/:id/lock` | `requireFinancePermission(payroll.lock)` |  | :id |
+| ● | POST | `/api/payroll/runs/:id/return` | `requireFinancePermission(payroll.approve)` |  | :id, body |
+| ● | POST | `/api/payroll/runs/:id/rollback` | `requireFinancePermission(payroll.rollback)` |  | :id, body |
+| ● | POST | `/api/payroll/runs/:id/submit-for-approval` | `requireFinancePermission(payroll.run)` |  | :id |
 
 ### pendingActions
 
@@ -882,12 +955,12 @@ Columns: **Client IDs** = path params plus `body` / `query` when the handler rea
 | ● | PATCH | `/api/settings/academic-policy` | `requireRole([admin, high_rank])` |  | body |
 |  | GET | `/api/settings/classroom` | `requireRole([academic, admin])` |  | — |
 | ● | PATCH | `/api/settings/classroom` | `requireRole([academic, admin])` |  | body |
-| ● | POST | `/api/settings/discover-photo/upload-ticket` | `requireRole([admin, hr, high_rank])` |  | — |
+| ● | POST | `/api/settings/discover-photo/upload-ticket` | `requireRole([admin, hr, high_rank])` |  | body |
 |  | GET | `/api/settings/exam` | `requireRole([admin, high_rank, exam_officer])` |  | — |
 | ● | PATCH | `/api/settings/exam` | `requireRole([admin, high_rank])` |  | body |
 |  | GET | `/api/settings/exam/ca-config` | signed-in user | reference-data | — |
 |  | GET | `/api/settings/finance` | `requireRole([admin, finance])` |  | — |
-| ● | PATCH | `/api/settings/finance` | `requireRole([admin, finance])` |  | body |
+| ● | PATCH | `/api/settings/finance` | `requireFinancePermission(financeConfig.manage)` |  | body |
 |  | GET | `/api/settings/finance/rollout` | `requireRole([admin, finance, high_rank])` |  | — |
 | ● | POST | `/api/settings/finance/rollout/:module/decision` | `requireRole([high_rank])` |  | :module, body |
 | ● | POST | `/api/settings/finance/rollout/propose` | `requireRole([finance])` |  | body |
@@ -898,7 +971,7 @@ Columns: **Client IDs** = path params plus `body` / `query` when the handler rea
 | ● | PATCH | `/api/settings/hr` | `requireRole([admin, hr, high_rank])` |  | body |
 |  | GET | `/api/settings/id-numbers` | `requireRole([admin, hr, high_rank])` |  | — |
 | ● | PATCH | `/api/settings/id-numbers` | `requireRole([admin, hr, high_rank])` |  | body |
-| ● | POST | `/api/settings/leadership-photo/upload-ticket` | `requireRole([admin, hr, high_rank])` |  | — |
+| ● | POST | `/api/settings/leadership-photo/upload-ticket` | `requireRole([admin, hr, high_rank])` |  | body |
 |  | GET | `/api/settings/library` | `requireRole([admin, library])` |  | — |
 | ● | PATCH | `/api/settings/library` | `requireRole([admin, library])` |  | body |
 |  | GET | `/api/settings/notifications` | signed-in user | own-data | — |
@@ -908,6 +981,15 @@ Columns: **Client IDs** = path params plus `body` / `query` when the handler rea
 | ● | PATCH | `/api/settings/school` | `requireRole([admin, hr, high_rank])` |  | body |
 |  | GET | `/api/settings/system` | `requireRole([admin])` |  | — |
 | ● | PATCH | `/api/settings/system` | `requireRole([admin])` |  | body |
+
+### signatures
+
+| M | Method | Path | Access | Declared policy | Client IDs |
+|:-:|---|---|---|---|---|
+| ● | DELETE | `/api/signatures/me` | `requireRole([...SIGNERS])` |  | — |
+|  | GET | `/api/signatures/me` | `requireRole([...SIGNERS])` |  | — |
+| ● | PUT | `/api/signatures/me` | `requireRole([...SIGNERS])` |  | body |
+| ● | PUT | `/api/signatures/settings` | `requireRole([admin, high_rank])` |  | body |
 
 ### stocktakes
 
@@ -937,7 +1019,7 @@ Columns: **Client IDs** = path params plus `body` / `query` when the handler rea
 | ● | PATCH | `/api/students/:id/guardians/:guardianId` | `requirePermission(student.edit)` |  | :id, :guardianId, body |
 | ● | POST | `/api/students/:id/link-firebase-uid` | `requireRole([admin])` |  | :id, body |
 | ● | POST | `/api/students/:id/photo` | `requirePermission(student.edit)` |  | :id, body |
-| ● | POST | `/api/students/:id/photo/upload-ticket` | `requirePermission(student.edit)` |  | :id |
+| ● | POST | `/api/students/:id/photo/upload-ticket` | `requirePermission(student.edit)` |  | :id, body |
 | ● | PATCH | `/api/students/:id/status` | `requirePermission(student.edit)` |  | :id, body |
 | ● | POST | `/api/students/:id/support-needs` | `requirePermission(student.editWelfare)` |  | :id, body |
 | ● | DELETE | `/api/students/:id/support-needs/:needId` | `requirePermission(student.editWelfare)` |  | :id, :needId |
@@ -947,6 +1029,7 @@ Columns: **Client IDs** = path params plus `body` / `query` when the handler rea
 |  | GET | `/api/students/at-risk` | `requirePermission(student.viewRiskStatus)` |  | query |
 | ● | POST | `/api/students/from-application/:applicationId` | `requirePermission(application.convertToStudent)` |  | :applicationId, body |
 |  | GET | `/api/students/me` | `requirePermission(student.viewOwn)` |  | — |
+| ● | PATCH | `/api/students/me/registration` | `requirePermission(student.viewOwn)` |  | body |
 |  | GET | `/api/students/risk-summary` | `requirePermission(student.viewRiskStatus)` + `requireRole([admin, high_rank])` |  | — |
 |  | GET | `/api/students/welfare-summary` | `requirePermission(student.viewWelfare)` |  | — |
 

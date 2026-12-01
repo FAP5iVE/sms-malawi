@@ -20,11 +20,14 @@ import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { formatDistanceToNow } from 'date-fns'
 import { StickyNote, Send, Loader2 } from 'lucide-react'
 import { apiFetch, queryKeys } from '@/lib/api-client'
+import { useFinanceAccess } from '@/hooks/usePermissions'
 import type { ApiInvoiceNote } from '@shared/types/api'
 
 export function InvoiceNotes({ invoiceId }: { invoiceId: string }) {
   const qc = useQueryClient()
   const [draft, setDraft] = useState('')
+  // [P1-10] Under finance.v2.permissions only roles that may add notes get the field.
+  const canAdd = useFinanceAccess().offers('invoiceNote.add', true)
 
   const { data: notes = [], isLoading } = useQuery({
     queryKey: queryKeys.finances.invoiceNotes(invoiceId),
@@ -53,7 +56,7 @@ export function InvoiceNotes({ invoiceId }: { invoiceId: string }) {
       {isLoading ? (
         <div className="skeleton h-10 rounded" />
       ) : notes.length === 0 ? (
-        <p className="text-xs text-muted">No notes yet. Add one below.</p>
+        <p className="text-xs text-muted">{canAdd ? 'No notes yet. Add one below.' : 'No notes yet.'}</p>
       ) : (
         <div className="space-y-2">
           {notes.map((note) => (
@@ -69,28 +72,30 @@ export function InvoiceNotes({ invoiceId }: { invoiceId: string }) {
         </div>
       )}
 
-      <div className="flex gap-2">
-        <input
-          value={draft}
-          onChange={(e) => setDraft(e.target.value)}
-          placeholder="Add a note…"
-          className="flex-1 border border-amber-200 rounded-lg px-3 py-1.5 text-sm bg-white focus:outline-none focus:ring-2 focus:ring-brand-amber/30"
-          onKeyDown={(e) => {
-            if (e.key === 'Enter' && draft.trim()) addNote(draft.trim())
-          }}
-        />
-        <button
-          onClick={() => {
-            if (draft.trim()) addNote(draft.trim())
-          }}
-          disabled={isPending || !draft.trim()}
-          aria-label="Add note"
-          className="bg-brand-amber text-white p-2 rounded-lg hover:bg-amber-600 disabled:opacity-50 transition-colors"
-          type="button"
-        >
-          {isPending ? <Loader2 className="w-4 h-4 animate-spin" /> : <Send className="w-4 h-4" />}
-        </button>
-      </div>
+      {canAdd && (
+        <div className="flex gap-2">
+          <input
+            value={draft}
+            onChange={(e) => setDraft(e.target.value)}
+            placeholder="Add a note…"
+            className="flex-1 border border-amber-200 rounded-lg px-3 py-1.5 text-sm bg-white focus:outline-none focus:ring-2 focus:ring-brand-amber/30"
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' && draft.trim()) addNote(draft.trim())
+            }}
+          />
+          <button
+            onClick={() => {
+              if (draft.trim()) addNote(draft.trim())
+            }}
+            disabled={isPending || !draft.trim()}
+            aria-label="Add note"
+            className="bg-brand-amber text-white p-2 rounded-lg hover:bg-amber-600 disabled:opacity-50 transition-colors"
+            type="button"
+          >
+            {isPending ? <Loader2 className="w-4 h-4 animate-spin" /> : <Send className="w-4 h-4" />}
+          </button>
+        </div>
+      )}
     </div>
   )
 }

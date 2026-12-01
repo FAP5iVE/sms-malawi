@@ -27,7 +27,7 @@ import type {
   UpdateStudentFeeCommitmentInput, BulkGenerateInvoicesInput,
 } from '@shared/schemas/finance'
 import { toast } from 'sonner'
-import { apiAction, apiFetch, ApiError, actionKeyFor, isKeyReuseError, newIdempotencyKey, queryKeys, releaseActionKey } from '@/lib/api-client'
+import { apiAction, apiFetch, ApiError, ReplayedActionError, actionKeyFor, isKeyReuseError, isReplayResponse, queryKeys, releaseActionKey } from '@/lib/api-client'
 import { openPdfPreview, PdfPreviewError } from '@/lib/pdfPreview'
 
 export function useFinanceSummary(academicYear: string, term: number) {
@@ -151,14 +151,18 @@ export function useRecordPayment() {
     mutationFn: async (data: RecordPaymentInput) => {
       const slot = `payment:${data.invoiceId}`
       try {
+        let replayed = false
         const result = await apiFetch<{ payment: unknown; invoice: ApiInvoice }>('/finances/payments', {
           method: 'POST',
           headers: { 'Idempotency-Key': actionKeyFor(slot) },
           body: JSON.stringify(data),
-        })
+        }, undefined, (res) => { replayed = isReplayResponse(res) })
         releaseActionKey(slot)
+        // The server answered from an earlier payment under this key: say so, never "Payment recorded".
+        if (replayed) throw new ReplayedActionError()
         return result
       } catch (err) {
+        if (err instanceof ReplayedActionError) throw err
         if (!isKeyReuseError(err)) throw err
         // An earlier attempt with different details DID go through. Show it before anything else is recorded.
         releaseActionKey(slot)
@@ -553,13 +557,15 @@ export function useBulkGenerateInvoices() {
   const qc = useQueryClient()
   return useMutation({
     meta: { feedback: 'manual', affectsRisk: true },   // refreshes student risk badges (see QueryProvider)
-    mutationFn: (data: BulkGenerateInvoicesInput) =>
-      apiFetch<ApiBulkInvoiceResult>('/finances/invoices/bulk-generate', {
-        method: 'POST',
-        // [Issue 6] One key per click: a retry of the same run replays the original result.
-        headers: data.dryRun ? undefined : { 'Idempotency-Key': newIdempotencyKey() },
-        body: JSON.stringify(data),
-      }),
+    mutationFn: (data: BulkGenerateInvoicesInput) => {
+      const init = { method: 'POST', body: JSON.stringify(data) }
+      const path = '/finances/invoices/bulk-generate'
+      // A preview changes nothing and needs no key.
+      if (data.dryRun) return apiFetch<ApiBulkInvoiceResult>(path, init)
+      // [P1-12] One key per run of this year, term and class, kept until the server confirms it: starting it again
+      // after a lost answer returns the first result. (It used to be a new key on every click.)
+      return apiAction<ApiBulkInvoiceResult>(`invoice-bulk:${data.academicYear}:${data.term}:${data.classId}`, path, init)
+    },
     onSuccess: (_result, variables) => {
       if (!variables.dryRun) {
         qc.invalidateQueries({ queryKey: queryKeys.finances.all() })

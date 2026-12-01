@@ -1,7 +1,8 @@
 # Finance hardening: carry-over guide
 
-For the chat that continues this work from **P1-10**. Written 2026-11-28 by the chat that did P1-05 and P1-06; §1 updated 2026-11-29 after P1-09.
-P1-07 to P1-09 are done: where §2 and §8 speak of them, `IMPLEMENTATION-LOG.md` is the record.
+For the chat that continues this work. Written 2026-11-28 by the chat that did P1-05 and P1-06; §1 updated 2026-12-02 after P1-13 (**P1 is complete in code**).
+P1-07 to P1-13 are done: where §2 and §8 speak of them, `IMPLEMENTATION-LOG.md` is the record. §0 and the text of §8 are history; the next work is P2,
+on the owner's instruction.
 Read it all before touching code. `IMPLEMENTATION-LOG.md` and `DECISIONS.md` are the detailed record; if this guide and the plan
 (Parts 1 to 6) disagree, the plan wins.
 
@@ -13,18 +14,18 @@ Read it all before touching code. `IMPLEMENTATION-LOG.md` and `DECISIONS.md` are
 > Implement P1-10 to P1-13 with their test files, one task and one commit at a time, then test all of P1 thoroughly at the end.
 > Commit and push to that branch. Never push or merge to main. Use the connected Neon database only as the guide describes, and do not change production.
 
-## 1. Where things stand (2026-11-29)
+## 1. Where things stand (2026-12-02)
 
 | Item | State |
 |---|---|
-| `main` (production) | `921808b`, which contains P1-05 and P1-06. Latest migration applied in production: `20261127090000_financial_register`. |
-| P1-07 to P1-09 | Branch `finance-hardening/p1-06-to-p1-13`, one commit. Not merged. |
-| Integration suite | **Never shown green for P1-02 to P1-09.** Written, not run. |
+| `main` | `c3272b7` (includes P1-07 to P1-09 and the Vercel build fix). |
+| P1-10 to P1-13 | Branch `finance-hardening/p1-06-to-p1-13`, **one commit, not pushed, not merged.** New migration `20261130090000_financial_audit_log`. |
+| Integration suite | **Never shown green for P1-02 to P1-13.** Written, not run. |
 | Neon trial (rolled back) | Done for P1-05 only. |
-| Independent review | Done for P1-05. **Not done for P1-06 to P1-09.** |
-| Screens in a browser | Not tried for P1-06 to P1-09. |
+| Independent review | Done for P1-05, and for P1-06 to P1-13 (2026-12-02; findings 1, 2, 3 and 5 fixed, finding 4 is P3-04 and P3-05). |
+| Screens in a browser | Not tried for P1-06 to P1-13. The log has a check list. |
 
-Next numbers: implementer decision **I-51**; migration folder timestamps after `20261128150000`.
+Next numbers: implementer decision **I-61**; migration folder timestamps after `20261130090000`.
 
 ## 2. The owner's instructions (standing)
 
@@ -47,7 +48,7 @@ All in `apps/web/docs/finance-hardening/`:
 2. `04-workflow-and-service-spec.md` §1 (transaction, claim, error and idempotency rules), §3, §4, §14, §15.
 3. `03-data-model-and-accounting-spec.md` §4, §14, §15 and the constraint, trigger and invariant lists.
 4. `05-permissions-and-ui-spec.md` §1 (needed for P1-10).
-5. `IMPLEMENTATION-LOG.md` (P1-01 to P1-09), `DECISIONS.md` (I-01 to I-50), `runbooks/backup-and-freeze.md`.
+5. `IMPLEMENTATION-LOG.md` (P1-01 to P1-13), `DECISIONS.md` (I-01 to I-60), `runbooks/backup-and-freeze.md`.
 
 The repository also has the earlier "hills" gates and rules (see §6). The owner asked for them to be remembered during implementation.
 
@@ -100,11 +101,11 @@ export default { root,
 
 `npx vitest run -c vitest.tmp.config.mts > out.txt`
 
-The suite is not green on `main`: **33 tests fail** there and on this branch (2185 pass, 2218 total after P1-09). Compare names, not counts:
+The suite is not green on `main`: **33 tests fail** on `main` (2185 pass, 2218 total); after P1-13, 32 fail and 2291 pass (2323), the same names. Compare names, not counts:
 `grep -E '^ FAIL ' out.txt | sed -E 's/ [0-9]+ms$//' | sort -u`. Make the baseline list by running the same command on the branch **before** changing anything.
 
 **Types.** `node --max-old-space-size=4096 ./node_modules/typescript/bin/tsc --noEmit --incremental false`
-Baseline after P1-09: **1030 errors**, nearly all because the Prisma client is not generated. Compare the lists; every new line must be explained.
+Baseline at `c3272b7`: **1030 errors**; after P1-13 1077, all of the missing-client kind, nearly all because the Prisma client is not generated. Compare the lists; every new line must be explained.
 
 **Lint.** `npx eslint <changed files>` must be clean.
 
@@ -112,7 +113,7 @@ Baseline after P1-09: **1030 errors**, nearly all because the Prisma client is n
 other files: compare their output before and after. `pnpm hills:logic-diff --base origin/main` reports "needs review" for finance files; do not add allowlist entries.
 
 **SQL on a real database.** A local PostgreSQL 16 was available (`pg_ctlcluster 16 main start`; create a throwaway superuser and database). Check, as done before:
-1. all `prisma/migrations/*/migration.sql` apply in name order to an empty database (37 after P1-09);
+1. all `prisma/migrations/*/migration.sql` apply in name order to an empty database (38 after P1-13);
 2. each new migration runs twice without error and the data does not change;
 3. an old-shaped database with data upgrades correctly;
 4. every new constraint and trigger refuses what it should (direct SQL), including two sessions at once for locks and claims;
@@ -176,20 +177,20 @@ The task text in Part 6 §3 is the authority. The notes under each are the earli
 - `PATCH /library/fines/:id/clear` and `/finances/library-fines/:id/waive` answer 410 `GONE` with guidance; the clear route goes, `libraryService.clearFine` stays.
 - Same change in the screens: `useLibrary.ts` clear → "Send to Finance"; `LibraryFinesTab.tsx` Waive → "Request waiver" (`/library/fine-waivers`).
 
-### P1-10 Permission alignment
+### P1-10 Permission alignment (done)
 - New keys and role mapping in `packages/shared/types/permissions.ts` (Part 5 §1.3); finance, payroll, HR loan and library fine routes use `requirePermission`;
   flag `finance.v2.permissions`; route-matrix unit test; segregation-of-duties helper in `lib/selfReview.ts` (SoD-01 to SoD-15);
   `app/(auth)/finances/page.tsx` uses `usePermissions()`.
 - Admin is refused finance writes; High Rank cannot record payments; Finance cannot approve its own items.
 - Before it is switched on, everyone doing finance work needs a Finance account (Part 5 §1.5): tell the owner.
 
-### P1-11 Financial audit
+### P1-11 Financial audit (done)
 - `financial_audit_log`, append-only with a hash chain (**TRG-05**); `auditService.recordFinancial(tx, …)` under a Postgres advisory lock (no new file); V-02.
 
-### P1-12 Retry policy
+### P1-12 Retry policy (done)
 - Document `withRetry` (`lib/prisma.ts`) as for reads and idempotent work only; money services use the unit of work; screens reuse the same key on retry.
 
-### P1-13 Integrity checker v1
+### P1-13 Integrity checker v1 (done)
 - New `integrityMonitorService.ts`: INV-01, 02, 06, 07, 08; nightly through the existing cron (`app/api/cron/daily-tasks/route.ts`, `runTask`; the single cron is
   in the root `vercel.json`); writes posting exceptions.
 
@@ -199,14 +200,14 @@ The task text in Part 6 §3 is the authority. The notes under each are the earli
 - Expired idempotency records are never deleted; nothing uploads financial evidence yet.
 - `postEntry` computes balance changes from lines read before its claim; nothing edits draft lines today.
 - Posting checks that an account exists, not that it is active (P2-01).
-- Decisions I-15 to I-50 await the owner's confirmation.
+- Decisions I-15 to I-60 await the owner's confirmation.
 
 ## 10. Thorough testing at the end of P1
 
 1. Everything in §6 on the final branch.
 2. Integration suite green on `itest-harness` (owner runs it); record the result in the log.
 3. Rolled-back trial on `itest-harness` of every unmerged migration, in order (ask the owner before running it).
-4. An independent review of P1-06 onward, with findings fixed.
+4. An independent review of P1-06 onward, with findings fixed. (Done 2026-12-02; see the log.)
 5. Exercise the changed screens on the preview, or give the owner a step-by-step check list.
 6. Runbook merge notes for each migration. The owner decides when to merge.
 

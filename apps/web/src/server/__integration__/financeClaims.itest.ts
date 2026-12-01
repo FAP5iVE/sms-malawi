@@ -150,6 +150,22 @@ describe.skipIf(!integrationEnabled())('claims and recovery (P1-07 to P1-09)', (
   const unresolved = (sourceId: string) =>
     db.prisma.postingException.findMany({ where: { sourceId, status: { in: ['OPEN', 'ACKNOWLEDGED'] } } })
 
+  /** The next transaction commits, and then the connection drops before the answer arrives (X-12). */
+  function loseNextAnswer() {
+    const real = holder.current!
+    holder.current = new Proxy(real, {
+      get(target, prop) {
+        const value = (target as Record<string | symbol, unknown>)[prop as string]
+        if (prop !== '$transaction') return value
+        return async (...args: unknown[]) => {
+          holder.current = real
+          await (value as (...a: unknown[]) => Promise<unknown>)(...args)
+          throw Object.assign(new Error('Server has closed the connection.'), { code: 'P1017' })
+        }
+      },
+    })
+  }
+
   /** Send the same decision twice at once: exactly one happens, the other is told it is already done. */
   async function onlyOnce(attempts: Array<() => Promise<unknown>>) {
     const outcomes = await Promise.allSettled(attempts.map((a) => a()))
@@ -198,6 +214,25 @@ describe.skipIf(!integrationEnabled())('claims and recovery (P1-07 to P1-09)', (
       .resolves.toMatchObject({ id: expense.id, status: 'APPROVED' })
     expect(second.replayed).toBe(true)
     expect(await db.prisma.journalEntry.count()).toBe(1)
+  })
+
+  // [P1-12]
+  it('X-12: an approval saved but not acknowledged is replayed by the same key, and books nothing more', async () => {
+    const { expense, budgetId } = await newExpense()
+    loseNextAnswer()
+    await expect(approveExpense(expense.id, BOSS, 'high_rank', true, { idempotency: key('lost') }))
+      .rejects.toMatchObject({ code: 'RETRYABLE', status: 503 })
+    // It did go through.
+    expect((await db.prisma.expense.findUniqueOrThrow({ where: { id: expense.id } })).status).toBe('APPROVED')
+
+    const again = key('lost')
+    await expect(approveExpense(expense.id, BOSS, 'high_rank', true, { idempotency: again }))
+      .resolves.toMatchObject({ id: expense.id, status: 'APPROVED' })
+    expect(again.replayed).toBe(true)
+    expect(await registerRows(expense.id)).toHaveLength(1)
+    expect(await db.prisma.journalEntry.count()).toBe(1)
+    expect((await db.prisma.budget.findUniqueOrThrow({ where: { id: budgetId! } })).spent.toFixed(2)).toBe('250.50')
+    expect(await db.prisma.financialAuditLog.count({ where: { entityType: 'Expense', entityId: expense.id } })).toBe(1)
   })
 
   it('a posting failure leaves the expense pending and the budget untouched', async () => {

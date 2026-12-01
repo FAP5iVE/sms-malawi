@@ -27,6 +27,7 @@ import 'server-only'
  */
 
 import { AsyncLocalStorage } from 'node:async_hooks'
+import { createHash } from 'node:crypto'
 import { prisma } from '@/lib/prisma'
 import { Prisma } from '@prisma/client'
 import { logger } from '@/lib/logger'
@@ -366,6 +367,11 @@ export interface AuditRequestContext {
   pending: Set<Promise<unknown>>
   /** Number of audit entries written (or being written) during this request. */
   entriesWritten: number
+  /** [P1-11] Where the request came from; stored on every financial audit row it causes. */
+  requestId?: string
+  ipAddress?: string
+  /** [P1-11] The signed-in person, read when needed: authentication runs after this context is created. */
+  currentActor?: () => { uid: string; role: string } | undefined
 }
 
 const auditContextStore = new AsyncLocalStorage<AuditRequestContext>()
@@ -1011,4 +1017,217 @@ export async function getAuditStats(daysBack = 7): Promise<{
   ])
 
   return { critical, high, medium, low, totalToday, totalPeriod }
+}
+// ─────────────────────────────────────────────────────────
+//  FINANCIAL AUDIT LOG (Finance Hardening Plan P1-11; X-17; Part 3 §14)
+//
+//  Every change to money writes one row here IN THE SAME TRANSACTION as the change: the row exists if, and only
+//  if, the change was saved. The table is append-only (TRG-05) and each row carries the hash of the row before it.
+//  The general AuditLog above stays as the record the Reports screens read; it is written after the change with
+//  logAfterCommit(), so a failure there cannot make a saved change look failed.
+// ─────────────────────────────────────────────────────────
+
+/** The `prevHash` of the first row. */
+export const FINANCIAL_AUDIT_GENESIS = '0'.repeat(64)
+/** Name of the advisory lock that orders the chain. The database trigger takes the same one. */
+const FINANCIAL_AUDIT_LOCK = 'financial-audit-chain'
+
+export interface FinancialAuditInput {
+  action: string
+  entityType: string
+  entityId: string
+  actorUid: string
+  /** Left out, it is the signed-in person's role when they are the actor, otherwise "system". */
+  actorRole?: UserRole | string
+  /** The register row this change posted, when it posted one. */
+  financialTransactionId?: string | null
+  before?: unknown
+  after?: unknown
+  reason?: string | null
+}
+
+/** One stored row, as it is hashed. */
+export interface FinancialAuditRow {
+  seq: number
+  occurredAt: Date
+  actorUid: string
+  actorRole: string
+  action: string
+  entityType: string
+  entityId: string
+  financialTransactionId: string | null
+  before: unknown
+  after: unknown
+  reason: string | null
+  requestId: string | null
+  ipAddress: string | null
+  prevHash: string
+  hash: string
+}
+
+// Field names whose values are stored masked: bank and wallet numbers, identity numbers, contacts and secrets.
+const SENSITIVE_KEY =
+  /(account_?(number|no)(?![a-z])|bank_?account(?!_?id)|iban|card_?(number|no)(?![a-z])|msisdn|phone|mobile_?(number|no)(?![a-z])|national_?id|^nrb|tpin|passport|password|secret|token|^pin$)/i
+
+/** NUL and unpaired surrogates cannot be stored by PostgreSQL; either would fail the whole money transaction. */
+function storable(text: string): string {
+  let out = ''
+  for (const ch of text) {
+    const code = ch.codePointAt(0) as number
+    if (code === 0) continue
+    out += code >= 0xd800 && code <= 0xdfff ? '\ufffd' : ch
+  }
+  return out
+}
+
+function maskValue(value: unknown): unknown {
+  if (value === null || value === '') return value
+  if (typeof value !== 'string' && typeof value !== 'number') return '****'
+  const text = storable(String(value))
+  return text.length > 4 ? `****${text.slice(-4)}` : '****'
+}
+
+function maskTree(value: unknown): unknown {
+  if (typeof value === 'string') return storable(value)
+  if (Array.isArray(value)) return value.map(maskTree)
+  if (value === null || typeof value !== 'object') return value
+  return Object.fromEntries(
+    Object.entries(value as Record<string, unknown>).map(([key, item]) => [
+      storable(key),
+      SENSITIVE_KEY.test(key) ? maskValue(item) : maskTree(item),
+    ]),
+  )
+}
+
+/** The JSON that is stored for `before` and `after`: dates and amounts as text, sensitive fields masked. */
+export function maskForAudit(value: unknown): unknown {
+  if (value === undefined || value === null) return null
+  // Through JSON first: Dates and Decimals become exactly what the database will hold.
+  const text = JSON.stringify(value, (_key, item) => (typeof item === 'bigint' ? item.toString() : item))
+  return text === undefined ? null : maskTree(JSON.parse(text))
+}
+
+/** JSON with the keys of every object in order, so the same row always hashes to the same value. */
+export function canonicalJson(value: unknown): string {
+  if (Array.isArray(value)) return `[${value.map(canonicalJson).join(',')}]`
+  if (value !== null && typeof value === 'object') {
+    const object = value as Record<string, unknown>
+    return `{${Object.keys(object)
+      .filter((key) => object[key] !== undefined)
+      .sort()
+      .map((key) => `${JSON.stringify(key)}:${canonicalJson(object[key])}`)
+      .join(',')}}`
+  }
+  return JSON.stringify(value ?? null)
+}
+
+/** sha256(prevHash ‖ canonical(row)). */
+export function financialAuditHash(row: Omit<FinancialAuditRow, 'hash'>): string {
+  const { prevHash, occurredAt, ...rest } = row
+  return createHash('sha256')
+    .update(prevHash)
+    .update(canonicalJson({ ...rest, occurredAt: occurredAt.toISOString() }))
+    .digest('hex')
+}
+
+/**
+ * Add one row to the financial audit log, inside the caller's transaction.
+ *
+ * Call it AFTER every other write of that transaction. It takes a school-wide lock that is held until commit, so
+ * it is the last lock in the order (Part 4 §1.2): a transaction that went on to lock another row could deadlock
+ * with one waiting here. A failure here fails the transaction: no money changes without its audit row.
+ */
+export async function recordFinancial(
+  tx: Pick<Prisma.TransactionClient, 'financialAuditLog' | '$queryRaw'>,
+  input: FinancialAuditInput,
+): Promise<{ seq: number; hash: string }> {
+  const context = auditContextStore.getStore()
+  const signedIn = context?.currentActor?.()
+  const actorRole = input.actorRole ?? (signedIn?.uid === input.actorUid ? signedIn.role : 'system')
+
+  await tx.$queryRaw`
+    SELECT 1 AS "held" FROM (SELECT pg_advisory_xact_lock(hashtextextended(${FINANCIAL_AUDIT_LOCK}, 0))) AS "chain"`
+  // Read after the lock: whoever held it before has committed, so this is the true last row.
+  const last = await tx.financialAuditLog.findFirst({ orderBy: { seq: 'desc' }, select: { seq: true, hash: true } })
+
+  const row: Omit<FinancialAuditRow, 'hash'> = {
+    seq: (last?.seq ?? 0) + 1,
+    occurredAt: new Date(),
+    actorUid: storable(input.actorUid),
+    actorRole: storable(String(actorRole)),
+    action: storable(input.action),
+    entityType: storable(input.entityType),
+    entityId: storable(input.entityId),
+    financialTransactionId: input.financialTransactionId ?? null,
+    before: maskForAudit(input.before),
+    after: maskForAudit(input.after),
+    reason: input.reason ? storable(input.reason) : null,
+    requestId: context?.requestId ? storable(context.requestId) : null,
+    ipAddress: context?.ipAddress ? storable(context.ipAddress) : null,
+    prevHash: last?.hash ?? FINANCIAL_AUDIT_GENESIS,
+  }
+  const hash = financialAuditHash(row)
+  const { before, after, ...columns } = row
+  await tx.financialAuditLog.create({
+    data: {
+      ...columns,
+      // Left out when there is nothing to store, so the column is NULL.
+      ...(before === null ? {} : { before: before as Prisma.InputJsonValue }),
+      ...(after === null ? {} : { after: after as Prisma.InputJsonValue }),
+      hash,
+    },
+    select: { seq: true },
+  })
+  return { seq: row.seq, hash }
+}
+
+export type FinancialAuditVerdict =
+  | { ok: true; checked: number }
+  | { ok: false; checked: number; brokenAt: number; reason: 'GAP' | 'LINK' | 'CONTENT' }
+
+/**
+ * Walk the chain from the first row (the check behind INV-29). Reports the first row that is missing, does not
+ * follow the one before it, or no longer matches its own hash. Rows cut off the END of the log cannot be seen from
+ * the log alone: compare `checked` with the last count that was verified.
+ */
+export async function verifyFinancialAuditChain(
+  db: Pick<Prisma.TransactionClient, 'financialAuditLog'> = prisma,
+  batchSize = 500,
+): Promise<FinancialAuditVerdict> {
+  let previous = FINANCIAL_AUDIT_GENESIS
+  let checked = 0
+  for (;;) {
+    const rows = (await db.financialAuditLog.findMany({
+      where: { seq: { gt: checked } },
+      orderBy: { seq: 'asc' },
+      take: batchSize,
+    })) as unknown as FinancialAuditRow[]
+    for (const stored of rows) {
+      const broken = (reason: 'GAP' | 'LINK' | 'CONTENT') =>
+        ({ ok: false as const, checked, brokenAt: checked + 1, reason })
+      if (stored.seq !== checked + 1) return broken('GAP')
+      if (stored.prevHash !== previous) return broken('LINK')
+      const { hash, ...content } = stored
+      if (financialAuditHash(content) !== hash) return broken('CONTENT')
+      previous = hash
+      checked += 1
+    }
+    if (rows.length < batchSize) return { ok: true, checked }
+  }
+}
+
+/**
+ * The general audit entry for a change that has ALREADY been saved. It never throws (V-02): an error here used to
+ * reach the person as a failed request although the money had moved. The financial audit log, written with the
+ * change, is the record that cannot be lost; a failure here is logged for follow-up.
+ */
+export async function logAfterCommit(entry: AuditEntry): Promise<void> {
+  try {
+    await log(entry)
+  } catch (err) {
+    logger.error(
+      { err, action: entry.action, entityType: entry.entityType, entityId: entry.entityId },
+      '[auditService] general audit entry failed after the change was saved',
+    )
+  }
 }

@@ -23,7 +23,8 @@ import 'server-only'
 import { prisma } from '@/lib/prisma'
 import { logger } from '@/lib/logger'
 import * as auditService from '@/server/services/auditService'
-import { assertNotSelfReview } from '@/server/lib/selfReview'
+import { assertNotSelfReview, assertSegregation, resolvePerson } from '@/server/lib/selfReview'
+import * as settingsService from '@/server/services/settingsService'
 import { FinancialError, runFinancialTransaction, type IdempotencyContext } from '@/server/lib/financialUnitOfWork'
 import * as algolia from '@/server/services/algoliaService'
 import type { UserRole } from '@shared/types/roles'
@@ -437,16 +438,23 @@ export async function recordAdvance(assetRequestId: string, data: RecordAdvanceI
     throw Object.assign(new Error('This request has not been approved yet — approve it before recording an advance against it.'), { status: 409 })
   }
 
-  const advance = await prisma.assetAdvance.create({
-    data: {
-      assetRequestId,
-      supplier:      data.supplier,
-      amount:        data.amount,
-      advancedByUid: actorUid,
-      notes:         data.notes ?? null,
-    },
+  const advance = await prisma.$transaction(async (tx) => {
+    const created = await tx.assetAdvance.create({
+      data: {
+        assetRequestId,
+        supplier:      data.supplier,
+        amount:        data.amount,
+        advancedByUid: actorUid,
+        notes:         data.notes ?? null,
+      },
+    })
+    await auditService.recordFinancial(tx, {
+      action: 'assetAdvance.record', entityType: 'AssetAdvance', entityId: created.id, actorUid, actorRole,
+      after: { assetRequestId, supplier: data.supplier, amount: data.amount, status: 'PENDING' },
+    })
+    return created
   })
-  await auditService.log({
+  await auditService.logAfterCommit({
     action: 'assetAdvance.record', entityType: 'AssetAdvance', entityId: advance.id,
     actorUid, actorRole, metadata: { after: { assetRequestId, supplier: data.supplier, amount: data.amount } },
   })
@@ -463,8 +471,11 @@ async function resolveAdvance(
   status: 'RECONCILED' | 'WRITTEN_OFF',
   notes: string | undefined,
   actorUid: string,
+  actorRole: UserRole,
   idempotency?: IdempotencyContext,
 ) {
+  // [P1-10] With finance.v2.permissions on, whoever paid the advance out does not also close it.
+  const segregate = await settingsService.isFinanceV2('permissions')
   return runFinancialTransaction({ actorUid, idempotency }, async (tx) => {
     const claim = await tx.assetAdvance.updateMany({
       where: { id, status: 'PENDING' },
@@ -477,7 +488,20 @@ async function resolveAdvance(
         'STATE_CONFLICT', 409, 'This advance has already been resolved.', { status: existing.status },
       )
     }
-    return serializeAdvance(await tx.assetAdvance.findUniqueOrThrow({ where: { id } }))
+    const advance = await tx.assetAdvance.findUniqueOrThrow({ where: { id } })
+    if (segregate) {
+      assertSegregation('SoD-08', await resolvePerson(tx, actorUid), await resolvePerson(tx, advance.advancedByUid),
+        status === 'RECONCILED'
+          ? 'You recorded this advance, so another authorised user must reconcile it.'
+          : 'You recorded this advance, so another authorised user must write it off.')
+    }
+    await auditService.recordFinancial(tx, {
+      action: status === 'RECONCILED' ? 'assetAdvance.reconcile' : 'assetAdvance.writeOff',
+      entityType: 'AssetAdvance', entityId: id, actorUid, actorRole, reason: notes,
+      before: { status: 'PENDING' },
+      after: { status, amount: advance.amount, supplier: advance.supplier, assetRequestId: advance.assetRequestId },
+    })
+    return serializeAdvance(advance)
   })
 }
 
@@ -485,9 +509,11 @@ export async function reconcileAdvance(
   id: string, data: ReconcileAdvanceInput, actorUid: string, actorRole: UserRole,
   options: { idempotency?: IdempotencyContext } = {},
 ) {
-  const advance = await resolveAdvance(id, 'RECONCILED', data.notes ?? undefined, actorUid, options.idempotency)
+  const advance = await resolveAdvance(
+    id, 'RECONCILED', data.notes ?? undefined, actorUid, actorRole, options.idempotency,
+  )
   if (!options.idempotency?.replayed) {
-    await auditService.log({
+    await auditService.logAfterCommit({
       action: 'assetAdvance.reconcile', entityType: 'AssetAdvance', entityId: id,
       actorUid, actorRole, metadata: { after: { notes: data.notes } },
     })
@@ -499,9 +525,11 @@ export async function writeOffAdvance(
   id: string, data: WriteOffAdvanceInput, actorUid: string, actorRole: UserRole,
   options: { idempotency?: IdempotencyContext } = {},
 ) {
-  const advance = await resolveAdvance(id, 'WRITTEN_OFF', data.notes ?? undefined, actorUid, options.idempotency)
+  const advance = await resolveAdvance(
+    id, 'WRITTEN_OFF', data.notes ?? undefined, actorUid, actorRole, options.idempotency,
+  )
   if (!options.idempotency?.replayed) {
-    await auditService.log({
+    await auditService.logAfterCommit({
       action: 'assetAdvance.writeOff', entityType: 'AssetAdvance', entityId: id,
       actorUid, actorRole, metadata: { after: { notes: data.notes } },
     })

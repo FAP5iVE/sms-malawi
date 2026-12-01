@@ -94,6 +94,23 @@ After the merge:
   redeploy. If the loan migration stopped on duplicate loans, someone must decide which loan is right; the migration changes none.
 - The previous code keeps working against the new schema, except that approving a second active loan is refused. Redeploying it needs no database change.
 
+## 2d. Merging P1-10 to P1-13 (`20261130090000_financial_audit_log`)
+
+Before the merge:
+1. The integration suite has passed on the test branch, including `financialAudit.itest.ts` and `integrityMonitor.itest.ts`.
+2. The migration only adds a table, functions and triggers; it changes no existing data. It is safe to run twice. The previous code ignores the table.
+3. **Do not switch on `finance.v2.permissions` as part of this merge.** First give everyone who does finance work a Finance account (Part 5 §1.5); payroll
+   needs two such people (SoD-08). With the flag off, access is as before.
+4. Nothing may truncate `financial_audit_log` (the trigger refuses it). Restores and test resets must not list it in a TRUNCATE.
+
+After the merge:
+- `_prisma_migrations` shows the migration with `finished_at` set.
+- Record one small payment: a row appears in `financial_audit_log` with `seq` and a hash.
+- After the next daily run (04:00 UTC) the Finance page may list integrity findings (INV-01, 02, 06, 07, 08) beside the missing-journal items. INV-02 will list
+  every invoice that used advance credit until P3-04: that is a real mismatch, not a fault of the checker. **Do not repair them by hand** (§4).
+- If the build failed on the migration, fix the cause, run `prisma migrate resolve --rolled-back 20261130090000_financial_audit_log` against production
+  (`DIRECT_URL`) and redeploy. The previous code keeps working against the new schema; redeploying it needs no database change.
+
 ## 3. Rolling a migration back
 
 Because migrations are additive, the first response to a problem is **to switch the module's flag off**

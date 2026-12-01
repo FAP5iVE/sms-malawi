@@ -30,7 +30,10 @@ vi.mock('@/lib/logger', () => ({ logger: { info: vi.fn(), warn: vi.fn(), error: 
 vi.mock('@/lib/email', () => ({ sendEmail: vi.fn() }))
 vi.mock('@/lib/tempPassword', () => ({ generateTempPassword: vi.fn() }))
 vi.mock('firebase-admin', () => ({ auth: () => ({}) }))
-vi.mock('@/server/services/auditService', () => ({ log: vi.fn(), logAsync: vi.fn() }))
+vi.mock('@/server/services/auditService', () => {
+  const log = vi.fn()
+  return { log, logAfterCommit: log, logAsync: vi.fn(), recordFinancial: vi.fn() }
+})
 vi.mock('@/server/services/algoliaService', () => ({ bulkIndexAssets: vi.fn(), indexAsset: vi.fn(), indexStaff: vi.fn(), updateAsset: vi.fn(), updateStaff: vi.fn() }))
 vi.mock('@/server/services/leaveConflictService', () => ({ checkLeaveConflicts: vi.fn(async () => ({ conflicts: [] })) }))
 vi.mock('@/server/services/notificationService', () => ({ sendLeaveUpdate: vi.fn() }))

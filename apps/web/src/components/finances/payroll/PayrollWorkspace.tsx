@@ -31,7 +31,7 @@
 import { useState } from 'react'
 import { ClipboardList, Users, Wallet, TrendingUp, Settings } from 'lucide-react'
 import { ModuleTabs, type TabItem } from '@/components/shared/ModuleTabs'
-import { usePermissions } from '@/hooks/usePermissions'
+import { usePermissions, useFinanceAccess } from '@/hooks/usePermissions'
 import { PayrollRunsTab } from './PayrollRunsTab'
 import { SalaryStructureTab } from './SalaryStructureTab'
 import { MyPayTab } from './MyPayTab'
@@ -51,7 +51,9 @@ interface PayrollWorkspaceProps {
 export function PayrollWorkspace({ defaultTab }: PayrollWorkspaceProps) {
   const { can } = usePermissions()
 
-  const canRuns = can('finance.viewPayrollRuns')
+  // [P1-10] Under finance.v2.permissions the runs tab follows the finance access table.
+  const finance = useFinanceAccess()
+  const canRuns = finance.permissionsV2 ? finance.can('payroll.view') : can('finance.viewPayrollRuns')
   const canStructure = can('hr.manageSalaryStructure') || can('finance.manageSalaryStructure')
   const canMyPay = can('hr.viewOwnPayslips')
   const canInsights = can('report.viewPayrollSummary')
@@ -69,6 +71,9 @@ export function PayrollWorkspace({ defaultTab }: PayrollWorkspaceProps) {
   const [active, setActive] = useState<PayrollWorkspaceTab>(
     tabs.some((t) => t.id === defaultTab) ? defaultTab : (tabs[0]?.id ?? 'mypay'),
   )
+
+  // A tab can disappear once the access rules arrive; never leave the panel empty.
+  const shownTab = tabs.some((t) => t.id === active) ? active : tabs[0]?.id
 
   if (tabs.length === 0) {
     return (
@@ -89,12 +94,12 @@ export function PayrollWorkspace({ defaultTab }: PayrollWorkspaceProps) {
 
   return (
     <div className="space-y-6">
-      <ModuleTabs tabs={tabs} active={active} onChange={setActive} variant="underline" id="payroll-workspace" />
-      {active === 'runs' && canRuns && <PayrollRunsTab />}
-      {active === 'structure' && canStructure && <SalaryStructureTab />}
-      {active === 'mypay' && canMyPay && <MyPayTab canViewAnyPayslips={canViewAnyPayslips} />}
-      {active === 'insights' && canInsights && <PayrollInsightsTab />}
-      {active === 'settings' && canSettings && <PayrollSettingsTab />}
+      <ModuleTabs tabs={tabs} active={shownTab ?? active} onChange={setActive} variant="underline" id="payroll-workspace" />
+      {shownTab === 'runs' && canRuns && <PayrollRunsTab />}
+      {shownTab === 'structure' && canStructure && <SalaryStructureTab />}
+      {shownTab === 'mypay' && canMyPay && <MyPayTab canViewAnyPayslips={canViewAnyPayslips} />}
+      {shownTab === 'insights' && canInsights && <PayrollInsightsTab />}
+      {shownTab === 'settings' && canSettings && <PayrollSettingsTab />}
     </div>
   )
 }

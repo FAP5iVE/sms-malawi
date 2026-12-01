@@ -173,7 +173,7 @@ const VERBS = ['get', 'post', 'put', 'patch', 'delete', 'all'] as const
 const AUTH_MIDDLEWARE = /\b(verifyAuth|requireAuth|verifyAuthOptional)\b/
 // NB: verifyAuthOptional would NOT count as authenticating; handled below.
 const GATE_MIDDLEWARE =
-  /\b(requireRole|requirePermission|requireAnyPermission|requireAllPermissions|requireSuperUser)\b/
+  /\b(requireRole|requirePermission|requireAnyPermission|requireAllPermissions|requireFinancePermission|requireSuperUser)\b/
 
 export function middlewareAuthenticates(mw: string): boolean {
   if (/\bverifyAuthOptional\b/.test(mw)) return false
@@ -605,6 +605,8 @@ export function collectUnmountedRouters(webRoot: string): string[] {
 export type GateSpec =
   | { kind: 'role'; roles: string[] }
   | { kind: 'perm'; mode: 'one' | 'any' | 'all'; permissions: string[] }
+  /** [P1-10] A row of FINANCE_GATES; which side applies depends on finance.v2.permissions. */
+  | { kind: 'finance'; gate: string }
 
 const quoted = (text: string): string[] => [...text.matchAll(/['"]([A-Za-z_.]+)['"]/g)].map((m) => m[1]!)
 
@@ -626,6 +628,9 @@ export function parseGate(mw: string, constArrays: Map<string, string[]>): GateS
     }
     return { kind: 'role', roles }
   }
+  // Not anchored at the start: a comment written above the middleware is part of its text.
+  const finance = /(?:^|\s)requireFinancePermission\(\s*['"]([\w.]+)['"]\s*\)$/.exec(mw)
+  if (finance) return { kind: 'finance', gate: finance[1]! }
   const one = /^requirePermission\(\s*['"]([\w.]+)['"]\s*\)$/.exec(mw)
   if (one) return { kind: 'perm', mode: 'one', permissions: [one[1]!] }
   const multi = /^require(Any|All)Permissions?\(\s*\[([\s\S]*)\]\s*\)$/.exec(mw)

@@ -55,7 +55,8 @@ import 'server-only'
 import type { LibraryFine } from '@prisma/client'
 import { prisma }    from '@/lib/prisma'
 import { logger }    from '@/lib/logger'
-import { assertNotSelfReview } from '@/server/lib/selfReview'
+import { assertNotSelfReview, assertSegregation, resolvePerson } from '@/server/lib/selfReview'
+import * as settingsService from '@/server/services/settingsService'
 import {
   FinancialError, runFinancialTransaction, type FinancialTx, type IdempotencyContext,
 } from '@/server/lib/financialUnitOfWork'
@@ -215,6 +216,11 @@ export async function createFineWaiverRequest(
         status:          'PENDING',
       },
     })
+    await auditService.recordFinancial(tx, {
+      action: 'library.fine_waiver_requested', entityType: 'LibraryFine', entityId: input.fineId,
+      actorUid: input.requestedByUid, reason: input.reason,
+      after: { waiverId: req.id, amount: balance, status: 'PENDING' },
+    })
     return req.id
   })
 
@@ -227,6 +233,7 @@ export async function approveFineWaiver(
   actorUid:  string,
   options:   { idempotency?: IdempotencyContext } = {},
 ): Promise<void> {
+  const segregate = await settingsService.isFinanceV2('permissions')
   await runFinancialTransaction({ actorUid, idempotency: options.idempotency }, async (tx) => {
     const first = await tx.fineWaiverRequest.findUnique({ where: { id: waiverId } })
     if (!first) throw new FinancialError('NOT_FOUND', 404, 'Waiver request not found.')
@@ -235,6 +242,14 @@ export async function approveFineWaiver(
     const waiver = await pendingWaiver(tx, waiverId)
     // [Issue 7] A waiver may not be decided by the person who requested it.
     assertNotSelfReview(waiver.requestedByUid, actorUid, 'fine waiver request')
+    // [P1-10] Nor, with finance.v2.permissions on, by whoever assessed the fine or by the person who owes it.
+    if (segregate) {
+      const actor = await resolvePerson(tx, actorUid)
+      assertSegregation('SoD-14', actor, { staffId: fine.staffId },
+        'You cannot waive your own fine. Ask another authorised user.')
+      assertSegregation('SoD-07', actor, await resolvePerson(tx, fine.markedByUid),
+        'You assessed this fine, so another authorised user must decide the waiver.')
+    }
 
     const now = new Date()
     const decided = await tx.fineWaiverRequest.updateMany({
@@ -251,6 +266,12 @@ export async function approveFineWaiver(
       data:  { status: 'WAIVED', waivedAt: now, waivedByUid: actorUid },
     })
     if (waived.count !== 1) throw fineAlreadySettled(fine.status)
+    await auditService.recordFinancial(tx, {
+      action: 'library.fine_waived', entityType: 'LibraryFine', entityId: waiver.fineId, actorUid,
+      reason: waiver.reason,
+      before: { status: fine.status, amount: fine.amount },
+      after: { status: 'WAIVED', waiverId, requestedByUid: waiver.requestedByUid },
+    })
     return { fineId: waiver.fineId }
   })
 
@@ -265,11 +286,17 @@ export async function rejectFineWaiver(
   const waiver = await pendingWaiver(prisma, waiverId)
   assertNotSelfReview(waiver.requestedByUid, actorUid, 'fine waiver request')
 
-  const decided = await prisma.fineWaiverRequest.updateMany({
-    where: { id: waiverId, status: 'PENDING' },
-    data:  { status: 'REJECTED', reviewNotes: reason, reviewedByUid: actorUid, reviewedAt: new Date() },
+  await prisma.$transaction(async (tx) => {
+    const decided = await tx.fineWaiverRequest.updateMany({
+      where: { id: waiverId, status: 'PENDING' },
+      data:  { status: 'REJECTED', reviewNotes: reason, reviewedByUid: actorUid, reviewedAt: new Date() },
+    })
+    if (decided.count !== 1) throw waiverAlreadyDecided(waiver.status)
+    await auditService.recordFinancial(tx, {
+      action: 'library.fine_waiver_rejected', entityType: 'LibraryFine', entityId: waiver.fineId, actorUid, reason,
+      before: { waiverId, status: 'PENDING' }, after: { waiverId, status: 'REJECTED' },
+    })
   })
-  if (decided.count !== 1) throw waiverAlreadyDecided(waiver.status)
 
   logger.info({ event: 'library.waiver.rejected', waiverId, actorUid })
 }
@@ -288,13 +315,20 @@ export async function payLibraryFine(
   actorRole: string,
   options:   { idempotency?: IdempotencyContext } = {},
 ) {
+  const segregate = await settingsService.isFinanceV2('permissions')
   const fine = await runFinancialTransaction({ actorUid, idempotency: options.idempotency }, async (tx) => {
     const current = await lockFine(tx, fineId)
+    // [P1-10] With finance.v2.permissions on, nobody takes the money for their own fine.
+    if (segregate) {
+      assertSegregation('SoD-07', await resolvePerson(tx, actorUid), { staffId: current.staffId },
+        'You cannot receive payment of your own fine. Ask another authorised user.')
+    }
     const now = new Date()
     const claim = await tx.libraryFine.updateMany({
       where: { id: fineId, status: 'PENDING' },
       data:  { status: 'PAID', paidAt: now, clearedByUid: actorUid },
     })
+    let registered: financialRegister.RegisteredEntry | undefined
     if (claim.count !== 1) throw fineAlreadySettled(current.status)
 
     if (gt(current.amount, ZERO)) {
@@ -304,7 +338,7 @@ export async function payLibraryFine(
         : current.staffId
           ? { partyType: 'STAFF' as const, partyId: current.staffId }
           : {}
-      await financialRegister.recordAndPost(
+      registered = await financialRegister.recordAndPost(
         tx,
         {
           type: 'LIBRARY_FINE_PAYMENT',
@@ -329,11 +363,16 @@ export async function payLibraryFine(
         },
       )
     }
+    await auditService.recordFinancial(tx, {
+      action: 'library.fine_cleared', entityType: 'LibraryFine', entityId: fineId, actorUid, actorRole,
+      financialTransactionId: registered?.transactionId,
+      before: { status: current.status }, after: { status: 'PAID', amount: current.amount },
+    })
     return tx.libraryFine.findUniqueOrThrow({ where: { id: fineId } })
   })
 
   if (!options.idempotency?.replayed) {
-    await auditService.log({
+    await auditService.logAfterCommit({
       action: 'library.fine_cleared', entityType: 'LibraryFine', entityId: fineId, actorUid, actorRole,
       metadata: { context: { amount: Number(fine.amount), bookTitle: fine.bookTitle } },
     })

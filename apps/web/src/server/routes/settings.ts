@@ -61,6 +61,7 @@ import { rateLimit } from '@/lib/ratelimit'
 import { z }                 from 'zod'
 import { prisma }            from '@/lib/prisma'
 import { requireRole }       from '@/lib/verifyAuth'
+import { requireFinancePermission } from '@/server/middleware/verifyPermission'
 import {
   listGradingScales,
   updateGradeScale,
@@ -69,6 +70,8 @@ import {
 }                            from '@/server/services/gradeService'
 import * as settingsService  from '@/server/services/settingsService'
 import * as hrService          from '@/server/services/hrService'
+import * as auditService       from '@/server/services/auditService'
+import type { Prisma }         from '@prisma/client'
 import { SETTING_KEYS, SETTING_META, FINANCE_V2_MODULES } from '@shared/types/settings'
 import { validateCaConfig } from '@shared/constants/exams'
 import { validateIdFormat } from '@shared/constants/malawi/registration'
@@ -89,20 +92,27 @@ async function readSettings(keys: string[]): Promise<Record<string, string>> {
   return Object.fromEntries(rows.map((r) => [r.key, r.value as string]))
 }
 
+/** One upsert per pair, on the given client (the global one, or a caller's transaction). */
+function settingUpserts(
+  db:       Pick<Prisma.TransactionClient, 'systemSettings'>,
+  pairs:    Record<string, string>,
+  actorUid: string,
+) {
+  return Object.entries(pairs).map(([key, value]) =>
+    db.systemSettings.upsert({
+      where:  { key },
+      create: { key, value, updatedByUid: actorUid },
+      update: { value, updatedByUid: actorUid },
+    }),
+  )
+}
+
 /** Upsert a set of key-value pairs */
 async function writeSettings(
   pairs:    Record<string, string>,
   actorUid: string,
 ): Promise<void> {
-  await prisma.$transaction(
-    Object.entries(pairs).map(([key, value]) =>
-      prisma.systemSettings.upsert({
-        where:  { key },
-        create: { key, value, updatedByUid: actorUid },
-        update: { value, updatedByUid: actorUid },
-      }),
-    ),
-  )
+  await prisma.$transaction(settingUpserts(prisma, pairs, actorUid))
   logger.info({ event: 'settings.updated', keys: Object.keys(pairs), actorUid })
 }
 
@@ -328,7 +338,8 @@ settingsRouter.post(
 )
 
 // ─────────────────────────────────────────────────────────────────────────────
-// FINANCE SETTINGS  (admin | finance)
+// FINANCE SETTINGS  (read: admin | finance; change: FINANCE_GATES
+// 'financeConfig.manage' — with `finance.v2.permissions` on, Finance only) [P1-10]
 // ─────────────────────────────────────────────────────────────────────────────
 
 const FINANCE_KEYS = [
@@ -357,24 +368,37 @@ settingsRouter
     ])
     return res.json({ ...scalars, payeBrackets, pensionPercent, loanInterestRate })
   })
-  .patch(requireRole(['admin', 'finance']), async (req, res) => {
+  .patch(requireFinancePermission('financeConfig.manage'), async (req, res) => {
     const body = req.body as Record<string, unknown>
     const allowed = Object.fromEntries(
       Object.entries(body as Record<string, string>)
         .filter(([k]) => FINANCE_KEYS.includes(k)),
     )
-    if (Object.keys(allowed).length > 0) {
-      await writeSettings(allowed, req.user!.uid)
+    const uid = req.user!.uid
+    const typed: Array<[SettingKey, unknown]> = []
+    if (body.payeBrackets !== undefined) typed.push([SETTING_KEYS.FINANCE_PAYE_BRACKETS, body.payeBrackets])
+    if (body.pensionPercent !== undefined) typed.push([SETTING_KEYS.FINANCE_PENSION_PERCENT, Number(body.pensionPercent)])
+    if (body.loanInterestRate !== undefined) {
+      typed.push([SETTING_KEYS.STAFF_LOAN_INTEREST_RATE, Number(body.loanInterestRate)])
     }
     try {
-      if (body.payeBrackets !== undefined) {
-        await settingsService.set(SETTING_KEYS.FINANCE_PAYE_BRACKETS, body.payeBrackets as never, req.user!.uid)
-      }
-      if (body.pensionPercent !== undefined) {
-        await settingsService.set(SETTING_KEYS.FINANCE_PENSION_PERCENT, Number(body.pensionPercent) as never, req.user!.uid)
-      }
-      if (body.loanInterestRate !== undefined) {
-        await settingsService.set(SETTING_KEYS.STAFF_LOAN_INTEREST_RATE, Number(body.loanInterestRate) as never, req.user!.uid)
+      // [P1-11] These values decide what people are charged and paid: the change and its audit row (old and new
+      // values) are saved together. A value that is refused now saves nothing at all.
+      if (Object.keys(allowed).length > 0 || typed.length > 0) {
+        await prisma.$transaction(async (tx) => {
+          const keys = [...Object.keys(allowed), ...typed.map(([key]) => key as string)]
+          const rows = await tx.systemSettings.findMany({ where: { key: { in: keys } } })
+          const before = Object.fromEntries(rows.map((r) => [r.key, r.value]))
+          for (const upsert of settingUpserts(tx, allowed, uid)) await upsert
+          for (const [key, value] of typed) await settingsService.set(key, value as never, uid, tx)
+          await auditService.recordFinancial(tx, {
+            action: 'finance.settings_updated', entityType: 'SystemSettings', entityId: 'finance',
+            actorUid: uid, actorRole: req.user!.role,
+            before, after: { ...allowed, ...Object.fromEntries(typed) },
+          })
+        })
+        for (const [key] of typed) await settingsService.invalidate(key)
+        logger.info({ event: 'settings.updated', keys: Object.keys(allowed), actorUid: uid })
       }
     } catch (err) {
       return sendError(res, err, { defaultStatus: 400, fallbackMessage: 'Invalid finance settings data.', tags: { module: 'settings' } })

@@ -33,7 +33,11 @@
  *      ?tab= value (invoices, expenses, budget, feeStructure, ...) still
  *      deep-links to the same screen: it resolves to its leaf, and the
  *      leaf's group highlights automatically. ?tab=windows is new.
- * [DEPENDS ON]: @/hooks/useViewingPeriod
+ * [P1-10]: which tabs and panels appear is decided by useFinanceAccess() — the
+ *   same table the server enforces — not by role names. With
+ *   `finance.v2.permissions` off each role sees what it saw before; with it on,
+ *   each tab follows its permission (plan Part 5 §1).
+ * [DEPENDS ON]: @/hooks/useViewingPeriod, @/hooks/usePermissions
  */
 
 import { useState, Suspense }    from 'react'
@@ -41,6 +45,8 @@ import { useSearchParams }       from 'next/navigation'
 import { RoleGuard }             from '@/components/shared/RoleGuard'
 import { ModuleSurface }         from '@/components/shared/ModuleSurface'
 import { useAuthStore }          from '@/store/authStore'
+import { useFinanceAccess }      from '@/hooks/usePermissions'
+import type { FinanceGate }      from '@shared/types/permissions'
 import { useViewingPeriod }      from '@/hooks/useViewingPeriod'
 import { InvoicesTab }           from '@/components/finances/InvoicesTab'
 import { ExpensesTab }           from '@/components/finances/ExpensesTab'
@@ -83,6 +89,12 @@ type Tab =
   | 'procurement'
   // Moved here from Procurement's sub-tabs: the calendar half of the budget.
   | 'windows'
+
+/** Every ?tab= value this page knows. */
+const TAB_IDS: readonly Tab[] = [
+  'invoices', 'expenses', 'payroll', 'budget', 'feeStructure', 'financeFeeStructure', 'bulkInvoiceGenerator',
+  'scholarships', 'fines', 'reports', 'forecast', 'ledger', 'debts', 'procurement', 'windows',
+]
 
 type GroupId =
   | 'billing' | 'feeSetup' | 'spending' | 'budget' | 'procurement' | 'payroll' | 'accounting'
@@ -150,6 +162,7 @@ function FinanceAttentionBanner() {
 
 function FinancesContent() {
   const { role }   = useAuthStore()
+  const access     = useFinanceAccess()
   // [UNIVERSAL PERIOD FILTER] The viewing period (header switcher), not the
   // school's current setting: this is what makes past terms reachable here.
   const { academicYear, term: viewingTerm, isLoading: periodLoading } = useViewingPeriod()
@@ -157,32 +170,27 @@ function FinancesContent() {
   const TERM = viewingTerm ?? 0
 
   const isStudent = role === 'student'
-  const isFinance = role === 'finance' || role === 'admin'
   // HR reaches this page for read-only payroll visibility only (it holds
   // finance.viewPayrollRuns, not the finance-management permissions).
   const isHRPayrollViewer = role === 'hr'
-  // [PRODUCTION FIX] The comment this replaced claimed "high_rank retains
-  // its existing broader finance visibility" — that was false: isFinance
-  // above only ever matched 'finance' and 'admin', so high_rank could see
-  // nothing here but Invoices and Budget. high_rank formally holds
-  // finance.approveExpense/rejectExpense and finance.approvePayroll
-  // (packages/shared/types/permissions.ts), which is exactly what this
-  // page's Expenses and Payroll tabs gate their approve/reject/approve
-  // actions on internally (ExpensesTab.tsx already checks
-  // can('finance.approveExpense'); PayrollApprovalPanel checks
-  // can('finance.approvePayroll')) — so high_rank had a real, working
-  // approval permission with literally no tab that would ever render it.
-  // That's the direct cause of "finance modules that require High rank
-  // approval do not appear in the high rank tab or anywhere."
-  const isHighRank = role === 'high_rank'
+  // [P1-10] While `finance.v2.permissions` is off, a tab keeps the role list it
+  // had; with it on, the tab follows the permission its screen needs.
+  const staffViewer = !isStudent && !isHRPayrollViewer
+  const shows = (gate: FinanceGate, before: boolean): boolean =>
+    access.permissionsV2 ? !isStudent && access.can(gate) : before
+  const wasFinance = role === 'finance' || role === 'admin'
+  // high_rank holds finance.approveExpense/rejectExpense and
+  // finance.approvePayroll, so it reaches Expenses and Payroll.
+  const wasFinanceOrHighRank = wasFinance || role === 'high_rank'
+  const seesSummary = shows('summary.view', staffViewer)
 
-  // Don't fetch the finance summary for the HR payroll viewer — the summary is
-  // never rendered for them and GET /finances/summary would 403 (HR lacks it).
+  // Fetch the summary only for those it is rendered for — GET /finances/summary
+  // refuses everyone else (HR lacks it).
   // useFinanceSummary is enabled-gated on both args being truthy, so passing an
   // empty year disables the query without changing the hook's signature.
   const { data: summary, isLoading: summaryLoading } = useFinanceSummary(
-    isHRPayrollViewer ? '' : YEAR,
-    isHRPayrollViewer ? 0 : TERM,
+    access.ready && seesSummary ? YEAR : '',
+    access.ready && seesSummary ? TERM : 0,
   )
 
   // Visibility is decided per LEAF (exactly as it was per flat tab before);
@@ -191,51 +199,50 @@ function FinancesContent() {
   const GROUPS: GroupDef[] = ([
     {
       id: 'billing', label: isStudent ? 'My Fees' : 'Billing', leaves: [
-        { id: 'invoices',             label: 'Invoices',        show: !isHRPayrollViewer },
-        { id: 'bulkInvoiceGenerator', label: 'Bulk generator',  show: isFinance },
-        { id: 'scholarships',         label: 'Scholarships',    show: isFinance },
-        { id: 'fines',                label: 'Library fines',   show: isFinance },
+        { id: 'invoices',             label: 'Invoices',        show: isStudent || shows('invoice.list', !isHRPayrollViewer) },
+        { id: 'bulkInvoiceGenerator', label: 'Bulk generator',  show: shows('invoice.bulkGenerate', wasFinance) },
+        { id: 'scholarships',         label: 'Scholarships',    show: shows('scholarship.view', wasFinance) },
+        { id: 'fines',                label: 'Library fines',   show: shows('libraryFine.list', wasFinance) },
       ],
     },
     {
       // feeStructure is the fee catalog *definition*; financeFeeStructure is its
       // per-student *application* (the bursar workstation). Natural pair.
       id: 'feeSetup', label: 'Fee setup', leaves: [
-        { id: 'feeStructure',        label: 'Fee catalog',           show: isFinance },
-        { id: 'financeFeeStructure', label: 'Student fee structure', show: isFinance },
+        { id: 'feeStructure',        label: 'Fee catalog',           show: shows('feeStructure.view', wasFinance) },
+        { id: 'financeFeeStructure', label: 'Student fee structure', show: shows('feeCommitment.view', wasFinance) },
       ],
     },
     {
-      // high_rank holds finance.approveExpense/rejectExpense, so it reaches Expenses.
       id: 'spending', label: 'Spending', leaves: [
-        { id: 'expenses', label: 'Expenses',       show: isFinance || isHighRank },
-        { id: 'debts',    label: 'Debts and loans',  show: isFinance },
+        { id: 'expenses', label: 'Expenses',       show: shows('expense.view', wasFinanceOrHighRank) },
+        { id: 'debts',    label: 'Debts and loans',  show: shows('expense.view', wasFinance) },
       ],
     },
     {
       id: 'budget', label: 'Budget', leaves: [
-        { id: 'budget',   label: 'Allocations', show: !isStudent && !isHRPayrollViewer },
-        { id: 'windows',  label: 'Windows',     show: !isStudent && !isHRPayrollViewer },
-        { id: 'forecast', label: 'Forecast',    show: isFinance },
+        { id: 'budget',   label: 'Allocations', show: shows('budget.view', staffViewer) },
+        { id: 'windows',  label: 'Windows',     show: shows('budget.view', staffViewer) },
+        { id: 'forecast', label: 'Forecast',    show: shows('forecast.view', wasFinance) },
       ],
     },
     {
       // Requisition-through-goods-receipt workflow. Review/approve/PO/receipt
       // actions are gated inside ProcurementWorkspace via PermissionGuard.
       id: 'procurement', label: 'Procurement', leaves: [
-        { id: 'procurement', label: 'Procurement', show: isFinance || isHighRank || role === 'academic' || role === 'hr' },
+        { id: 'procurement', label: 'Procurement', show: wasFinanceOrHighRank || role === 'academic' || role === 'hr' },
       ],
     },
     {
       // high_rank holds finance.approvePayroll; HR gets read-only run history.
       id: 'payroll', label: 'Payroll', leaves: [
-        { id: 'payroll', label: 'Payroll', show: isFinance || isHRPayrollViewer || isHighRank },
+        { id: 'payroll', label: 'Payroll', show: shows('payroll.view', wasFinanceOrHighRank || isHRPayrollViewer) },
       ],
     },
     {
       id: 'accounting', label: 'Accounting', leaves: [
-        { id: 'ledger',  label: 'Ledger',  show: isFinance },
-        { id: 'reports', label: 'Reports', show: isFinance },
+        { id: 'ledger',  label: 'Ledger',  show: shows('ledger.view', wasFinance) },
+        { id: 'reports', label: 'Reports', show: shows('financeReport.view', wasFinance) },
       ],
     },
   ] as GroupDef[])
@@ -244,6 +251,7 @@ function FinancesContent() {
 
   const isVisibleLeaf = (id: string | null): id is Tab =>
     !!id && GROUPS.some((g) => g.leaves.some((l) => l.id === id))
+  const isTabId = (id: string | null): id is Tab => !!id && (TAB_IDS as readonly string[]).includes(id)
 
   // R19 — the active tab is derived from ?tab= during render via Next's
   // useSearchParams() (the codebase's established pattern — see
@@ -258,7 +266,9 @@ function FinancesContent() {
   // HR can only see the payroll tab, so its default (and any invalid ?tab=)
   // resolves to 'payroll' rather than the invoices tab it can't open.
   const fallbackTab: Tab = isHRPayrollViewer ? 'payroll' : 'invoices'
-  const initialTab: Tab = isVisibleLeaf(tabParam) ? tabParam : fallbackTab
+  // [P1-10] What a person may see is not known on the first render, so the
+  // asked-for tab is kept and checked against the visible tabs below.
+  const initialTab: Tab = isTabId(tabParam) ? tabParam : fallbackTab
   const ptabParam = searchParams.get('ptab')
   const procurementTab = PROCUREMENT_TABS.find((t) => t === ptabParam)
 
@@ -279,16 +289,17 @@ function FinancesContent() {
   const [prevTabParam, setPrevTabParam] = useState(tabParam)
   if (tabParam !== prevTabParam) {
     setPrevTabParam(tabParam)
-    if (isVisibleLeaf(tabParam)) {
+    if (isTabId(tabParam)) {
       setActiveTab(tabParam)
     }
   }
 
   // The active GROUP is derived from the active leaf, so a legacy
   // ?tab=expenses highlights "Spending" with no extra state to keep in sync.
-  const activeGroup = GROUPS.find((g) => g.leaves.some((l) => l.id === activeTab)) ?? GROUPS[0]
+  const shownTab: Tab = isVisibleLeaf(activeTab) ? activeTab : fallbackTab
+  const activeGroup = GROUPS.find((g) => g.leaves.some((l) => l.id === shownTab)) ?? GROUPS[0]
   const currentLeaf: Tab | undefined =
-    activeGroup?.leaves.find((l) => l.id === activeTab)?.id ?? activeGroup?.leaves[0]?.id
+    activeGroup?.leaves.find((l) => l.id === shownTab)?.id ?? activeGroup?.leaves[0]?.id
   function selectGroup(id: GroupId) {
     // `leaves[0]` is `T | undefined` under noUncheckedIndexedAccess; a group
     // is only ever built with >= 1 leaf, but say so in the types, not a cast.
@@ -299,7 +310,18 @@ function FinancesContent() {
   // Same skeleton the Suspense boundary above already uses -- avoids
   // rendering every tab against an empty-string/zero academicYear/term
   // for the one render before the real setting resolves.
-  if (periodLoading) return <FinancesLoadingSkeleton />
+  if (access.isError) {
+    return (
+      <Alert role="alert" variant="destructive">
+        <TriangleAlert aria-hidden="true" />
+        <AlertTitle>Could not check what you may do in Finance</AlertTitle>
+        <AlertDescription>
+          <button type="button" onClick={access.retry} className="min-h-11 underline">Try again</button>
+        </AlertDescription>
+      </Alert>
+    )
+  }
+  if (periodLoading || !access.ready) return <FinancesLoadingSkeleton />
 
   return (
     <div className="space-y-5">
@@ -336,10 +358,10 @@ function FinancesContent() {
       )}
 
       <ModuleSurface>
-      {/* [P1-07] Only the roles that may read the queue ask for it. */}
-      {(isFinance || isHighRank) && <FinanceAttentionBanner />}
+      {/* [P1-07] Only the people who may read the queue ask for it. */}
+      {shows('controlCentre.view', wasFinanceOrHighRank) && <FinanceAttentionBanner />}
       {/* Summary stats — finance staff only (not students, not HR payroll viewers) */}
-      {!isStudent && !isHRPayrollViewer && (
+      {seesSummary && (
         <div className="grid grid-cols-2 xl:grid-cols-4 gap-3 md:gap-4">
           <SummaryCard
             label="Total collected"

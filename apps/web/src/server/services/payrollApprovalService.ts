@@ -71,7 +71,8 @@ import 'server-only'
 import { prisma } from '@/lib/prisma'
 import { logger } from '@/lib/logger'
 import * as auditService from '@/server/services/auditService'
-import { assertNotSelfReview } from '@/server/lib/selfReview'
+import { assertNotSelfReview, assertSegregation, resolvePerson } from '@/server/lib/selfReview'
+import * as settingsService from '@/server/services/settingsService'
 import * as financialRegister from '@/server/services/financialRegisterService'
 import {
   FinancialError, runFinancialTransaction, type FinancialTx, type IdempotencyContext,
@@ -147,10 +148,17 @@ export async function submitForApproval(
   const run = await findRun(prisma, runId)
   assertStatus(run, 'COMPLETED', 'submit for approval')
 
-  await claimRun(prisma, runId, { status: 'COMPLETED' }, { status: 'PENDING_APPROVAL', submittedByUid: actorUid })
-  const updated = await findRun(prisma, runId)
+  const updated = await prisma.$transaction(async (tx) => {
+    await claimRun(tx, runId, { status: 'COMPLETED' }, { status: 'PENDING_APPROVAL', submittedByUid: actorUid })
+    const saved = await findRun(tx, runId)
+    await auditService.recordFinancial(tx, {
+      action: 'payroll.submitForApproval', entityType: 'PayrollRun', entityId: runId, actorUid, actorRole,
+      before: { status: run.status }, after: { status: 'PENDING_APPROVAL' },
+    })
+    return saved
+  })
 
-  await auditService.log({
+  await auditService.logAfterCommit({
     action:     'payroll.submitForApproval',
     entityType: 'PayrollRun',
     entityId:   runId,
@@ -174,14 +182,22 @@ export async function approve(
   assertNotSelfReview(run.submittedByUid, actorUid, 'payroll run')
 
   // The submitter is part of the claim: the self-review check above holds for the submission being approved.
-  await claimRun(
-    prisma, runId,
-    { status: 'PENDING_APPROVAL', submittedByUid: run.submittedByUid },
-    { status: 'APPROVED', approvedByUid: actorUid, approvedAt: new Date() },
-  )
-  const updated = await findRun(prisma, runId)
+  const updated = await prisma.$transaction(async (tx) => {
+    await claimRun(
+      tx, runId,
+      { status: 'PENDING_APPROVAL', submittedByUid: run.submittedByUid },
+      { status: 'APPROVED', approvedByUid: actorUid, approvedAt: new Date() },
+    )
+    const saved = await findRun(tx, runId)
+    await auditService.recordFinancial(tx, {
+      action: 'payroll.approve', entityType: 'PayrollRun', entityId: runId, actorUid, actorRole,
+      before: { status: run.status, submittedByUid: run.submittedByUid },
+      after: { status: 'APPROVED', totalGross: saved.totalGross, totalNet: saved.totalNet },
+    })
+    return saved
+  })
 
-  await auditService.log({
+  await auditService.logAfterCommit({
     action:     'payroll.approve',
     entityType: 'PayrollRun',
     entityId:   runId,
@@ -211,14 +227,21 @@ export async function returnToFinance(
   assertStatus(run, 'PENDING_APPROVAL', 'return')
   assertNotSelfReview(run.submittedByUid, actorUid, 'payroll run')
 
-  await claimRun(
-    prisma, runId,
-    { status: 'PENDING_APPROVAL', submittedByUid: run.submittedByUid },
-    { status: 'COMPLETED', submittedByUid: null },
-  )
-  const updated = await findRun(prisma, runId)
+  const updated = await prisma.$transaction(async (tx) => {
+    await claimRun(
+      tx, runId,
+      { status: 'PENDING_APPROVAL', submittedByUid: run.submittedByUid },
+      { status: 'COMPLETED', submittedByUid: null },
+    )
+    const saved = await findRun(tx, runId)
+    await auditService.recordFinancial(tx, {
+      action: 'finance.payroll_returned', entityType: 'PayrollRun', entityId: runId, actorUid, actorRole, reason,
+      before: { status: run.status, submittedByUid: run.submittedByUid }, after: { status: 'COMPLETED' },
+    })
+    return saved
+  })
 
-  await auditService.log({
+  await auditService.logAfterCommit({
     action:     'finance.payroll_returned',
     entityType: 'PayrollRun',
     entityId:   runId,
@@ -248,10 +271,17 @@ export async function lock(
   options:    { idempotency?: IdempotencyContext } = {},
 ): Promise<PayrollRun> {
   let entryId: string | null = null
+  // [P1-10] With finance.v2.permissions on, the person who approved a run does not also lock it.
+  const segregate = await settingsService.isFinanceV2('permissions')
   const updated = await runFinancialTransaction({ actorUid, idempotency: options.idempotency }, async (tx) => {
     const run = await lockRun(tx, runId)
     assertStatus(run, 'APPROVED', 'lock')
+    if (segregate && run.approvedByUid) {
+      assertSegregation('SoD-06', await resolvePerson(tx, actorUid), await resolvePerson(tx, run.approvedByUid),
+        'You approved this payroll run, so another authorised user must lock it.')
+    }
     await claimRun(tx, runId, { status: 'APPROVED' }, { status: 'LOCKED' })
+    let registerId: string | undefined
 
     // [P1-05] A journal line cannot be zero or negative (CHK-01): a zero amount gets no line, negative net pay (staff
     // owe more than they earned) is the same amount DEBITED to 2100, and a run with nothing to pay books no entry.
@@ -306,13 +336,21 @@ export async function lock(
         },
       )
       entryId = registered.journalEntryId
+      registerId = registered.transactionId
     }
-    return findRun(tx, runId)
+    const saved = await findRun(tx, runId)
+    await auditService.recordFinancial(tx, {
+      action: 'payroll.lock', entityType: 'PayrollRun', entityId: runId, actorUid, actorRole,
+      financialTransactionId: registerId,
+      before: { status: 'APPROVED', approvedByUid: run.approvedByUid },
+      after: { status: 'LOCKED', journalEntryId: entryId, totalGross: run.totalGross, totalNet: run.totalNet },
+    })
+    return saved
   })
 
   // A replayed request locked nothing new.
   if (!options.idempotency?.replayed) {
-    await auditService.log({
+    await auditService.logAfterCommit({
       action:     'payroll.lock',
       entityType: 'PayrollRun',
       entityId:   runId,
@@ -334,7 +372,7 @@ async function reverseRecognition(
   run: PayrollRun,
   reason: string,
   actor: { actorUid: string; actorRole: UserRole; idempotency?: IdempotencyContext },
-): Promise<void> {
+): Promise<string | undefined> {
   const event = {
     type: 'PAYROLL_REVERSAL' as const,
     sourceType: 'PAYROLL_RUN' as const,
@@ -350,14 +388,14 @@ async function reverseRecognition(
     orderBy: { recordedAt: 'desc' },
   })
   if (original?.journalEntryId) {
-    await financialRegister.reverseAndPost(tx, {
+    const reversal = await financialRegister.reverseAndPost(tx, {
       originalTransactionId: original.id,
       journalEntryId: original.journalEntryId,
       reason,
       // RECOGNITION:v2 is undone by REVERSAL:v2.
       event: { ...event, eventKey: original.eventKey.replace('RECOGNITION', 'REVERSAL'), amount: original.amount },
     })
-    return
+    return reversal.transactionId
   }
   const reference = journalReference(run.month, run.year)
   const entry = await tx.journalEntry.findFirst({
@@ -369,11 +407,12 @@ async function reverseRecognition(
     logger.warn({ event: 'payroll.rollback_no_journal_entry', runId: run.id, reference })
     return
   }
-  await financialRegister.reverseAndPost(tx, {
+  const reversal = await financialRegister.reverseAndPost(tx, {
     journalEntryId: entry.id,
     reason,
     event: { ...event, eventKey: `REVERSAL:${entry.id}`, amount: run.totalGross },
   })
+  return reversal.transactionId
 }
 
 /**
@@ -395,14 +434,23 @@ export async function rollback(
     await claimRun(tx, runId, { status: 'LOCKED' }, { status: 'PENDING_APPROVAL' })
     // [P1-05] A run with nothing to book posted no entry, so there is none to look for (an older entry with the same
     // reference belongs to an earlier lock of this month).
+    let reversalId: string | undefined
     if (!hasNothingToBook(run)) {
-      await reverseRecognition(tx, run, reason, { actorUid, actorRole, idempotency: options.idempotency })
+      reversalId = await reverseRecognition(
+        tx, run, reason, { actorUid, actorRole, idempotency: options.idempotency },
+      )
     }
-    return findRun(tx, runId)
+    const saved = await findRun(tx, runId)
+    await auditService.recordFinancial(tx, {
+      action: 'payroll.rollback', entityType: 'PayrollRun', entityId: runId, actorUid, actorRole, reason,
+      financialTransactionId: reversalId,
+      before: { status: 'LOCKED' }, after: { status: 'PENDING_APPROVAL' },
+    })
+    return saved
   })
 
   if (!options.idempotency?.replayed) {
-    await auditService.log({
+    await auditService.logAfterCommit({
       action:     'payroll.rollback',
       entityType: 'PayrollRun',
       entityId:   runId,

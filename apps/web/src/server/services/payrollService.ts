@@ -211,11 +211,18 @@ export async function discardStuckRun(
   // inserts back, but delete any that somehow survived (e.g. a crash
   // between the transaction committing and the final status update) so
   // discarding never leaves orphaned Payslip rows behind.
-  await prisma.$transaction([
-    prisma.payslip.deleteMany({ where: { payrollRunId: runId } }),
-    prisma.payrollRun.delete({ where: { id: runId } }),
-  ])
-  await auditService.log({
+  await prisma.$transaction(async (tx) => {
+    await tx.payslip.deleteMany({ where: { payrollRunId: runId } })
+    await tx.payrollRun.delete({ where: { id: runId } })
+    await auditService.recordFinancial(tx, {
+      action: 'payroll.discardStuckRun', entityType: 'PayrollRun', entityId: runId, actorUid, actorRole,
+      before: {
+        month: run.month, year: run.year, status: run.status,
+        totalGross: run.totalGross, totalNet: run.totalNet, runByUid: run.runByUid,
+      },
+    })
+  })
+  await auditService.logAfterCommit({
     action: 'payroll.discardStuckRun',
     entityType: 'PayrollRun',
     entityId: runId,
@@ -424,6 +431,10 @@ export async function processMonthlyPayroll(
         data: { status: 'COMPLETED', completedAt: new Date() },
       })
 
+      await auditService.recordFinancial(tx, {
+        action: 'finance.payroll_run_completed', entityType: 'PayrollRun', entityId: run.id, actorUid: runByUid,
+        after: { month, year, totalGross, totalNet, status: 'COMPLETED', payslips: payslipData },
+      })
       return run.id
     },
     { timeout: 120_000, maxWait: 10_000 }

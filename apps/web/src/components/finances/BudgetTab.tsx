@@ -3,6 +3,7 @@
 import { useState } from 'react'
 import { useBudgetVsActual, useCreateBudget } from '@/hooks/useFinances'
 import { useBudgetWindows } from '@/hooks/useProcurement'
+import { useFinanceAccess } from '@/hooks/usePermissions'
 import { useDepartmentTitles } from '@/hooks/useSettings'
 import { formatMWK } from '@shared/constants/malawi'
 import { MOBILE_BREAKPOINT } from '@shared/constants/breakpoints'
@@ -23,6 +24,8 @@ export function BudgetTab({ academicYear, term: viewingTerm }: { academicYear: s
   // Windows for this year, so a new allocation can be filed under one.
   const { data: windows = [] } = useBudgetWindows(academicYear)
   const createBudget = useCreateBudget()
+  // [P1-10] Under finance.v2.permissions Finance creates budgets; High Rank approves them.
+  const canManageBudget = useFinanceAccess().offers('budget.manage', true)
   // [PRODUCTION FIX 2026-07-28] Budget.department was free-text with no
   // create UI at all (confirmed: CreateBudgetSchema/createBudget had zero
   // callers). Now that a create form exists, department is a real select
@@ -142,16 +145,18 @@ export function BudgetTab({ academicYear, term: viewingTerm }: { academicYear: s
           <h2 className="font-heading font-semibold text-body">Budget vs actual: {academicYear} · Term {viewingTerm}</h2>
           <p className="text-xs text-muted mt-0.5">Includes full-year budgets, which apply to every term.</p>
         </div>
-        <button
-          type="button"
-          onClick={() => setShowForm((v) => !v)}
-          className="inline-flex items-center gap-1.5 bg-btn-brand text-btn-brand-fg rounded-lg px-3.5 py-2 text-sm font-semibold hover:bg-brand-teal-light min-h-11"
-        >
-          <Plus className="w-4 h-4" /> {showForm ? 'Cancel' : 'Create Budget'}
-        </button>
+        {canManageBudget && (
+          <button
+            type="button"
+            onClick={() => setShowForm((v) => !v)}
+            className="inline-flex items-center gap-1.5 bg-btn-brand text-btn-brand-fg rounded-lg px-3.5 py-2 text-sm font-semibold hover:bg-brand-teal-light min-h-11"
+          >
+            <Plus className="w-4 h-4" /> {showForm ? 'Cancel' : 'Create Budget'}
+          </button>
+        )}
       </div>
 
-      {showForm && (
+      {showForm && canManageBudget && (
         <div className="space-y-3">
           <div className="grid sm:grid-cols-2 gap-3">
             <div>

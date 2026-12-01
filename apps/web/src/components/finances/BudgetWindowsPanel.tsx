@@ -24,7 +24,7 @@
 
 import { useState } from 'react'
 import { Plus, Loader2 } from 'lucide-react'
-import { PermissionGuard } from '@/components/shared/PermissionGuard'
+import { usePermissions, useFinanceAccess } from '@/hooks/usePermissions'
 import {
   useBudgetWindows, useCreateBudgetWindow, useOpenBudgetWindow,
   useCloseBudgetWindow, useSetBudgetWindowStatus,
@@ -56,6 +56,9 @@ export function BudgetWindowsPanel({ academicYear, term: viewingTerm }: { academ
   const open = useOpenBudgetWindow()
   const close = useCloseBudgetWindow()
   const setStatus = useSetBudgetWindowStatus()
+  const { can } = usePermissions()
+  // [P1-10] With finance.v2.permissions off this is the check used before.
+  const canManage = useFinanceAccess().offers('budgetWindow.manage', can('finance.manageBudgetWindows'))
 
   const [showForm, setShowForm] = useState(false)
   const [name, setName] = useState('')
@@ -96,7 +99,7 @@ export function BudgetWindowsPanel({ academicYear, term: viewingTerm }: { academ
             under a window that is <strong>Open</strong>.
           </p>
         </div>
-        <PermissionGuard permission="finance.manageBudgetWindows">
+        {canManage && (
           <button
             type="button"
             onClick={() => setShowForm((v) => !v)}
@@ -104,7 +107,7 @@ export function BudgetWindowsPanel({ academicYear, term: viewingTerm }: { academ
           >
             <Plus className="w-4 h-4" /> {showForm ? 'Cancel' : 'New window'}
           </button>
-        </PermissionGuard>
+        )}
       </div>
 
       {showForm && (
@@ -181,7 +184,7 @@ export function BudgetWindowsPanel({ academicYear, term: viewingTerm }: { academ
                     <StatusText tone={STATUS_TONE[w.status] ?? 'neutral'}>{humanize(w.status)}</StatusText>
                   </td>
                   <td className="px-4 py-3">
-                    <PermissionGuard permission="finance.manageBudgetWindows">
+                    {canManage && (
                       <div className="flex justify-end gap-1 flex-wrap">
                         {w.status === 'DRAFT' && <Btn onClick={() => open.mutate({ id: w.id })}>Open</Btn>}
                         {w.status === 'OPEN' && <Btn onClick={() => setStatus.mutate({ id: w.id, data: { status: 'REVIEW' } })}>Move to review</Btn>}
@@ -189,7 +192,7 @@ export function BudgetWindowsPanel({ academicYear, term: viewingTerm }: { academ
                         {w.status === 'REVIEW' && <Btn onClick={() => setStatus.mutate({ id: w.id, data: { status: 'OPEN' } })}>Reopen</Btn>}
                         {w.status === 'CLOSED' && <Btn onClick={() => setStatus.mutate({ id: w.id, data: { status: 'ARCHIVED' } })}>Archive</Btn>}
                       </div>
-                    </PermissionGuard>
+                    )}
                   </td>
                 </tr>
               ))}

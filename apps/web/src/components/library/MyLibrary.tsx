@@ -20,6 +20,7 @@ import { useState, type FormEvent } from 'react'
 import { formatMWK } from '@shared/constants/malawi'
 import type { ApiLibraryFineKind, ApiMyBorrowing, ApiMyFine } from '@shared/types/api'
 import { useCreateFineWaiver, useMyBorrowings, useMyFines } from '@/hooks/useLibrary'
+import { useFinanceAccess } from '@/hooks/usePermissions'
 import { Modal, MODAL_BTN_PRIMARY, MODAL_BTN_SECONDARY } from '@/components/shared/Modal'
 
 const DAY_MS = 86_400_000
@@ -224,6 +225,8 @@ function WaiverState({ fine }: { fine: ApiMyFine }) {
 export function FineWaiverRequestPanel() {
   const { data: fines = [], isLoading, isError, refetch } = useMyFines()
   const createWaiver = useCreateFineWaiver()
+  // [P1-10] Under finance.v2.permissions the library no longer decides waivers.
+  const { permissionsV2 } = useFinanceAccess()
   const [openFineId, setOpenFineId] = useState<string | null>(null)
   const [reason, setReason] = useState('')
   const [message, setMessage] = useState<string | null>(null)
@@ -239,7 +242,9 @@ export function FineWaiverRequestPanel() {
       onSuccess: () => {
         setOpenFineId(null)
         setReason('')
-        setMessage('Waiver request sent. Library staff will review it.')
+        setMessage(permissionsV2
+          ? 'Waiver request sent for approval.'
+          : 'Waiver request sent. Library staff will review it.')
       },
     })
   }

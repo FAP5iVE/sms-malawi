@@ -75,7 +75,8 @@ export async function raiseException(input: ExceptionInput, db: Db = prisma): Pr
   return 'updated'
 }
 
-async function closeBySystem(db: Db, fingerprints: string[], actorUid: string, note: string): Promise<number> {
+/** Close unresolved items because a scheduled check found the problem gone. A person's ACCEPTED item is not touched. */
+export async function closeBySystem(db: Db, fingerprints: string[], actorUid: string, note: string): Promise<number> {
   if (fingerprints.length === 0) return 0
   const closed = await db.postingException.updateMany({
     where: { fingerprint: { in: fingerprints }, status: { in: UNRESOLVED } },
@@ -117,8 +118,8 @@ export async function listExceptions(input: ListExceptionsInput = {}) {
   }
 }
 
-async function stateConflict(id: string): Promise<never> {
-  const row = await prisma.postingException.findUnique({ where: { id }, select: { status: true } })
+async function stateConflict(id: string, db: Db = prisma): Promise<never> {
+  const row = await db.postingException.findUnique({ where: { id }, select: { status: true } })
   if (!row) throw new FinancialError('NOT_FOUND', 404, 'This item was not found.')
   throw new FinancialError(
     'STATE_CONFLICT', 409, `This item is already ${row.status.toLowerCase()}.`, { status: row.status },
@@ -129,7 +130,7 @@ async function auditQueueAction(
   action: string, row: { id: string; kind: string; sourceType: string; sourceId: string; status: string },
   actorUid: string, actorRole: UserRole, note?: string,
 ): Promise<void> {
-  await auditService.log({
+  await auditService.logAfterCommit({
     action, entityType: 'PostingException', entityId: row.id, actorUid, actorRole,
     metadata: { context: { kind: row.kind, sourceType: row.sourceType, sourceId: row.sourceId, status: row.status, note: note ?? null } },
   })
@@ -137,12 +138,19 @@ async function auditQueueAction(
 
 /** OPEN → ACKNOWLEDGED, once: someone has seen it. It still counts as needing attention. */
 export async function acknowledgeException(id: string, actorUid: string, actorRole: UserRole) {
-  const claim = await prisma.postingException.updateMany({
-    where: { id, status: 'OPEN' },
-    data: { status: 'ACKNOWLEDGED', acknowledgedByUid: actorUid, acknowledgedAt: new Date() },
+  const row = await prisma.$transaction(async (tx) => {
+    const claim = await tx.postingException.updateMany({
+      where: { id, status: 'OPEN' },
+      data: { status: 'ACKNOWLEDGED', acknowledgedByUid: actorUid, acknowledgedAt: new Date() },
+    })
+    if (claim.count !== 1) await stateConflict(id, tx)
+    const saved = await tx.postingException.findUniqueOrThrow({ where: { id } })
+    await auditService.recordFinancial(tx, {
+      action: 'finance.exception_acknowledged', entityType: 'PostingException', entityId: id, actorUid, actorRole,
+      before: { status: 'OPEN' }, after: { status: saved.status, kind: saved.kind, sourceId: saved.sourceId },
+    })
+    return saved
   })
-  if (claim.count !== 1) await stateConflict(id)
-  const row = await prisma.postingException.findUniqueOrThrow({ where: { id } })
   await auditQueueAction('finance.exception_acknowledged', row, actorUid, actorRole)
   return row
 }
@@ -156,18 +164,24 @@ export async function resolveException(
 ) {
   const note = input.note.trim()
   if (!note) throw new FinancialError('VALIDATION_ERROR', 400, 'Say what was done about this item.')
-  const claim = await prisma.postingException.updateMany({
-    where: { id, status: { in: UNRESOLVED } },
-    data: {
-      status: input.accept ? 'ACCEPTED' : 'RESOLVED',
-      resolvedByUid: actorUid, resolvedAt: new Date(), resolutionNote: note, autoRetry: false,
-    },
+  const action = input.accept ? 'finance.exception_accepted' : 'finance.exception_resolved'
+  const row = await prisma.$transaction(async (tx) => {
+    const claim = await tx.postingException.updateMany({
+      where: { id, status: { in: UNRESOLVED } },
+      data: {
+        status: input.accept ? 'ACCEPTED' : 'RESOLVED',
+        resolvedByUid: actorUid, resolvedAt: new Date(), resolutionNote: note, autoRetry: false,
+      },
+    })
+    if (claim.count !== 1) await stateConflict(id, tx)
+    const saved = await tx.postingException.findUniqueOrThrow({ where: { id } })
+    await auditService.recordFinancial(tx, {
+      action, entityType: 'PostingException', entityId: id, actorUid, actorRole, reason: note,
+      after: { status: saved.status, kind: saved.kind, sourceId: saved.sourceId },
+    })
+    return saved
   })
-  if (claim.count !== 1) await stateConflict(id)
-  const row = await prisma.postingException.findUniqueOrThrow({ where: { id } })
-  await auditQueueAction(
-    input.accept ? 'finance.exception_accepted' : 'finance.exception_resolved', row, actorUid, actorRole, note,
-  )
+  await auditQueueAction(action, row, actorUid, actorRole, note)
   return row
 }
 
@@ -224,7 +238,7 @@ export async function retryPosting(
   const result = await attemptPosting(transactionId, context)
   // A person's "Retry now" is on the audit trail; the scheduled worker writes to the log. A replay is not a new act.
   if (context.actorRole && !context.idempotency?.replayed) {
-    await auditService.log({
+    await auditService.logAfterCommit({
       action: 'finance.posting_retried', entityType: 'FinancialTransaction', entityId: transactionId,
       actorUid: context.actorUid, actorRole: context.actorRole,
       metadata: {
@@ -237,7 +251,7 @@ export async function retryPosting(
 
 async function attemptPosting(
   transactionId: string,
-  context: { actorUid: string; idempotency?: IdempotencyContext; now?: Date },
+  context: { actorUid: string; actorRole?: UserRole; idempotency?: IdempotencyContext; now?: Date },
 ): Promise<RetryResult> {
   try {
     return await runFinancialTransaction<RetryResult>(
@@ -263,18 +277,28 @@ async function attemptPosting(
           plan,
         )
         await closeBySystem(tx, [postingFingerprint(row.id)], context.actorUid, 'Posted on retry.')
+        await auditService.recordFinancial(tx, {
+          action: 'finance.posting_retried', entityType: 'FinancialTransaction', entityId: row.id,
+          actorUid: context.actorUid, actorRole: context.actorRole, financialTransactionId: row.id,
+          before: { status: row.status }, after: { status: 'POSTED', journalEntryId, amount: row.amount },
+        })
         return { posted: true, transactionId: row.id, transactionNumber: row.transactionNumber, journalEntryId }
       },
     )
   } catch (err) {
     // A rule about the row's state, a request in progress, or an unconfirmed database: nothing to record.
     if (err instanceof FinancialError) throw err
-    return recordFailure(transactionId, err, context.now ?? new Date())
+    return recordFailure(transactionId, err, context)
   }
 }
 
 /** The posting rolled back. Count the attempt, say when to try again, and list it. */
-async function recordFailure(transactionId: string, err: unknown, now: Date): Promise<RetryResult> {
+async function recordFailure(
+  transactionId: string,
+  err: unknown,
+  context: { actorUid: string; actorRole?: UserRole; now?: Date },
+): Promise<RetryResult> {
+  const now = context.now ?? new Date()
   const error = describeFailure(err)
   logger.warn({ event: 'register.retry_failed', transactionId, error })
   return prisma.$transaction(async (tx) => {
@@ -303,6 +327,11 @@ async function recordFailure(transactionId: string, err: unknown, now: Date): Pr
         nextRetryAt: nextRetryAt?.toISOString() ?? null,
       },
     }, tx)
+    await auditService.recordFinancial(tx, {
+      action: 'finance.posting_failed', entityType: 'FinancialTransaction', entityId: row.id,
+      actorUid: context.actorUid, actorRole: context.actorRole, financialTransactionId: row.id,
+      before: { status: row.status }, after: { status: 'POSTING_FAILED', attempts, error },
+    })
     return {
       posted: false, transactionId: row.id, transactionNumber: row.transactionNumber,
       attempts, error, critical, nextRetryAt: nextRetryAt?.toISOString() ?? null,

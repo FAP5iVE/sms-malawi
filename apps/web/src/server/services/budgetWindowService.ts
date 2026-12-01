@@ -43,24 +43,31 @@ export async function createBudgetWindow(
   },
   actorUid: string, actorRole: UserRole,
 ) {
-  const window = await prisma.budgetWindow.create({
-    data: {
-      name: input.name,
-      academicYear: input.academicYear,
-      term: input.term,
-      type: input.type as never,
-      submissionStart: new Date(input.submissionStart),
-      submissionEnd: new Date(input.submissionEnd),
-      reviewStart: input.reviewStart ? new Date(input.reviewStart) : undefined,
-      reviewEnd: input.reviewEnd ? new Date(input.reviewEnd) : undefined,
-      approvalStart: input.approvalStart ? new Date(input.approvalStart) : undefined,
-      approvalEnd: input.approvalEnd ? new Date(input.approvalEnd) : undefined,
-      departmentId: input.departmentId,
-      status: 'DRAFT',
-      createdByUid: actorUid,
-    },
+  const window = await prisma.$transaction(async (tx) => {
+    const created = await tx.budgetWindow.create({
+      data: {
+        name: input.name,
+        academicYear: input.academicYear,
+        term: input.term,
+        type: input.type as never,
+        submissionStart: new Date(input.submissionStart),
+        submissionEnd: new Date(input.submissionEnd),
+        reviewStart: input.reviewStart ? new Date(input.reviewStart) : undefined,
+        reviewEnd: input.reviewEnd ? new Date(input.reviewEnd) : undefined,
+        approvalStart: input.approvalStart ? new Date(input.approvalStart) : undefined,
+        approvalEnd: input.approvalEnd ? new Date(input.approvalEnd) : undefined,
+        departmentId: input.departmentId,
+        status: 'DRAFT',
+        createdByUid: actorUid,
+      },
+    })
+    await auditService.recordFinancial(tx, {
+      action: 'finance.budgetWindow.create', entityType: 'BudgetWindow', entityId: created.id,
+      actorUid, actorRole, after: created,
+    })
+    return created
   })
-  await auditService.log({
+  await auditService.logAfterCommit({
     action: 'finance.budgetWindow.create', entityType: 'BudgetWindow', entityId: window.id,
     actorUid, actorRole, metadata: { context: { academicYear: window.academicYear, term: window.term } },
   })
@@ -74,8 +81,15 @@ export async function setBudgetWindowStatus(
   const existing = await prisma.budgetWindow.findUnique({ where: { id } })
   if (!existing) throw Object.assign(new Error('Budget window not found.'), { status: 404 })
 
-  const window = await prisma.budgetWindow.update({ where: { id }, data: { status } })
-  await auditService.log({
+  const window = await prisma.$transaction(async (tx) => {
+    const saved = await tx.budgetWindow.update({ where: { id }, data: { status } })
+    await auditService.recordFinancial(tx, {
+      action: 'finance.budgetWindow.setStatus', entityType: 'BudgetWindow', entityId: id, actorUid, actorRole,
+      before: { status: existing.status }, after: { status },
+    })
+    return saved
+  })
+  await auditService.logAfterCommit({
     action: 'finance.budgetWindow.setStatus', entityType: 'BudgetWindow', entityId: id,
     actorUid, actorRole, metadata: { context: { from: existing.status, to: status } },
   })
@@ -189,8 +203,17 @@ export async function releaseCommitment(commitmentId: string, actorUid: string, 
   if (!['RESERVED', 'COMMITTED'].includes(commitment.status)) {
     throw Object.assign(new Error('Only an active commitment can be released.'), { status: 409 })
   }
-  const updated = await prisma.budgetCommitment.update({ where: { id: commitmentId }, data: { status: 'RELEASED' } })
-  await auditService.log({
+  const updated = await prisma.$transaction(async (tx) => {
+    const saved = await tx.budgetCommitment.update({ where: { id: commitmentId }, data: { status: 'RELEASED' } })
+    await auditService.recordFinancial(tx, {
+      action: 'finance.budgetCommitment.release', entityType: 'BudgetCommitment', entityId: commitmentId,
+      actorUid, actorRole,
+      before: { status: commitment.status },
+      after: { status: 'RELEASED', budgetId: commitment.budgetId, amount: commitment.amount },
+    })
+    return saved
+  })
+  await auditService.logAfterCommit({
     action: 'finance.budgetCommitment.release', entityType: 'BudgetCommitment', entityId: commitmentId,
     actorUid, actorRole, metadata: { context: { budgetId: commitment.budgetId, amount: Number(commitment.amount) } },
   })

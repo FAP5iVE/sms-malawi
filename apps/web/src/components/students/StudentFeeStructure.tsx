@@ -20,9 +20,18 @@
 import { useFeeStructures, useInvoices, useStudentCredits } from '@/hooks/useFinances'
 import { formatMWK } from '@shared/constants/malawi'
 import { useEffectiveViewingPeriod } from '@/hooks/useViewingPeriod'
+import { useFinanceAccess } from '@/hooks/usePermissions'
 import { Wallet, CheckCircle2 } from 'lucide-react'
 
 export function StudentFeeStructure({ studentId }: { studentId: string }) {
+  // [P1-10] Under finance.v2.permissions a role that may not read invoices gets no fee panel,
+  // rather than an empty one that reads as "no fees".
+  const finance = useFinanceAccess()
+  if (finance.permissionsV2 && !finance.can('invoice.list')) return null
+  return <StudentFeePanel studentId={studentId} />
+}
+
+function StudentFeePanel({ studentId }: { studentId: string }) {
   // The school's stored current academic year + term (SystemSettings) — this
   // used to be a pair of module-level literals ('2025/2026', 1), which is
   // why a student's fee panel could show nothing while their invoices sat

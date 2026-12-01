@@ -1,12 +1,16 @@
 'use client'
 
 import { useCallback } from 'react'
+import { useQuery } from '@tanstack/react-query'
 import { useAuthStore } from '@/store/authStore'
+import { apiFetch, queryKeys } from '@/lib/api-client'
 import {
   hasPermission,
   hasAllPermissions,
   hasAnyPermission,
   getPermissionsForRole,
+  canPassFinanceGate,
+  type FinanceGate,
   type Permission,
 } from '@shared/types/permissions'
 
@@ -103,5 +107,71 @@ export function usePermissions(): UsePermissionsReturn {
     canAny,
     allPermissions,
     isInitialized: initialized,
+  }
+}
+
+// ─── FINANCE ACCESS [P1-10] ──────────────────────────────
+
+export interface UseFinanceAccessReturn {
+  /** False until the rules in force are known; `can` answers false until then. */
+  ready: boolean
+  /** The rules could not be read. Nothing is offered; call `retry`. */
+  isError: boolean
+  retry: () => void
+  /** True when `finance.v2.permissions` is on. */
+  permissionsV2: boolean
+  /** May the signed-in person do this finance action? The server decides the same way. */
+  can: (gate: FinanceGate) => boolean
+  /**
+   * For a control a screen already shows or hides by its own rule: that rule
+   * (`before`) stays while the flag is off; the table decides once it is on.
+   * Until the answer arrives (or if it cannot be read) the screen's own rule
+   * applies, so nothing changes while the flag is off. The server decides
+   * every request either way.
+   */
+  offers: (gate: FinanceGate, before: boolean) => boolean
+}
+
+/**
+ * Finance actions are offered from the table the server enforces
+ * (FINANCE_GATES), under whichever rules the `finance.v2.permissions` flag
+ * selects. With the flag off a screen keeps the rule it had (`offers`).
+ *
+ * @example
+ *   const finance = useFinanceAccess()
+ *   const canRecord = finance.offers('payment.record', can('finance.recordPayment'))
+ */
+export function useFinanceAccess(): UseFinanceAccessReturn {
+  const { role, initialized, superUser } = useAuthStore()
+  const signedIn = initialized && !!role
+  const query = useQuery({
+    queryKey: queryKeys.finances.access(),
+    queryFn: () => apiFetch<{ permissionsV2: boolean }>('/finances/access'),
+    // The guardian portal has no finance screens and may not call this.
+    enabled: signedIn && role !== 'parent',
+    staleTime: 60_000,
+  })
+  const v2 = query.data?.permissionsV2
+
+  const can = useCallback(
+    (gate: FinanceGate): boolean => {
+      if (!initialized || !role || v2 === undefined) return false
+      return canPassFinanceGate(gate, { role, superUser }, v2)
+    },
+    [role, initialized, superUser, v2],
+  )
+
+  const offers = useCallback(
+    (gate: FinanceGate, before: boolean): boolean => (v2 === true ? can(gate) : before),
+    [v2, can],
+  )
+
+  return {
+    ready: v2 !== undefined,
+    isError: query.isError && v2 === undefined,
+    retry: () => { void query.refetch() },
+    permissionsV2: v2 === true,
+    can,
+    offers,
   }
 }

@@ -43,7 +43,9 @@
 import { Router } from 'express'
 import { rateLimit } from '@/lib/ratelimit'
 import { verifyAuth, requireRole } from '@/lib/verifyAuth'
-import { requirePermission, requireAnyPermission } from '@/server/middleware/verifyPermission'
+import {
+  requirePermission, requireAnyPermission, requireFinancePermission, mayDoFinance,
+} from '@/server/middleware/verifyPermission'
 import { hasPermission } from '@shared/types/permissions'
 import {
   CreateBookSchema,
@@ -107,7 +109,7 @@ libraryRouter.get('/barcode/:barcode', verifyAuth, requireRole([...LIB_STAFF]),
 // listing route at all — only the separate waiver-request workflow
 // existed. library.clearFine already existed as a real permission with
 // nothing implementing it.
-libraryRouter.get('/fines', verifyAuth, requireAnyPermission(['library.viewInventoryReports', 'library.clearFine']),
+libraryRouter.get('/fines', verifyAuth, requireFinancePermission('libraryFine.report'),
   async (req, res) => {
     const { status } = req.query as Record<string, string>
     return res.json(await libService.listFines(status))
@@ -115,7 +117,7 @@ libraryRouter.get('/fines', verifyAuth, requireAnyPermission(['library.viewInven
 
 // [P1-09] Closed (A1-F11, C-04): this route marked any fine paid, with no money received and nothing in the ledger.
 // Payment is recorded by Finance (PATCH /finances/library-fines/:id/pay).
-libraryRouter.patch('/fines/:id/clear', verifyAuth, requirePermission('library.clearFine'),
+libraryRouter.patch('/fines/:id/clear', verifyAuth, requireFinancePermission('libraryFine.clearClosed'),
   (_req, res) => sendError(res, new FinancialError(
     'GONE', 410,
     'Fines are no longer marked paid in the library. Send the borrower to Finance, which records the payment.',
@@ -320,7 +322,7 @@ libraryRouter.get('/my/fines', verifyAuth, requirePermission('library.viewOwnFin
   })
 
 // ── FINE WAIVER REQUESTS (registered before GET /:id — see header) ──
-libraryRouter.get('/fine-waivers', verifyAuth, requireAnyPermission(['library.waiveFine', 'finance.waiveFine']),
+libraryRouter.get('/fine-waivers', verifyAuth, requireFinancePermission('fineWaiver.list'),
   async (req, res) => {
     const { status } = req.query as Record<string, string>
     return res.json(await workflowService.listFineWaiverRequests(
@@ -330,16 +332,21 @@ libraryRouter.get('/fine-waivers', verifyAuth, requireAnyPermission(['library.wa
 
 // Self-service create — a person may request a waiver on a fine charged to THEM.
 // Previously any signed-in user could name any fine id; ownership is now checked
-// (library / finance staff who hold waiveFine may still file on someone's behalf).
-// createFineWaiverRequest() itself confirms the fine exists and still has an
-// outstanding balance.
+// (staff allowed by 'fineWaiver.requestForOthers' may still file on someone's
+// behalf). createFineWaiverRequest() itself confirms the fine exists and still
+// has an outstanding balance.
 libraryRouter.post('/fine-waivers', verifyAuth,
   async (req, res) => {
     const parsed = CreateFineWaiverSchema.safeParse(req.body)
     if (!parsed.success) return res.status(400).json({ errors: parsed.error.flatten() })
-    const su = req.user!.superUser === true
-    const mayActForOthers = hasPermission(req.user!.role, 'library.waiveFine', su) || hasPermission(req.user!.role, 'finance.waiveFine', su)
-    if (!mayActForOthers && !(await libService.fineBelongsTo(req.user!.uid, parsed.data.fineId))) {
+    let allowed: boolean
+    try {
+      allowed = await mayDoFinance(req.user!, 'fineWaiver.requestForOthers')
+        || await libService.fineBelongsTo(req.user!.uid, parsed.data.fineId)
+    } catch (err: unknown) {
+      return sendError(res, err, { tags: { module: 'library', route: 'waiver-create' } })
+    }
+    if (!allowed) {
       return res.status(403).json({ error: 'You can only request a waiver on a fine charged to you.' })
     }
     try {
@@ -354,7 +361,7 @@ libraryRouter.post('/fine-waivers', verifyAuth,
   })
 
 // [P1-08] The fine and the request are claimed together: a fine already paid or waived is not waived again.
-libraryRouter.patch('/fine-waivers/:id/approve', verifyAuth, requireAnyPermission(['library.waiveFine', 'finance.waiveFine']),
+libraryRouter.patch('/fine-waivers/:id/approve', verifyAuth, requireFinancePermission('fineWaiver.decide'),
   idempotent(),
   async (req, res) => {
     try {
@@ -366,7 +373,7 @@ libraryRouter.patch('/fine-waivers/:id/approve', verifyAuth, requireAnyPermissio
     }
   })
 
-libraryRouter.patch('/fine-waivers/:id/reject', verifyAuth, requireAnyPermission(['library.waiveFine', 'finance.waiveFine']),
+libraryRouter.patch('/fine-waivers/:id/reject', verifyAuth, requireFinancePermission('fineWaiver.decide'),
   async (req, res) => {
     const parsed = RejectFineWaiverSchema.safeParse(req.body)
     if (!parsed.success) return res.status(400).json({ errors: parsed.error.flatten() })

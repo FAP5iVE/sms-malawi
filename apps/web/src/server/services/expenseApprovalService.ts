@@ -113,9 +113,10 @@ export async function approveExpense(
       const approved = await tx.expense.findUniqueOrThrow({ where: { id } })
       budgetId = (await budgetService.updateBudgetSpent(tx, approved, { overrideReason })).budgetId
 
+      let registerId: string | undefined
       if (gt(approved.amount, ZERO)) {
         const amount = toNumber(approved.amount)
-        await financialRegister.recordAndPost(
+        const registered = await financialRegister.recordAndPost(
           tx,
           {
             type: 'EXPENSE_RECOGNITION',
@@ -147,6 +148,7 @@ export async function approveExpense(
             ],
           },
         )
+        registerId = registered.transactionId
       }
 
       // The override is the reason this approval was allowed: it is recorded with the approval or not at all.
@@ -161,13 +163,30 @@ export async function approveExpense(
           },
         }, tx)
       }
+      // [P1-11] Last in the transaction: the audit chain is the last lock taken.
+      await auditService.recordFinancial(tx, {
+        action: 'finance.expense_approved', entityType: 'Expense', entityId: id, actorUid, actorRole,
+        financialTransactionId: registerId,
+        before: { status: 'PENDING' },
+        after: { status: 'APPROVED', amount: approved.amount, category: approved.category, paidImmediately, budgetId },
+      })
+      if (budgetId === null) {
+        await auditService.recordFinancial(tx, {
+          action: 'finance.expense_budget_overridden', entityType: 'Expense', entityId: id, actorUid, actorRole,
+          financialTransactionId: registerId, reason: overrideReason,
+          after: {
+            amount: approved.amount, category: approved.category,
+            academicYear: approved.academicYear, term: approved.term,
+          },
+        })
+      }
       return approved
     },
   )
 
   // A replayed request approved nothing new.
   if (!options.idempotency?.replayed) {
-    await auditService.log({
+    await auditService.logAfterCommit({
       action: 'finance.expense_approved',
       entityType: 'Expense',
       entityId: id,
@@ -205,9 +224,10 @@ export async function markExpensePaid(
       if (claim.count !== 1) {
         throw new FinancialError('STATE_CONFLICT', 409, 'This expense is already marked as paid.')
       }
+      let registerId: string | undefined
       if (gt(current.amount, ZERO)) {
         const amount = toNumber(current.amount)
-        await financialRegister.recordAndPost(
+        const registered = await financialRegister.recordAndPost(
           tx,
           {
             type: 'EXPENSE_PAYMENT',
@@ -231,13 +251,20 @@ export async function markExpensePaid(
             ],
           },
         )
+        registerId = registered.transactionId
       }
-      return tx.expense.findUniqueOrThrow({ where: { id } })
+      const saved = await tx.expense.findUniqueOrThrow({ where: { id } })
+      await auditService.recordFinancial(tx, {
+        action: 'finance.expense_paid', entityType: 'Expense', entityId: id, actorUid, actorRole,
+        financialTransactionId: registerId,
+        before: { paidAt: null }, after: { paidAt: saved.paidAt, amount: current.amount },
+      })
+      return saved
     },
   )
 
   if (!options.idempotency?.replayed) {
-    await auditService.log({
+    await auditService.logAfterCommit({
       action: 'finance.expense_paid', entityType: 'Expense', entityId: id, actorUid, actorRole,
       metadata: { context: { amount: Number(expense.amount) } },
     })
@@ -252,17 +279,23 @@ export async function markExpensePaid(
 export async function rejectExpense(id: string, actorUid: string, actorRole: string, reason?: string) {
   const pre = await prisma.expense.findUnique({ where: { id }, select: { recordedByUid: true } })
   if (pre) assertNotSelfReview(pre.recordedByUid, actorUid, 'expense')
-  const claim = await prisma.expense.updateMany({
-    where: { id, status: 'PENDING' },
-    data: { status: 'REJECTED' },
+  await prisma.$transaction(async (tx) => {
+    const claim = await tx.expense.updateMany({
+      where: { id, status: 'PENDING' },
+      data: { status: 'REJECTED' },
+    })
+    if (claim.count === 0) {
+      const existing = await tx.expense.findUnique({ where: { id }, select: { status: true } })
+      if (!existing) throw new FinancialError('NOT_FOUND', 404, 'Expense not found.')
+      throw alreadyDecided(existing.status)
+    }
+    await auditService.recordFinancial(tx, {
+      action: 'finance.expense_rejected', entityType: 'Expense', entityId: id, actorUid, actorRole, reason,
+      before: { status: 'PENDING' }, after: { status: 'REJECTED' },
+    })
   })
-  if (claim.count === 0) {
-    const existing = await prisma.expense.findUnique({ where: { id }, select: { status: true } })
-    if (!existing) throw new FinancialError('NOT_FOUND', 404, 'Expense not found.')
-    throw alreadyDecided(existing.status)
-  }
 
-  await auditService.log({
+  await auditService.logAfterCommit({
     action: 'finance.expense_rejected',
     entityType: 'Expense',
     entityId: id,

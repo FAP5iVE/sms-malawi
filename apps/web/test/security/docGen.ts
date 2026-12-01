@@ -23,7 +23,7 @@ import {
   SERVER_ACTION_FILES,
   STUDENT_REACHABLE_MUTATIONS,
 } from './accessPolicy'
-import { ROLE_PERMISSIONS } from '../../../../packages/shared/types/permissions'
+import { ROLE_PERMISSIONS, FINANCE_GATES, canPassFinanceGate, type FinanceGate } from '../../../../packages/shared/types/permissions'
 
 const ROLES = [
   'admin',
@@ -46,6 +46,7 @@ const GATE_NAMES = [
   'requirePermission',
   'requireAnyPermission',
   'requireAllPermissions',
+  'requireFinancePermission',
   'requireRole',
   'requireAssignmentViewAccess',
   'requireClassOwnership',
@@ -171,6 +172,24 @@ export function renderEndpointInventory(webRoot: string): string {
   for (const [k, v] of Object.entries(STUDENT_REACHABLE_MUTATIONS).sort()) L.push(`| \`${k}\` | ${esc(v)} |`)
   L.push('')
 
+  L.push('## Finance access rules', '')
+  L.push(
+    '`requireFinancePermission(name)` applies one row of `FINANCE_GATES` (`packages/shared/types/permissions.ts`). ' +
+      'With `finance.v2.permissions` **off** the route keeps its earlier check and the super user passes. With it **on** ' +
+      'the permission list decides and the super user counts as its own role. `(own)` = that role, for its own record only.',
+    '',
+  )
+  L.push('| Rule | Roles with the flag off | Roles with the flag on | Permission (flag on) |', '|---|---|---|---|')
+  for (const name of (Object.keys(FINANCE_GATES) as FinanceGate[]).sort()) {
+    const rule = FINANCE_GATES[name] as { permissions: readonly string[]; ownRecordRoles?: readonly string[] }
+    const who = (v2: boolean) =>
+      ROLES.filter((role) => canPassFinanceGate(name, { role }, v2))
+        .map((role) => (v2 && rule.ownRecordRoles?.includes(role) ? `${role} (own)` : role))
+        .join(', ') || '—'
+    L.push(`| \`${name}\` | ${who(false)} | ${who(true)} | ${rule.permissions.map((p) => `\`${p}\``).join(', ')} |`)
+  }
+  L.push('')
+
   L.push('## Express endpoints', '')
   L.push(
     'Columns: **Client IDs** = path params plus `body` / `query` when the handler reads them (each is untrusted input); **M** = mutation.',
@@ -224,6 +243,7 @@ const OVERRIDE: Record<string, Cat> = {
   'exam.computeResults': 'update',
   'exam.generateReportCard': 'create',
   'finance.lockPayroll': 'approve',
+  'finance.disburseLoan': 'approve',
   'finance.rollbackPayroll': 'delete',
   'finance.runPayroll': 'approve',
   'finance.clearLibraryFine': 'delete',
@@ -280,6 +300,7 @@ export function renderRoleMatrix(): string {
   )
   L.push('**Super user.** The `superUser` Firebase custom claim (strict boolean `true`, set only by the seed / ops tooling) passes ' +
     'every permission check (`hasPermission(role, perm, true)`). It does **not** bypass self-review blocking on approvals. ' +
+    'While `finance.v2.permissions` is on, finance routes judge the super user by the account’s own role (see `endpoint-inventory.md`, Finance access rules). ' +
     'A role string alone can never confer it (verified by the contract test).', '')
   L.push('**Legend.** `●` the role holds every permission in the cell · `◐ n/m` holds n of m · `·` holds none.', '')
   L.push('**Roles.** ' + ROLES.map((r) => `\`${r}\``).join(', ') + '. Column headers use the first letters: ' +

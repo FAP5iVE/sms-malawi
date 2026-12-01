@@ -10,6 +10,7 @@ import { ApiError } from '@/lib/api-client'
 const h = vi.hoisted(() => ({
   approve: vi.fn(),
   auth: { role: 'high_rank', superUser: false } as { role: string; superUser: boolean },
+  permissionsV2: false,
   idle: () => ({ mutate: vi.fn(), isPending: false }),
 }))
 
@@ -24,7 +25,13 @@ vi.mock('@/hooks/useFinances', () => ({
   useCreateExpense: h.idle, useUploadExpenseReceipt: h.idle, useViewExpenseReceipt: h.idle, useRejectExpense: h.idle,
   useApproveExpense: () => ({ mutate: h.approve, isPending: false }),
 }))
-vi.mock('@/hooks/usePermissions', () => ({ usePermissions: () => ({ can: () => true }) }))
+vi.mock('@/hooks/usePermissions', () => ({
+  usePermissions: () => ({ can: () => true }),
+  useFinanceAccess: () => ({
+    permissionsV2: h.permissionsV2,
+    offers: (_gate: string, before: boolean) => before,
+  }),
+}))
 vi.mock('@/store/authStore', () => ({ useAuthStore: () => h.auth }))
 
 import { ExpensesTab } from '../ExpensesTab'
@@ -40,6 +47,7 @@ const dialog = () => screen.queryByText('Approve without a budget?')
 beforeEach(() => {
   vi.clearAllMocks()
   h.auth = { role: 'high_rank', superUser: false }
+  h.permissionsV2 = false
 })
 
 describe('approving an expense that no budget covers', () => {
@@ -68,6 +76,14 @@ describe('approving an expense that no budget covers', () => {
     render(<ExpensesTab academicYear="2026/2027" term={1} />)
     approveAndRefuse('NO_BUDGET')
     expect(dialog()).not.toBeNull()
+  })
+
+  it('under finance.v2.permissions, does not offer it to a super user whose own role is not High Rank', () => {
+    h.permissionsV2 = true
+    h.auth = { role: 'admin', superUser: true }
+    render(<ExpensesTab academicYear="2026/2027" term={1} />)
+    approveAndRefuse('NO_BUDGET')
+    expect(dialog()).toBeNull()
   })
 
   it('offers it for no other refusal', () => {

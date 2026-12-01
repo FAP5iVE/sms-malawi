@@ -22,7 +22,7 @@
 import { useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Loader2 } from 'lucide-react'
-import { apiFetch } from '@/lib/api-client'
+import { apiFetch, queryKeys } from '@/lib/api-client'
 import { useAuthStore } from '@/store/authStore'
 import { StatusText } from '@/components/shared/StatusText'
 import ConfirmDialog from '@/components/shared/ConfirmDialog'
@@ -101,6 +101,8 @@ export function FeatureRollout() {
     onSuccess: () => {
       setApproving(null); setActionError(null)
       void qc.invalidateQueries({ queryKey: QUERY_KEY })
+      // [P1-10] An approved permissions change alters which finance actions screens offer.
+      void qc.invalidateQueries({ queryKey: queryKeys.finances.access() })
     },
     onError: (e) => {
       setApproving(null)

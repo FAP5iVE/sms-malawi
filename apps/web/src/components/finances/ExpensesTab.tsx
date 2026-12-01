@@ -32,7 +32,7 @@ import {
   useApproveExpense,
   useRejectExpense,
 } from '@/hooks/useFinances'
-import { usePermissions } from '@/hooks/usePermissions'
+import { usePermissions, useFinanceAccess } from '@/hooks/usePermissions'
 import { useAuthStore } from '@/store/authStore'
 import { ApiError } from '@/lib/api-client'
 import { formatMWK } from '@shared/constants/malawi'
@@ -61,9 +61,11 @@ const isNoBudget = (error: unknown) =>
 
 export function ExpensesTab({ academicYear, term }: { academicYear: string; term: number }) {
   const { can } = usePermissions()
-  const canCreate = can('finance.createExpense')
-  const canApprove = can('finance.approveExpense')
-  const canReject = can('finance.rejectExpense')
+  const finance = useFinanceAccess()
+  // [P1-10] With finance.v2.permissions off these are the checks used before.
+  const canCreate = finance.offers('expense.create', can('finance.createExpense'))
+  const canApprove = finance.offers('expense.approve', can('finance.approveExpense'))
+  const canReject = finance.offers('expense.reject', can('finance.rejectExpense'))
 
   const { data: expenses = [], isLoading } = useExpenses({ academicYear, term })
   const { mutate: createExpense, isPending: isCreating } = useCreateExpense()
@@ -74,7 +76,8 @@ export function ExpensesTab({ academicYear, term }: { academicYear: string; term
 
   // [P1-08] An expense no budget covers is refused. High Rank may approve it anyway, saying why.
   const { role, superUser } = useAuthStore()
-  const mayOverrideBudget = role === 'high_rank' || superUser
+  // Under finance.v2.permissions the super user counts as its own role (plan V-13).
+  const mayOverrideBudget = role === 'high_rank' || (!finance.permissionsV2 && superUser)
   const [override, setOverride] = useState<{ expenseId: string; paidImmediately: boolean; refusal: string } | null>(null)
   const [overrideReason, setOverrideReason] = useState('')
 

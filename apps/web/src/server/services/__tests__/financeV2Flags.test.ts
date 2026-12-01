@@ -55,7 +55,9 @@ const { table, reads, db, audit } = vi.hoisted(() => {
 vi.mock('@/lib/prisma', () => ({ prisma: db }))
 vi.mock('@/lib/redis', () => ({ getRedis: () => null }))
 vi.mock('@/lib/logger', () => ({ logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() } }))
-vi.mock('@/server/services/auditService', () => ({ log: (e: unknown) => audit(e) }))
+vi.mock('@/server/services/auditService', () => ({
+  log: (e: unknown) => audit(e), logAfterCommit: (e: unknown) => audit(e), recordFinancial: vi.fn(),
+}))
 
 import * as settings from '../settingsService'
 import { FINANCE_V2_FLAG_KEYS, FINANCE_V2_MODULES, SETTING_KEYS, SETTING_META } from '@shared/types/settings'

@@ -34,7 +34,9 @@ vi.mock('@/lib/prisma', () => ({ prisma: h.prisma }))
 vi.mock('@/lib/logger', () => ({ logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() } }))
 vi.mock('@/server/services/settingsService', () => ({ isFinanceV2: vi.fn(async () => false) }))
 vi.mock('@/server/services/financialRegisterService', () => ({ postRegistered: h.postRegistered }))
-vi.mock('@/server/services/auditService', () => ({ log: h.audit }))
+vi.mock('@/server/services/auditService', () => ({
+  log: h.audit, logAfterCommit: h.audit, recordFinancial: vi.fn(),
+}))
 
 import {
   MAX_POSTING_ATTEMPTS, raiseException, listExceptions, acknowledgeException, resolveException, retryPosting,

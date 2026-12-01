@@ -41,11 +41,14 @@ const h = vi.hoisted(() => {
 vi.mock('@/lib/prisma', () => ({ prisma: h.prisma }))
 vi.mock('@/lib/logger', () => ({ logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() } }))
 vi.mock('@/server/services/receiptService', () => ({ generateReceipt: vi.fn() }))
+vi.mock('@/server/services/auditService', () => ({ recordFinancial: vi.fn() }))
 // [P1-06] The money event is registered and posted inside the payment transaction.
 vi.mock('@/server/services/accountingService', () => ({
   paymentPostingPlan: vi.fn((o: { amount: number }) => ({ reference: 'PAY-X', description: 'd', lines: [{ accountCode: '1000', debit: o.amount }] })),
 }))
-vi.mock('@/server/services/financialRegisterService', () => ({ recordAndPost: vi.fn() }))
+vi.mock('@/server/services/financialRegisterService', () => ({
+  recordAndPost: vi.fn(async () => ({ transactionId: 'ft1', transactionNumber: 'FT-1', journalEntryId: 'je1' })),
+}))
 vi.mock('@/server/services/algoliaService', () => ({ updateInvoice: vi.fn() }))
 vi.mock('@/server/services/studentService', () => ({ resolveStudentFromUid: vi.fn() }))
 vi.mock('@/server/services/notificationService', () => ({ getSchoolBranding: vi.fn() }))

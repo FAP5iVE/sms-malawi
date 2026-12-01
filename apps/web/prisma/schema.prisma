@@ -1407,6 +1407,32 @@ model PostingException {
   @@map("posting_exceptions")
 }
 
+/// Finance Hardening Plan P1-11: append-only, hash-chained record of every change to money (TRG-05).
+/// Written only by auditService.recordFinancial, inside the transaction of the change it describes.
+model FinancialAuditLog {
+  seq                    Int      @id
+  occurredAt             DateTime
+  actorUid               String
+  actorRole              String
+  action                 String
+  entityType             String
+  entityId               String
+  financialTransactionId String?
+  before                 Json?
+  after                  Json?
+  reason                 String?
+  requestId              String?
+  ipAddress              String?
+  prevHash               String   @unique
+  hash                   String   @unique
+
+  @@index([entityType, entityId])
+  @@index([occurredAt])
+  @@index([actorUid])
+  @@index([financialTransactionId])
+  @@map("financial_audit_log")
+}
+
 // Append-only in the database (TRG-06): the only change ever allowed is setting `supersededById` once.
 model FinancialEvidence {
   id             String                @id @default(cuid())

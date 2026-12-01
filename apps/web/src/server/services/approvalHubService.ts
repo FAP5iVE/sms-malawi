@@ -34,6 +34,7 @@ import { logger } from '@/lib/logger'
 import { sendToUser } from '@/lib/push'
 import * as auditService from '@/server/services/auditService'
 import * as notificationFeedService from '@/server/services/notificationFeedService'
+import * as settingsService from '@/server/services/settingsService'
 import {
   APPROVAL_SOURCES,
   APPROVAL_SOURCE_META,
@@ -62,19 +63,31 @@ import type { AdapterItem, AdapterQuery, ApprovalActor, DecisionInput, StatusCou
 const passesGate = passesApprovalGate
 const canReviewSource = canReviewApprovalSource
 
-export function reviewableSources(role: UserRole, superUser = false): ApprovalSource[] {
-  return APPROVAL_SOURCES.filter((s) => canReviewSource(role, APPROVAL_SOURCE_META[s], superUser))
+/**
+ * [P1-10] The actor together with the finance permission rules in force. Read
+ * once per request, so a list and its buttons never disagree.
+ */
+type Reviewer = ApprovalActor & { financePermissionsV2: boolean }
+
+async function asReviewer(actor: ApprovalActor): Promise<Reviewer> {
+  return { ...actor, financePermissionsV2: await settingsService.isFinanceV2('permissions') }
 }
 
-function computeCapabilities(item: AdapterItem, actor: ApprovalActor): { capabilities: ApprovalCapabilities; isMine: boolean } {
+export function reviewableSources(role: UserRole, superUser = false, financePermissionsV2 = false): ApprovalSource[] {
+  return APPROVAL_SOURCES.filter((s) => canReviewSource(role, APPROVAL_SOURCE_META[s], superUser, financePermissionsV2))
+}
+
+function computeCapabilities(item: AdapterItem, actor: Reviewer): { capabilities: ApprovalCapabilities; isMine: boolean } {
   const meta = APPROVAL_SOURCE_META[item.source]
   const pending = item.status === 'PENDING'
   const isMine = !!item.requester.uid && item.requester.uid === actor.uid
   const selfBlocked = meta.blockSelfReview && isMine
 
-  const mayApprove = pending && passesGate(actor.role, meta.approve, actor.superUser === true)
-  const mayReject = pending && !!meta.reject && passesGate(actor.role, meta.reject, actor.superUser === true)
-  const mayReturn = pending && !!meta.return && passesGate(actor.role, meta.return, actor.superUser === true)
+  const su = actor.superUser === true
+  const v2 = actor.financePermissionsV2
+  const mayApprove = pending && passesGate(actor.role, meta.approve, su, v2)
+  const mayReject = pending && !!meta.reject && passesGate(actor.role, meta.reject, su, v2)
+  const mayReturn = pending && !!meta.return && passesGate(actor.role, meta.return, su, v2)
 
   return {
     isMine,
@@ -107,7 +120,7 @@ interface Plan {
  */
 function planFor(
   scope: ApprovalScope,
-  actor: ApprovalActor,
+  actor: Reviewer,
   filter: { module?: ApprovalModule | undefined; source?: ApprovalSource | undefined },
 ): Plan[] {
   const plans: Plan[] = []
@@ -115,7 +128,7 @@ function planFor(
     const meta = APPROVAL_SOURCE_META[source]
     if (filter.source && filter.source !== source) continue
     if (filter.module && filter.module !== meta.module) continue
-    const reviewable = canReviewSource(actor.role, meta, actor.superUser === true)
+    const reviewable = canReviewSource(actor.role, meta, actor.superUser === true, actor.financePermissionsV2)
 
     if (scope === 'review') {
       if (reviewable) plans.push({ source, requesterUid: null })
@@ -217,7 +230,7 @@ async function safely<T>(
   }
 }
 
-function finalize(items: AdapterItem[], actor: ApprovalActor): ApprovalItem[] {
+function finalize(items: AdapterItem[], actor: Reviewer): ApprovalItem[] {
   return items.map((item) => ({ ...item, ...computeCapabilities(item, actor) }))
 }
 
@@ -226,7 +239,8 @@ function finalize(items: AdapterItem[], actor: ApprovalActor): ApprovalItem[] {
 const SEARCH_FETCH_CAP = 300
 const HARD_FETCH_CAP = 500
 
-export async function listApprovals(params: ApprovalListQuery, actor: ApprovalActor): Promise<ApprovalListResult> {
+export async function listApprovals(params: ApprovalListQuery, caller: ApprovalActor): Promise<ApprovalListResult> {
+  const actor = await asReviewer(caller)
   const plans = planFor(params.scope, actor, { module: params.module, source: params.source })
   const needle = params.search?.toLowerCase() || null
   const needed = params.page * params.pageSize
@@ -280,9 +294,10 @@ function addCounts(into: StatusCounts, from: StatusCounts): void {
   for (const s of APPROVAL_STATUSES) into[s] += from[s]
 }
 
-export async function getSummary(scope: ApprovalScope, actor: ApprovalActor): Promise<ApprovalSummary> {
+export async function getSummary(scope: ApprovalScope, caller: ApprovalActor): Promise<ApprovalSummary> {
+  const actor = await asReviewer(caller)
   const warnings: string[] = []
-  const reviewable = new Set(reviewableSources(actor.role, actor.superUser === true))
+  const reviewable = new Set(reviewableSources(actor.role, actor.superUser === true, actor.financePermissionsV2))
 
   const perSource = await Promise.all(
     APPROVAL_SOURCES.map(async (source) => {
@@ -329,8 +344,9 @@ export async function getSummary(scope: ApprovalScope, actor: ApprovalActor): Pr
 }
 
 /** Lightweight count for the sidebar badge — reviewable sources only. */
-export async function getBadgeCount(actor: ApprovalActor): Promise<number> {
-  const sources = reviewableSources(actor.role, actor.superUser === true)
+export async function getBadgeCount(caller: ApprovalActor): Promise<number> {
+  const actor = await asReviewer(caller)
+  const sources = reviewableSources(actor.role, actor.superUser === true, actor.financePermissionsV2)
   if (sources.length === 0) return 0
   const warnings: string[] = []
   const rows = await Promise.all(
@@ -349,7 +365,8 @@ export async function getBadgeCount(actor: ApprovalActor): Promise<number> {
 
 // ─── DETAIL ───────────────────────────────────────────────
 
-export async function getApproval(source: ApprovalSource, id: string, actor: ApprovalActor): Promise<ApprovalItem> {
+export async function getApproval(source: ApprovalSource, id: string, caller: ApprovalActor): Promise<ApprovalItem> {
+  const actor = await asReviewer(caller)
   const item = await ADAPTERS[source].get(id)
   if (!item) throw Object.assign(new Error('Request not found.'), { status: 404 })
 
@@ -357,7 +374,7 @@ export async function getApproval(source: ApprovalSource, id: string, actor: App
   // modules, everyone else only their own submissions.
   const meta = APPROVAL_SOURCE_META[source]
   const isMine = !!item.requester.uid && item.requester.uid === actor.uid
-  if (!canReviewSource(actor.role, meta, actor.superUser === true) && !isMine) {
+  if (!canReviewSource(actor.role, meta, actor.superUser === true, actor.financePermissionsV2) && !isMine) {
     throw Object.assign(new Error('You do not have access to this request.'), { status: 403 })
   }
 
@@ -443,7 +460,7 @@ export async function decide(
     throw httpError(`This request is already ${APPROVAL_STATUS_CONFIG[item.status].label.toLowerCase()}.`, 409)
   }
 
-  const { capabilities } = computeCapabilities(item, actor)
+  const { capabilities } = computeCapabilities(item, await asReviewer(actor))
   const allowed =
     action === 'approve' ? capabilities.canApprove
     : action === 'reject' ? capabilities.canReject

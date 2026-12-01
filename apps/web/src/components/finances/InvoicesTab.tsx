@@ -72,7 +72,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useSearchParams, useRouter } from 'next/navigation'
 import { useAuthStore } from '@/store/authStore'
-import { usePermissions } from '@/hooks/usePermissions'
+import { usePermissions, useFinanceAccess } from '@/hooks/usePermissions'
 import { useStudents, useStudent } from '@/hooks/useStudents'
 import {
   useInvoices,
@@ -442,8 +442,11 @@ function InvoiceEntryAllocation({ academicYear, term }: { academicYear: string; 
   const router = useRouter()
   const searchParams = useSearchParams()
   const { can } = usePermissions()
-  const canRecordPayment = can('finance.recordPayment')
-  const canGenerateInvoice = can('finance.generateInvoice')
+  const finance = useFinanceAccess()
+  // [P1-10] With finance.v2.permissions off these are the checks used before.
+  const canRecordPayment = finance.offers('payment.record', can('finance.recordPayment'))
+  const canGenerateInvoice = finance.offers('invoice.generate', can('finance.generateInvoice'))
+  const canBulkGenerate = finance.offers('invoice.bulkGenerate', can('finance.generateInvoice'))
 
   const [selectedStudentId, setSelectedStudentId] = useState<string | null>(
     searchParams.get('studentId')
@@ -918,7 +921,7 @@ function InvoiceEntryAllocation({ academicYear, term }: { academicYear: string; 
             Bill a student and record a payment in one step.
           </p>
         </div>
-        {canGenerateInvoice && (
+        {canBulkGenerate && (
           <button
             type="button"
             onClick={() => router.push('/finances?tab=bulkInvoiceGenerator')}
@@ -1464,6 +1467,7 @@ function InvoiceEntryAllocation({ academicYear, term }: { academicYear: string; 
 // ─────────────────────────────────────────────────────────────────────────
 
 function StudentPaymentHistory({ studentId }: { studentId: string }) {
+  const canViewReceipt = useFinanceAccess().offers('receipt.view', true)
   const { data, isLoading, isError } = useStudentBalance(studentId, 'all')
   const { data: credits = [] } = useStudentCredits(studentId)
   const fetchReceipt = useFetchReceipt()
@@ -1583,14 +1587,16 @@ function StudentPaymentHistory({ studentId }: { studentId: string }) {
                         {formatMWK(Number(p.amount))}
                       </td>
                       <td className="px-4 py-3 text-right">
-                        <button
-                          type="button"
-                          disabled={fetchReceipt.isPending}
-                          onClick={() => fetchReceipt.mutate(p.id)}
-                          className="inline-flex items-center gap-1 text-xs font-medium text-tone-teal app-action disabled:opacity-50 whitespace-nowrap"
-                        >
-                          <ReceiptIcon className="w-3.5 h-3.5" /> View receipt <ExternalLink className="w-3 h-3" />
-                        </button>
+                        {canViewReceipt && (
+                          <button
+                            type="button"
+                            disabled={fetchReceipt.isPending}
+                            onClick={() => fetchReceipt.mutate(p.id)}
+                            className="inline-flex items-center gap-1 text-xs font-medium text-tone-teal app-action disabled:opacity-50 whitespace-nowrap"
+                          >
+                            <ReceiptIcon className="w-3.5 h-3.5" /> View receipt <ExternalLink className="w-3 h-3" />
+                          </button>
+                        )}
                       </td>
                     </tr>
                   ))}

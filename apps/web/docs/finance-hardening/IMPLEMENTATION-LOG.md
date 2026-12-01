@@ -530,6 +530,115 @@ Remains / open questions:
   person or the super user. Until P1-10 the library role can also record a fine payment through the Finance route.
 - Before merging, follow the runbook (§2 and §2c): merging applies the migrations to production.
 
+### P1-10 Permission alignment  (2026-12-02)
+Status: written and unit-tested; **not merged, not run against a real database or in a browser.** All of P1-10 to P1-13 is in one commit by the owner's
+instruction.
+What was done:
+- `packages/shared/types/permissions.ts` has the Part 5 §1.3 keys and the role mapping, `FINANCE_GATES` and `canPassFinanceGate`. `verifyPermission.ts`:
+  `requireFinancePermission` and `mayDoFinance`. `GET /settings/finance/access` tells the screens what the signed-in person may do (`useFinanceAccess()`).
+- Routes `finances`, `payroll`, `hr` (loans), `library` (fines), `assets` (advances) and `settings` use the gates. With `finance.v2.permissions` **off**
+  they answer exactly as before; the new rules apply only when it is on.
+- `lib/selfReview.ts`: SoD rules and `assertSegregation`, refusing inside the transaction (`SEGREGATION_VIOLATION`, 403). Applied to fine payment and waiver
+  (SoD-07, SoD-14), loan disburse (SoD-05, SoD-14), advance reconcile and write-off, payroll lock (SoD-08) and expense approval.
+- Screens hide or disable what the person may not do, only while the flag is on (`offers(gate, before)`).
+Decisions: I-51 to I-53.
+What the owner must know before switching the flag on:
+- Everyone who does finance work needs a **Finance account** (Part 5 §1.5). Admin is refused finance writes; High Rank cannot record payments.
+- SoD-08 (payroll) needs **two** finance people: the one who submits cannot lock.
+
+### P1-11 Financial audit  (2026-12-02)
+Status: as P1-10.
+What was done:
+- Migration `20261130090000_financial_audit_log`: table `financial_audit_log`, append-only (TRG-05) with a hash chain computed by triggers. Errors
+  `AUDIT_APPEND_ONLY` and `AUDIT_CHAIN_BROKEN`. No foreign keys on purpose; the table must never be in a TRUNCATE list.
+- `auditService.recordFinancial(tx, …)`, `verifyFinancialAuditChain`, `maskForAudit`, `canonicalJson`, `logAfterCommit`, request context. The row is the **last**
+  write of the transaction, under the school-wide audit lock (lock order is written in `financialUnitOfWork.ts`).
+- Wired into fee payment and invoices, expense approval and payment, budget, installments, library fines and waivers, loans, advances, payroll
+  (run, submit, approve, lock, rollback), posting recovery and `PATCH /settings/finance` (now one transaction, all or nothing).
+- The general `AuditLog` stays as an after-commit mirror.
+Decisions: I-54, I-55.
+Not covered (listed so nobody assumes it is): procurement requisition and order, budget commit/reserve/consume, invoice notes, receipt and payslip file keys,
+`markOverdueInstallments`, the missing-journal scan, chart seed, budget remap in `mappingService`, the dead `libraryService.clearFine`.
+The verifier exists but is **not scheduled**, and cannot see rows cut off the end of the chain.
+
+### P1-12 Retry policy  (2026-12-02)
+Status: as P1-10.
+What was done:
+- `lib/prisma.ts`: `withRetry` is documented as for reads and idempotent work only. Money services use the unit of work, which never retries on the server;
+  a 503 `RETRYABLE` tells the screen to send again with the same key.
+- `useRunPayroll` sends a key per month (`payroll-run:Y-M`); `useBulkGenerateInvoices` per year, term and class for real runs (a preview sends none).
+Decisions: I-56.
+
+### P1-13 Integrity checker v1  (2026-12-02)
+Status: as P1-10.
+What was done:
+- New `integrityMonitorService.ts`: twelve read-only, set-based rules for INV-01, 02, 06, 07 and 08, written to the posting-exception queue (fingerprint
+  `INV:<rule>:<id>`). An accepted problem is left alone; a repaired one is closed by `system:integrity-monitor`; nothing is closed when a rule hit its
+  2,000-row limit or failed. Runs with the daily tasks, at most once per hour (`job_runs`). `postingRecoveryService.closeBySystem` is now exported.
+- Tests: `integrityMonitorService.test.ts` (also proves every rule only reads), `integrityMonitor.itest.ts` (the P0-02 planted-defect fixture; 14 findings
+  expected; rerun, accept and repair; records the application writes raise nothing; an entry written around the register is listed).
+Decisions: I-57, I-58.
+Proof on a local Postgres 16 with a temporary test (since removed): the P0-02 checks LG-01 to LG-04, JR-01, JR-02, RC-02, RC-04, RC-06, RC-07, PR-02 and
+LF-02 are listed, and RC-01, EX-01, LF-01 and PR-01 through the P1-07 scan; a second run lists nothing new; accept, update and close work.
+Not covered by v1 (they belong to later invariants): the other P0-02 checks (RC-03, RC-05, RC-08 to RC-14, EX-02 to EX-07, PO-*, LF-03, LF-04, PR-03 to
+PR-09, OR-*, LG-05). Comparisons are exact. INV-02 lists every invoice that used advance credit until P3-04 (a real mismatch today).
+
+### Independent review of P1-06 to P1-13  (2026-12-02)
+A separate agent read the work and traced the code. It found sound: the server money paths and lock order, no loss of access with the flags off, the
+migrations (apply to an empty database and run twice), the integrity SQL and its itests. Findings and what was done:
+1. **High** (P1-06, payments already live; extended by P1-08 and P1-12): a key kept after a lost answer could make a later, identical payment, repayment or
+   payroll lock return the old result while the screen said "recorded" and nothing was saved. **Fixed:** the client reads `Idempotent-Replay` /
+   `Idempotent-Replayed`; a replayed answer releases the key and is shown as "This was already recorded earlier, so nothing new was added", with the
+   screens refreshed (`ReplayedActionError`, `apiAction`, `useRecordPayment`, `QueryProvider`; `Idempotent-Replay` is now an exposed header). I-59.
+2. **Medium** (P1-13): INV-06.entry would have listed expense, fine and payroll entries posted between the P1-06 and P1-08 deployments. **Fixed:** payment
+   entries are held to the first register row, other entries to the first register row of another kind; checked on local Postgres and added to the itest. I-58.
+3. **Medium** (before this work): two allocation rows for the same fee on one payment corrupted it. **Fixed:** `RecordPaymentSchema` rejects a repeated
+   `lineItemId`. I-60.
+4. **Medium, left for its planned task:** adding a line to an invoice reads the invoice outside the transaction, so a payment made at the same moment can be
+   lost (X-20, **P3-05**); the student credit is written as an absolute value read outside the transaction (X-18, **P3-04**). The new audit row for such a change
+   can therefore carry a stale "before". Not changed here.
+5. **Low** (P1-10): with the permissions flag on, a Finance user could record repayments on their own loan. **Fixed:** SoD-14 in `recordLoanRepayment` (only
+   when a person acts; the payroll run is not one).
+Not examined by the reviewer: most of the screens, the unit tests themselves, the bodies of the `financialRegister` and `accountingService` itests, the old
+application against the new schema, these documents, the installment and budget-window services.
+Seen, not finance, **not changed**: `studentService.createFromApplication` wraps a create that cannot safely be repeated in `withRetry`. If the commit
+succeeded but the answer was lost, the retry can collide on the login id and end by removing the new student's login (with no login account, a duplicate
+student can be created). It should be looked at separately.
+
+### P1-10 to P1-13 files and verification  (2026-12-02)
+Files: migration `20261130090000_financial_audit_log`; `prisma/schema.prisma`; `packages/shared` (`types/permissions`, `schemas/finance`); services
+`integrityMonitorService` (new), `auditService`, `postingRecoveryService`, `approvalHubService`, `feeService`, `expenseApprovalService`, `budgetService`,
+`installmentService`, `libraryWorkflowService`, `hrService`, `assetService`, `payrollApprovalService`, `payrollService`, `settingsService` callers;
+`lib/selfReview` (SoD), `lib/financialUnitOfWork`, `lib/prisma`, `lib/api-client`, `lib/api-app`, `middleware/verifyPermission`, `sendError`; routes `finances`,
+`payroll`, `hr`, `library`, `assets`, `settings`, cron `daily-tasks`; hooks `useFinances`, `usePayroll`, `usePermissions`; `QueryProvider`; the finance, library,
+payroll and HR screens; regenerated security documents; tests (new: `financeAccess`, `financeSegregation`, `financialAudit`, `integrityMonitorService`,
+`moneyRetryKeys`, `financialAudit.itest`, `integrityMonitor.itest`; updated: `financialUnitOfWork`, `actionKeys`, `moneyInput`, route contract tests,
+`financeClaims.itest`); these documents.
+Verification (last run 2026-12-02, after the review fixes):
+- Unit: **32 failed, 2291 passed (2323)** with the throwaway config. The 13 failing files are the same as before this work; **no new failing test name**
+  (baseline at `c3272b7`: 33 failed, 2185 passed).
+- `tsc`: 1077 error lines against 1030; every new line is a missing Prisma type or an implicit `any` that follows from it (the client is not generated here).
+  The Vercel build, which generates the client, is the real type check.
+- eslint clean on the 78 changed files under `apps/web`; Prisma-key check: 754 files, 124 models, 0 findings.
+- `hills:test`, `finance:baseline:test`, `hills:contrast` pass. `hills:ratchets` output unchanged. `hills:inventory:check` failed before and still does (it
+  lists more changed screens; not regenerated). `hills:logic-diff` says "needs review" for the finance files (no allowlist entry added).
+- **Not run:** the integration suite (owner), P1-13 on a copy of production data (its "done when"), the Prisma type check, the screens in a browser.
+
+### Screen check list for the owner  (P1-10 to P1-13)
+With `finance.v2.permissions` **off** (as now), nothing should look different except where marked.
+1. Finance, Invoices: record a payment. It says "Payment recorded", and the balance updates. Record the same payment again at once: it is a **new** payment (the key
+   was released).
+2. Turn the browser offline just after pressing "Record payment", turn it back on and press again: you should see "This was already recorded earlier, so nothing new
+   was added" and the payment listed once.
+3. Payment form: put the same fee in two allocation rows. The form must refuse it ("Each fee can be allocated only once").
+4. Payroll: run a month, lock it, roll back, run again. Each step works; the second run is a new run.
+5. Finance page: the banner "N items need attention" lists the old records with no journal entry; after the next daily run (04:00 UTC) integrity findings
+   appear in the same list (accept one with a note: it stays accepted).
+6. Library: a fine goes to Finance ("Send to Finance"); Finance records the payment; "Request waiver" asks a second person.
+7. Switch the flag on **in the preview only**: an Admin account cannot record payments; a High Rank account cannot record payments; the same Finance
+   person cannot submit and lock one payroll run; the borrower cannot record a repayment on their own loan.
+8. Settings, Finance: save a change; the audit entry is written with it. A change that fails changes nothing.
+
 ### Next in order
-P1-10 Permission alignment, then P1-11 to P1-13, on the same branch (see `CARRY-OVER.md`). Work stopped after P1-09 to wait for the owner's instructions
-(2026-11-28). The integration suite has not been shown fully green for P1-02 to P1-09.
+P1 is complete in code. What is left is on the owner: run the integration suite, the rolled-back trial of `20261130090000_financial_audit_log` (the only
+migration new since `main`; runbook §2d), the screen check above, then merge. P2 starts only on the owner's instruction.

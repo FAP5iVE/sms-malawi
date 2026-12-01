@@ -7,6 +7,8 @@
  * `__integration__/financialRegister.itest.ts`.
  */
 import { describe, it, expect, vi, beforeEach } from 'vitest'
+import { readdirSync, readFileSync } from 'node:fs'
+import path from 'node:path'
 
 const h = vi.hoisted(() => {
   const tx = {
@@ -137,6 +139,64 @@ describe('runFinancialTransaction', () => {
   it('waits and times out longer than Prisma defaults', async () => {
     await runFinancialTransaction({ actorUid: 'u1' }, async () => 1)
     expect(h.prisma.$transaction.mock.calls[0]![1]).toEqual({ maxWait: 10_000, timeout: 20_000 })
+  })
+})
+
+// [P1-12] Retry policy (X-12; Part 4 §1.5).
+describe('a lost answer', () => {
+  /** An idempotency table that keeps what a transaction committed, and nothing from one that failed. */
+  function committing() {
+    const records = new Map<string, Record<string, unknown>>()
+    let pending: Array<() => void> = []
+    h.tx.idempotencyRecord.findUnique.mockImplementation(async ({ where }: { where: { scope_key: { key: string } } }) =>
+      records.get(where.scope_key.key) ?? null)
+    h.tx.idempotencyRecord.create.mockImplementation(async ({ data }: { data: Record<string, unknown> }) => {
+      pending.push(() => records.set(data['key'] as string, { ...data }))
+    })
+    h.tx.idempotencyRecord.update.mockImplementation(
+      async ({ where, data }: { where: { scope_key: { key: string } }; data: Record<string, unknown> }) => {
+        pending.push(() => Object.assign(records.get(where.scope_key.key)!, data))
+      })
+    const transaction = (acknowledged: boolean) => async (fn: (t: typeof h.tx) => unknown) => {
+      pending = []
+      const result = await fn(h.tx)
+      pending.forEach((write) => write()) // COMMIT
+      if (!acknowledged) throw Object.assign(new Error('Server has closed the connection.'), { code: 'P1017' })
+      return result
+    }
+    h.prisma.$transaction.mockImplementationOnce(transaction(false))
+    h.prisma.$transaction.mockImplementationOnce(transaction(true))
+  }
+
+  it('X-12: committed but not acknowledged: 503, and the same key then replays without doing the work again', async () => {
+    committing()
+    const work = vi.fn(async () => ({ id: 'payment-1' }))
+
+    await expect(runFinancialTransaction({ actorUid: 'u1', idempotency: context() }, work))
+      .rejects.toMatchObject({ code: 'RETRYABLE', status: 503 })
+
+    const again = context()
+    await expect(runFinancialTransaction({ actorUid: 'u1', idempotency: again }, work)).resolves.toEqual({ id: 'payment-1' })
+    expect(again.replayed).toBe(true)
+    expect(work).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('retry policy (X-12)', () => {
+  const sources = (dir: string): string[] =>
+    readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
+      const full = path.join(dir, entry.name)
+      if (entry.isDirectory()) return entry.name.startsWith('__') ? [] : sources(full)
+      return /\.tsx?$/.test(entry.name) ? [full] : []
+    })
+
+  it('only student admission uses the blind retry; no money code does', () => {
+    const server = path.resolve(__dirname, '../..')
+    const users = sources(server)
+      .filter((file) => /\bwithRetry\b/.test(readFileSync(file, 'utf8')))
+      .map((file) => path.relative(server, file).split(path.sep).join('/'))
+    // A new name here needs a reason: the work must be safe to run twice (see lib/prisma.ts).
+    expect(users).toEqual(['services/studentService.ts'])
   })
 })
 

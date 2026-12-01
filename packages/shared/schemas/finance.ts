@@ -193,7 +193,11 @@ export const RecordPaymentSchema = z.object({
   method: PaymentMethodSchema,
   reference: z.string().optional(),
   notes: z.string().optional(),
-  allocations: z.array(PaymentAllocationSchema).min(1, 'Allocate this payment to at least one fee.'),
+  allocations: z.array(PaymentAllocationSchema).min(1, 'Allocate this payment to at least one fee.')
+    // [P1-13 review] Two rows for one fee would each be checked against the same balance and then both applied.
+    .refine((rows) => new Set(rows.map((r) => r.lineItemId)).size === rows.length, {
+      message: 'Each fee can be allocated only once. Combine the amounts into one row.',
+    }),
   // Set true only on a resubmission after the user has seen and confirmed
   // an overpayment warning (see feeService.recordPayment()'s
   // OverpaymentConfirmationRequired error) -- the first submission always

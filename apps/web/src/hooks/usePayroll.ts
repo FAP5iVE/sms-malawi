@@ -197,8 +197,10 @@ export function useRunPayroll() {
   const invalidate = useInvalidateAllPayroll()
   return useMutation({
     meta: { successMessage: 'Payroll run started', failureTitle: 'Could not run payroll' },
+    // [P1-12] The same key until the server confirms: after a lost answer, pressing Run again for this month returns
+    // the first answer instead of asking for a second run.
     mutationFn: (data: { month: number; year: number }) =>
-      apiFetch<{ runId: string; status: string }>('/payroll/run', {
+      apiAction<{ runId: string; status: string }>(`payroll-run:${data.year}-${data.month}`, '/payroll/run', {
         method: 'POST',
         body: JSON.stringify(data),
       }),

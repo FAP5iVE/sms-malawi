@@ -88,7 +88,7 @@ import {
   useOverdueByClass,
 }                            from '@/hooks/useLibrary'
 import { apiFetch }          from '@/lib/api-client'
-import { usePermissions }    from '@/hooks/usePermissions'
+import { usePermissions, useFinanceAccess } from '@/hooks/usePermissions'
 import { MyBorrowingsPanel, FineWaiverRequestPanel, RequestWaiverDialog, FINE_KIND_LABEL } from '@/components/library/MyLibrary'
 import { toast } from 'sonner'
 import { DigitalResourceViewer } from '@/components/library/DigitalResourceViewer'
@@ -1313,7 +1313,13 @@ function LibraryContent() {
   // Who may see EVERY loan (matches GET /library/borrowings/list: library staff + headteacher).
   // Everyone else — students, teachers, finance, HR … — sees only their own loans and fines.
   const seesAllLoans = isLibStaff || role === 'high_rank'
-  const canReviewWaivers = can('library.waiveFine')   // same gate as the review list below
+  // [P1-10] With finance.v2.permissions off, the library.waiveFine checks used before. With it on,
+  // High Rank decides waivers; the list is also open to Finance and the library.
+  const finance = useFinanceAccess()
+  const canSeeWaivers = finance.offers('fineWaiver.list', can('library.waiveFine'))
+  const canDecideWaivers = finance.offers('fineWaiver.decide', can('library.waiveFine'))
+  const canRequestWaiverForOthers = finance.offers('fineWaiver.requestForOthers', can('library.waiveFine'))
+  const finesHidden = finance.permissionsV2 && !finance.can('libraryFine.report')
 
   const { data: stats }             = useLibraryStats()
   const { data: books = [],  isLoading } = useBooks({
@@ -1333,7 +1339,7 @@ function LibraryContent() {
   // export can all derive their numbers client-side from one dataset —
   // the visible list is then filtered from the same data, not a second
   // network round trip per status.
-  const { data: allFines = [] } = useFines(undefined, { enabled: isLibStaff })
+  const { data: allFines = [] } = useFines(undefined, { enabled: isLibStaff && !finesHidden })
   const [fineStatusFilter, setFineStatusFilter] = useState<'' | 'PENDING' | 'PAID' | 'WAIVED'>('PENDING')
   const fines = fineStatusFilter ? allFines.filter((f) => f.status === fineStatusFilter) : allFines
   // [P1-09] The fine a waiver is being requested for (null = dialog closed)
@@ -1377,7 +1383,7 @@ function LibraryContent() {
     (digitalStatusFilter === '' || digitalResourceState(r) === digitalStatusFilter) &&
     (focusResourceId === '' || r.id === focusResourceId))
   const { data: recommendations = [] }  = useRecommendations('PENDING')
-  const { data: fineWaivers = [] }      = useFineWaivers('PENDING', { enabled: canReviewWaivers })
+  const { data: fineWaivers = [] }      = useFineWaivers('PENDING', { enabled: canSeeWaivers })
 
   const scanBarcode        = useScanBarcode()
   const renewBorrowing     = useRenewBorrowing()
@@ -1880,7 +1886,7 @@ function LibraryContent() {
             <ModuleTabs<'active' | 'waivers'>
               tabs={[
                 { id: 'active',  label: seesAllLoans ? 'Active borrowings' : 'My borrowings', icon: Repeat },
-                { id: 'waivers', label: 'Fine waivers',  icon: Shield, badge: canReviewWaivers ? fineWaivers.length : undefined, badgeNoun: 'to review' },
+                { id: 'waivers', label: 'Fine waivers',  icon: Shield, badge: canDecideWaivers ? fineWaivers.length : undefined, badgeNoun: 'to review' },
               ]}
               active={borrowingsSubTab}
               onChange={setBorrowingsSubTab}
@@ -2062,7 +2068,7 @@ function LibraryContent() {
                   the fines charged to them (late, damaged and lost), each with its waiver status. */}
               <FineWaiverRequestPanel />
 
-              <PermissionGuard permission="library.waiveFine">
+              {canSeeWaivers && (
                 <div className="pt-1">
                   <h3 className="font-heading font-semibold text-sm text-body mb-3">Pending fine waiver requests</h3>
                   {fineWaivers.length === 0 ? (
@@ -2079,7 +2085,7 @@ function LibraryContent() {
                             </span>
                             <span className="block text-xs text-muted">Their reason: {w.reason}</span>
                           </span>
-                          <div className="flex gap-3">
+                          {canDecideWaivers && <div className="flex gap-3">
                             <button type="button" onClick={() => approveFineWaiver.mutate(w.id)}
                               disabled={approveFineWaiver.isPending || rejectFineWaiver.isPending}
                               aria-busy={approveFineWaiver.isPending && approveFineWaiver.variables === w.id}
@@ -2095,13 +2101,13 @@ function LibraryContent() {
                               aria-label="Reject waiver" className="text-tone-coral min-h-11 min-w-11 flex items-center justify-center disabled:opacity-50">
                               {rejectFineWaiver.isPending && rejectFineWaiver.variables?.id === w.id ? <Loader2 className="w-4 h-4 animate-spin" /> : <XIcon className="w-4 h-4" />}
                             </button>
-                          </div>
+                          </div>}
                         </li>
                       ))}
                     </ul>
                   )}
                 </div>
-              </PermissionGuard>
+              )}
             </div>
           )}
         </div>
@@ -2480,7 +2486,10 @@ function LibraryContent() {
             </div>
 
             {/* ── Fines & Penalties Ledger ─────────────────────────────── */}
-            {reportsSubTab === 'fines' && (
+            {reportsSubTab === 'fines' && finesHidden && (
+              <p className="text-sm text-muted">Your role does not see library fines.</p>
+            )}
+            {reportsSubTab === 'fines' && !finesHidden && (
               <div className="space-y-4">
                 <div className="grid sm:grid-cols-3 gap-3">
                   <div className="app-tint rounded-xl p-4">
@@ -2553,9 +2562,9 @@ function LibraryContent() {
                                   Send to Finance
                                 </button>
                               </PermissionGuard>
-                              <PermissionGuard permission="library.waiveFine">
+                              {canRequestWaiverForOthers && (
                                 <button type="button" onClick={() => setWaiverFor(f)} className="text-xs font-semibold text-muted app-action">Request waiver</button>
-                              </PermissionGuard>
+                              )}
                             </div>
                           ) : (
                             <span className="text-xs font-semibold shrink-0 text-status-success">

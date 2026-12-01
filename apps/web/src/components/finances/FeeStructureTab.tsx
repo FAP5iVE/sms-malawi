@@ -27,6 +27,7 @@ import { useClasses } from '@/hooks/useClasses'
 import { DataTable } from '@/components/shared/DataTable'
 import type { DataColumn } from '@/components/shared/DataTable'
 import ConfirmDialog from '@/components/shared/ConfirmDialog'
+import { useFinanceAccess } from '@/hooks/usePermissions'
 import {
   formatMWK,
   FEE_CATEGORY_OPTIONS,
@@ -96,6 +97,8 @@ export function FeeStructureTab({ academicYear }: { academicYear: string }) {
   const [archiveTarget, setArchiveTarget] = useState<ApiFeeStructure | null>(null)
 
   const updateFee = useUpdateFeeStructure()
+  // [P1-10] Under finance.v2.permissions only roles that may change fees get the controls.
+  const canManage = useFinanceAccess().offers('feeStructure.manage', true)
 
   const counts = useMemo(
     () => ({
@@ -172,11 +175,11 @@ export function FeeStructureTab({ academicYear }: { academicYear: string }) {
       sortable: true,
       render: (row) => <span className="tabular font-semibold whitespace-nowrap">{formatMWK(row.amount)}</span>,
     },
-    {
-      key: 'id',
+    ...(canManage ? [{
+      key: 'id' as const,
       label: 'Actions',
-      priority: 'optional',
-      render: (row) => (
+      priority: 'optional' as const,
+      render: (row: ApiFeeStructure) => (
         <div className="flex items-center gap-1">
           <button
             type="button"
@@ -196,7 +199,7 @@ export function FeeStructureTab({ academicYear }: { academicYear: string }) {
           </button>
         </div>
       ),
-    },
+    }] : []),
   ]
 
   return (
@@ -208,13 +211,15 @@ export function FeeStructureTab({ academicYear }: { academicYear: string }) {
             Configure fee categories, standard rates, and how each fee bills. Sourced across invoices and fee structures.
           </p>
         </div>
-        <button
-          type="button"
-          onClick={openCreate}
-          className="inline-flex items-center gap-1.5 bg-btn-brand text-btn-brand-fg rounded-lg px-3.5 py-2 text-sm font-semibold hover:bg-brand-teal-light min-h-11"
-        >
-          <Plus className="w-4 h-4" /> Add fee category
-        </button>
+        {canManage && (
+          <button
+            type="button"
+            onClick={openCreate}
+            className="inline-flex items-center gap-1.5 bg-btn-brand text-btn-brand-fg rounded-lg px-3.5 py-2 text-sm font-semibold hover:bg-brand-teal-light min-h-11"
+          >
+            <Plus className="w-4 h-4" /> Add fee category
+          </button>
+        )}
       </div>
 
       {/* Ledger Preservation Policy — real behaviour, not decoration: see
@@ -254,14 +259,14 @@ export function FeeStructureTab({ academicYear }: { academicYear: string }) {
             ? 'No archived fee categories.'
             : `No fee categories defined for ${academicYear} yet.`
         }
-        mobileActions={[
+        mobileActions={canManage ? [
           { label: 'Edit', icon: Pencil, onClick: openEdit },
           {
             label: 'Archive / restore',
             icon: Archive,
             onClick: (row) => (row.isActive ? setArchiveTarget(row) : updateFee.mutate({ id: row.id, data: { isActive: true } })),
           },
-        ]}
+        ] : []}
         bordered={false}
       />
 

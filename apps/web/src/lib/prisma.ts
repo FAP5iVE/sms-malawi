@@ -77,10 +77,11 @@ export function resetPrismaClient(): void {
 
 // Prisma error codes that mean the underlying DB session/transaction was
 // dropped, never usable, or timed out waiting for one — never a data or
-// business-logic problem. All of these are safe to blindly retry because
-// Postgres transactions are all-or-nothing: none of them can leave a
-// partial write behind, so redoing the whole operation from scratch (which
-// is what withRetry does, one level up) can never duplicate anything.
+// business-logic problem. None of them can leave HALF a transaction behind
+// (Postgres is all-or-nothing). They do NOT say that nothing was written:
+// the connection can drop after COMMIT succeeded and before the answer
+// arrived. Redoing the operation then runs it a second time (finance plan
+// X-12), so see the limits on withRetry below.
 //   P1001 — Can't reach the database server
 //   P1002 — The database server was reached but then timed out
 //   P1008 — Operations timed out
@@ -131,6 +132,16 @@ function isTransientConnectionError(err: unknown): boolean {
  * `prisma.$transaction([...])`) with retry-on-drop. On a transient
  * connection error the shared client is torn down and lazily recreated
  * (via the Proxy below) before retrying, with a short backoff.
+ *
+ * FOR READS AND IDEMPOTENT, NON-FINANCIAL WRITES ONLY (finance plan Part 4 §1.5).
+ * "Idempotent" means that running it twice leaves the same result as running it
+ * once, for example setting a column to a given value. The first attempt may
+ * already have committed.
+ *
+ * Never wrap a money operation in this. Money goes through
+ * `runFinancialTransaction` (server/lib/financialUnitOfWork.ts), which retries
+ * nothing: it answers 503 RETRYABLE, and the person's screen sends the same
+ * Idempotency-Key again, so work that did commit is replayed, not repeated.
  */
 export async function withRetry<T>(fn: () => Promise<T>, retries = 2): Promise<T> {
   for (let attempt = 0; ; attempt++) {

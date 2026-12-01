@@ -36,6 +36,7 @@ import { zodResolver } from '@hookform/resolvers/zod'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { useScholarships } from '@/hooks/useFinances'
 import { useStudents } from '@/hooks/useStudents'
+import { useFinanceAccess } from '@/hooks/usePermissions'
 import { CreateScholarshipSchema } from '@shared/schemas/finance'
 import type { CreateScholarshipInput } from '@shared/schemas/finance'
 import type { ApiScholarship, ApiStudent } from '@shared/types/api'
@@ -53,6 +54,8 @@ export function ScholarshipTab({ academicYear }: { academicYear: string }) {
   const qc = useQueryClient()
   const [showForm, setShowForm] = useState(false)
   const { data: scholarships = [], isLoading } = useScholarships()
+  // [P1-10] Under finance.v2.permissions only roles that may award scholarships get the button.
+  const canAward = useFinanceAccess().offers('scholarship.manage', true)
 
   const {
     register,
@@ -108,13 +111,15 @@ export function ScholarshipTab({ academicYear }: { academicYear: string }) {
             Scholarship and bursary registry
           </h3>
         </div>
-        <button
-          onClick={() => setShowForm(true)}
-          className="flex items-center gap-1.5 bg-btn-brand text-btn-brand-fg px-3 py-2 rounded-lg text-sm font-semibold hover:bg-brand-teal-light transition-colors"
-          type="button"
-        >
-          <PlusCircle className="w-4 h-4" /> Add scholarship
-        </button>
+        {canAward && (
+          <button
+            onClick={() => setShowForm(true)}
+            className="flex items-center gap-1.5 bg-btn-brand text-btn-brand-fg px-3 py-2 rounded-lg text-sm font-semibold hover:bg-brand-teal-light transition-colors"
+            type="button"
+          >
+            <PlusCircle className="w-4 h-4" /> Add scholarship
+          </button>
+        )}
       </div>
 
       {/* Table */}

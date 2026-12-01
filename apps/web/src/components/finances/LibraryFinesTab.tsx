@@ -44,7 +44,7 @@ import { useState } from 'react'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { formatMWK } from '@shared/constants/malawi'
 import { CheckCircle, XCircle, AlertTriangle, Loader2 } from 'lucide-react'
-import { usePermissions } from '@/hooks/usePermissions'
+import { usePermissions, useFinanceAccess } from '@/hooks/usePermissions'
 import { apiAction, apiFetch, queryKeys } from '@/lib/api-client'
 import { RequestWaiverDialog } from '@/components/library/MyLibrary'
 import type { ApiLibraryFine } from '@shared/types/api'
@@ -58,8 +58,10 @@ function fineStudentName(fine: ApiLibraryFine): string {
 export function LibraryFinesTab() {
   const qc = useQueryClient()
   const { can } = usePermissions()
-  const canPay   = can('finance.clearLibraryFine')
-  const canWaive = can('finance.waiveFine')
+  const finance = useFinanceAccess()
+  // [P1-10] With finance.v2.permissions off these are the checks used before.
+  const canPay   = finance.offers('libraryFine.receive', can('finance.clearLibraryFine'))
+  const canWaive = finance.offers('fineWaiver.requestForOthers', can('finance.waiveFine'))
   // The fine a waiver is being requested for (null = dialog closed)
   const [waiverFor, setWaiverFor] = useState<ApiLibraryFine | null>(null)
 

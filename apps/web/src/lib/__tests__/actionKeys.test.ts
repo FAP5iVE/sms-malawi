@@ -4,7 +4,7 @@
  * [P1-08] apiAction sends a money action under that key.
  */
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
-import { actionKeyFor, releaseActionKey, isKeyReuseError, apiAction, ApiError } from '@/lib/api-client'
+import { actionKeyFor, releaseActionKey, isKeyReuseError, apiAction, ApiError, ReplayedActionError } from '@/lib/api-client'
 
 vi.mock('firebase/auth', () => ({ getAuth: () => ({ currentUser: { getIdToken: async () => 'token' } }) }))
 
@@ -64,11 +64,49 @@ describe('apiAction', () => {
     expect(sentKey(fetchMock.mock.calls[2]!)).not.toBe(sentKey(fetchMock.mock.calls[0]!))
   })
 
+  // [P1-12] "503 RETRYABLE: the database did not confirm this" — it may have been saved.
+  it('sends the same key again after the server could not confirm', async () => {
+    fetchMock.mockResolvedValueOnce(answer(503, { error: 'Submit again.', code: 'RETRYABLE' }))
+    await expect(send()).rejects.toMatchObject({ status: 503 })
+    fetchMock.mockResolvedValueOnce(answer(200, { ok: true }))
+    await send()
+    expect(sentKey(fetchMock.mock.calls[1]!)).toBe(sentKey(fetchMock.mock.calls[0]!))
+  })
+
+  it('sends the same key again when the answer arrives cut off', async () => {
+    fetchMock.mockResolvedValueOnce(new Response('{"ok":', { status: 200 }))
+    await expect(send()).rejects.toThrow()
+    fetchMock.mockResolvedValueOnce(answer(200, { ok: true }))
+    await send()
+    expect(sentKey(fetchMock.mock.calls[1]!)).toBe(sentKey(fetchMock.mock.calls[0]!))
+  })
+
   it('keeps the key after a refusal, so the corrected request reuses it', async () => {
     fetchMock.mockResolvedValueOnce(answer(422, { error: 'No budget.', code: 'NO_BUDGET' }))
     await expect(send()).rejects.toMatchObject({ status: 422, details: { code: 'NO_BUDGET' } })
     const first = sentKey(fetchMock.mock.calls[0]!)
     expect(actionKeyFor('fine-pay:1')).toBe(first)
+  })
+
+  // [P1-13 review] A key kept after a lost answer must not turn a NEW identical action into a fake "recorded".
+  it.each(['Idempotent-Replay', 'Idempotent-Replayed'])('an answer replayed from an earlier request (%s) is not shown as a success and frees the key', async (header) => {
+    fetchMock.mockResolvedValueOnce(new Response('{"ok":true}', {
+      status: 200, headers: { 'Content-Type': 'application/json', [header]: 'true' },
+    }))
+    await expect(send()).rejects.toBeInstanceOf(ReplayedActionError)
+    await expect(send().catch((e: unknown) => (e as Error).message)).resolves.toBeDefined()
+    expect(sentKey(fetchMock.mock.calls[1]!)).not.toBe(sentKey(fetchMock.mock.calls[0]!))
+  })
+
+  it('a replay says that nothing new was added', async () => {
+    fetchMock.mockResolvedValueOnce(new Response('{}', { status: 200, headers: { 'Idempotent-Replay': 'true' } }))
+    await expect(send()).rejects.toThrow(/nothing new was added/)
+  })
+
+  it('a replay seen after the token was refreshed is caught too', async () => {
+    fetchMock.mockResolvedValueOnce(answer(401, { error: 'expired' }))
+    fetchMock.mockResolvedValueOnce(new Response('{}', { status: 200, headers: { 'Idempotent-Replay': 'true' } }))
+    await expect(send()).rejects.toBeInstanceOf(ReplayedActionError)
   })
 
   it('a reused key tells the person to check the record, and is dropped', async () => {

@@ -1,5 +1,6 @@
 import { prisma } from '@/lib/prisma'
 import { logger } from '@/lib/logger'
+import * as auditService from '@/server/services/auditService'
 import { addMonths, addWeeks } from 'date-fns'
 
 export type InstallmentFrequency = 'MONTHLY' | 'TERM_WISE'
@@ -28,22 +29,30 @@ export async function createInstallmentPlan(
   const baseAmount = Math.floor((totalAmount / count) * 100) / 100
   const lastAmount = totalAmount - baseAmount * (count - 1) // absorb rounding diff
 
-  const plan = await prisma.installmentPlan.create({
-    data: { invoiceId, totalAmount, createdByUid: actorUid },
+  // [P1-11] The plan, its instalments and the audit row are saved together, or not at all.
+  const plan = await prisma.$transaction(async (tx) => {
+    const created = await tx.installmentPlan.create({
+      data: { invoiceId, totalAmount, createdByUid: actorUid },
+    })
+
+    const installmentData = Array.from({ length: count }, (_, i) => {
+      const dueDate = frequency === 'MONTHLY' ? addMonths(startDate, i) : addWeeks(startDate, i * 16) // ~term length
+
+      return {
+        planId: created.id,
+        dueDate,
+        amount: i === count - 1 ? lastAmount : baseAmount,
+        status: 'PENDING' as const,
+      }
+    })
+
+    await tx.installment.createMany({ data: installmentData })
+    await auditService.recordFinancial(tx, {
+      action: 'finance.installment_plan_created', entityType: 'InstallmentPlan', entityId: created.id, actorUid,
+      after: { invoiceId, totalAmount, frequency, installments: installmentData },
+    })
+    return created
   })
-
-  const installmentData = Array.from({ length: count }, (_, i) => {
-    const dueDate = frequency === 'MONTHLY' ? addMonths(startDate, i) : addWeeks(startDate, i * 16) // ~term length
-
-    return {
-      planId: plan.id,
-      dueDate,
-      amount: i === count - 1 ? lastAmount : baseAmount,
-      status: 'PENDING' as const,
-    }
-  })
-
-  await prisma.installment.createMany({ data: installmentData })
 
   logger.info({
     event: 'installment_plan.created',

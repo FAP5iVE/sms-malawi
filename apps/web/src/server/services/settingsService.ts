@@ -251,7 +251,9 @@ export async function getMany<K extends SettingKey>(
 export async function set<K extends SettingKey>(
   key: K,
   value: SettingValueMap[K],
-  updatedByUid: string
+  updatedByUid: string,
+  // [P1-11] Write inside the caller's transaction. The caller then calls invalidate(key) AFTER it commits.
+  tx?: Prisma.TransactionClient,
 ): Promise<void> {
   // Runtime validation before writing to DB
   const schema = SETTING_VALUE_SCHEMAS[key]
@@ -268,7 +270,7 @@ export async function set<K extends SettingKey>(
 
   const meta = SETTING_META[key]
 
-  await prisma.systemSettings.upsert({
+  await (tx ?? prisma).systemSettings.upsert({
     where: { key },
     update: {
       value: parsed.data as object,
@@ -286,7 +288,7 @@ export async function set<K extends SettingKey>(
   })
 
   // Invalidate cache so the next read fetches the fresh value
-  await cacheDelete(key)
+  if (!tx) await cacheDelete(key)
 
   logger.info(
     { key, category: meta.category, updatedByUid },
@@ -855,11 +857,17 @@ export async function proposeFinanceV2Change(
       proposedAt: new Date().toISOString(),
     }
     await saveProposals(tx, { ...proposals, [fm]: created }, actor.uid)
+    // [P1-11] Was written after the change committed (decision I-04); now saved with it.
+    await auditService.recordFinancial(tx, {
+      action: 'finance.flag_proposed', entityType: 'FinanceV2Flag', entityId: flagKey,
+      actorUid: actor.uid, actorRole: actor.role, reason,
+      after: { module: fm, requestedState: input.enabled },
+    })
     return created
   })
 
   await cacheDelete(SETTING_KEYS.FINANCE_V2_PROPOSALS)
-  await auditService.log({
+  await auditService.logAfterCommit({
     action: 'finance.flag_proposed',
     entityType: 'FinanceV2Flag',
     entityId: flagKey,
@@ -912,13 +920,22 @@ export async function decideFinanceV2Proposal(
         },
       })
     }
+    await auditService.recordFinancial(tx, {
+      action: input.decision === 'APPROVE' ? 'finance.flag_approved' : 'finance.flag_rejected',
+      entityType: 'FinanceV2Flag', entityId: flagKey, actorUid: actor.uid, actorRole: actor.role,
+      reason: input.note ?? pending.reason,
+      after: {
+        module: fm, requestedState: pending.enabled, applied: input.decision === 'APPROVE',
+        proposedByUid: pending.proposedByUid, proposalReason: pending.reason,
+      },
+    })
     return pending
   })
 
   await cacheDelete(SETTING_KEYS.FINANCE_V2_PROPOSALS)
   if (input.decision === 'APPROVE') await cacheDelete(flagKey)
 
-  await auditService.log({
+  await auditService.logAfterCommit({
     action: input.decision === 'APPROVE' ? 'finance.flag_approved' : 'finance.flag_rejected',
     entityType: 'FinanceV2Flag',
     entityId: flagKey,

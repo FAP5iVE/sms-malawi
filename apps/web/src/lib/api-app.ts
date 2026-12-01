@@ -167,7 +167,7 @@ function buildCorsMiddleware() {
     res.setHeader('Access-Control-Allow-Methods',  'GET,POST,PATCH,DELETE,OPTIONS')
     res.setHeader('Access-Control-Allow-Headers',  'Content-Type,Authorization,Idempotency-Key')
     // [Issue 6] Let a cross-origin client read the back-off hint on a 429 / 503.
-    res.setHeader('Access-Control-Expose-Headers', 'Retry-After,Idempotent-Replayed')
+    res.setHeader('Access-Control-Expose-Headers', 'Retry-After,Idempotent-Replayed,Idempotent-Replay')
     res.setHeader('Access-Control-Max-Age',        '86400') // 24 h preflight cache
 
     if (req.method === 'OPTIONS') {

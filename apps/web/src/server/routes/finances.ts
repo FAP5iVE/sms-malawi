@@ -67,6 +67,10 @@
  *  11. Added GET /billing-standing, calling feeService.listStudentBillingStanding()
  *      -- the read-only data behind the "who to bill" list under the student
  *      search bar on Invoice Entry & Allocation. Same role set as GET /invoices.
+ * [P1-10]: every role list in this file became requireFinancePermission(...).
+ *      Who may do what is one table, FINANCE_GATES in
+ *      packages/shared/types/permissions.ts; the notes above that name roles
+ *      describe the `finance.v2.permissions` flag being OFF.
  */
 
 import 'server-only'
@@ -75,8 +79,8 @@ import { rateLimit } from '@/lib/ratelimit'
 import { idempotent } from '@/server/middleware/idempotency'
 import { parseDateRange, parsePageParams } from '@/lib/requestLimits'
 import multer from 'multer'
-import { verifyAuth, requireRole } from '@/lib/verifyAuth'
-import { requirePermission, requireAnyPermission } from '@/server/middleware/verifyPermission'
+import { verifyAuth } from '@/lib/verifyAuth'
+import { requireFinancePermission } from '@/server/middleware/verifyPermission'
 import {
   ApproveExpenseSchema,
   RecordPaymentSchema,
@@ -97,6 +101,7 @@ import {
 } from '@shared/schemas/finance'
 import { Prisma, InvoiceStatus, FineStatus } from '@prisma/client'
 import * as feeService from '@/server/services/feeService'
+import * as auditService from '@/server/services/auditService'
 import * as budgetService from '@/server/services/budgetService'
 import * as expenseApprovalService from '@/server/services/expenseApprovalService'
 import * as postingRecoveryService from '@/server/services/postingRecoveryService'
@@ -129,8 +134,6 @@ const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 10 
 
 export const financesRouter = Router()
 
-const FINANCE_ROLES = ['admin', 'high_rank', 'finance'] as const
-
 // Report type alias — replaces the broken Parameters<> utility type
 type ReportType = 'fee_collection' | 'outstanding_balances' | 'expense_breakdown' | 'payroll_summary'
 const VALID_REPORT_TYPES: ReportType[] = [
@@ -147,8 +150,19 @@ async function yearFrom(value: unknown): Promise<string> {
   return (await settingsService.resolvePeriod({ academicYear: value })).academicYear
 }
 
+// ── ACCESS [P1-10]
+// Which permission rules are in force, so a screen shows the same actions the
+// server will accept (FINANCE_GATES). Any signed-in user; it names no data.
+financesRouter.get('/access', verifyAuth, async (_req, res) => {
+  try {
+    return res.json({ permissionsV2: await settingsService.isFinanceV2('permissions') })
+  } catch (err: unknown) {
+    return sendError(res, err, { tags: { module: 'finances', route: 'access' } })
+  }
+})
+
 // ── SUMMARY
-financesRouter.get('/summary', verifyAuth, requireRole([...FINANCE_ROLES]), async (req, res) => {
+financesRouter.get('/summary', verifyAuth, requireFinancePermission('summary.view'), async (req, res) => {
   const { academicYear, term } = await settingsService.resolvePeriod(req.query)
   const summary = await feeService.getFinanceSummary(academicYear, term)
   res.json(summary)
@@ -163,7 +177,7 @@ financesRouter.get(
   // resolution for the signed-in student's own record. See the
   // UID-resolution guard below, which mirrors GET /balance/:studentId's
   // existing tamper-proof pattern exactly.
-  requireRole([...FINANCE_ROLES, 'high_rank', 'student']),
+  requireFinancePermission('feeStructure.view'),
   async (req, res) => {
     try {
       const { studentId, term, includeArchived } = req.query
@@ -226,24 +240,31 @@ financesRouter.get(
 financesRouter.post(
   '/fee-structures',
   verifyAuth,
-  requireRole(['admin', 'finance']),
+  requireFinancePermission('feeStructure.manage'),
   async (req, res) => {
     const parsed = CreateFeeStructureSchema.safeParse(req.body)
     if (!parsed.success) return res.status(400).json({ errors: parsed.error.flatten() })
     try {
-      const fee = await prisma.feeStructure.create({
-        data: {
-          name: parsed.data.name,
-          code: parsed.data.code,
-          category: parsed.data.category,
-          amount: parsed.data.amount,
-          mandatory: parsed.data.mandatory,
-          schedule: parsed.data.schedule,
-          ...(parsed.data.description ? { description: parsed.data.description } : {}),
-          academicYear: parsed.data.academicYear,
-          ...(parsed.data.term != null ? { term: parsed.data.term } : {}),
-          ...(parsed.data.classId ? { classId: parsed.data.classId } : {}),
-        },
+      const fee = await prisma.$transaction(async (tx) => {
+        const created = await tx.feeStructure.create({
+          data: {
+            name: parsed.data.name,
+            code: parsed.data.code,
+            category: parsed.data.category,
+            amount: parsed.data.amount,
+            mandatory: parsed.data.mandatory,
+            schedule: parsed.data.schedule,
+            ...(parsed.data.description ? { description: parsed.data.description } : {}),
+            academicYear: parsed.data.academicYear,
+            ...(parsed.data.term != null ? { term: parsed.data.term } : {}),
+            ...(parsed.data.classId ? { classId: parsed.data.classId } : {}),
+          },
+        })
+        await auditService.recordFinancial(tx, {
+          action: 'finance.fee_structure_created', entityType: 'FeeStructure', entityId: created.id,
+          actorUid: req.user!.uid, actorRole: req.user!.role, after: created,
+        })
+        return created
       })
       res.status(201).json(serializeDecimals(fee))
     } catch (err: unknown) {
@@ -259,14 +280,20 @@ financesRouter.post(
 financesRouter.patch(
   '/fee-structures/:id',
   verifyAuth,
-  requireRole(['admin', 'finance']),
+  requireFinancePermission('feeStructure.manage'),
   async (req, res) => {
     const parsed = UpdateFeeStructureSchema.safeParse(req.body)
     if (!parsed.success) return res.status(400).json({ errors: parsed.error.flatten() })
     try {
-      const fee = await prisma.feeStructure.update({
-        where: { id: String(req.params.id) },
-        data: parsed.data,
+      const id = String(req.params.id)
+      const fee = await prisma.$transaction(async (tx) => {
+        const before = await tx.feeStructure.findUnique({ where: { id } })
+        const saved = await tx.feeStructure.update({ where: { id }, data: parsed.data })
+        await auditService.recordFinancial(tx, {
+          action: 'finance.fee_structure_updated', entityType: 'FeeStructure', entityId: id,
+          actorUid: req.user!.uid, actorRole: req.user!.role, before: before ?? undefined, after: saved,
+        })
+        return saved
       })
       res.json(serializeDecimals(fee))
     } catch (err: unknown) {
@@ -280,7 +307,7 @@ financesRouter.patch(
 financesRouter.get(
   '/fee-commitments',
   verifyAuth,
-  requireRole([...FINANCE_ROLES, 'high_rank']),
+  requireFinancePermission('feeCommitment.view'),
   async (req, res) => {
     const { studentId } = req.query
     if (!studentId) return res.status(400).json({ error: 'studentId is required' })
@@ -296,7 +323,7 @@ financesRouter.get(
 financesRouter.post(
   '/fee-commitments',
   verifyAuth,
-  requireRole(['admin', 'finance']),
+  requireFinancePermission('feeCommitment.manage'),
   async (req, res) => {
     const parsed = CreateStudentFeeCommitmentSchema.safeParse(req.body)
     if (!parsed.success) return res.status(400).json({ errors: parsed.error.flatten() })
@@ -312,12 +339,14 @@ financesRouter.post(
 financesRouter.patch(
   '/fee-commitments/:id',
   verifyAuth,
-  requireRole(['admin', 'finance']),
+  requireFinancePermission('feeCommitment.manage'),
   async (req, res) => {
     const parsed = UpdateStudentFeeCommitmentSchema.safeParse(req.body)
     if (!parsed.success) return res.status(400).json({ errors: parsed.error.flatten() })
     try {
-      const commitment = await feeService.updateStudentFeeCommitmentStatus(String(req.params.id), parsed.data)
+      const commitment = await feeService.updateStudentFeeCommitmentStatus(
+        String(req.params.id), parsed.data, req.user!.uid,
+      )
       res.json(commitment)
     } catch (err: unknown) {
       return sendError(res, err, { tags: { module: 'finances', route: 'fee-commitment-update' } })
@@ -331,7 +360,7 @@ financesRouter.patch(
 // original User Management item (invoices past the 100th just never
 // appeared, no error). Real page/pageSize now, same shape as
 // applicationService.listApplications()'s envelope.
-financesRouter.get('/invoices', verifyAuth, requireRole([...FINANCE_ROLES]), async (req, res) => {
+financesRouter.get('/invoices', verifyAuth, requireFinancePermission('invoice.list'), async (req, res) => {
   const { studentId, academicYear, term, status, page, pageSize } = req.query
   const where: Prisma.InvoiceWhereInput = {}
   if (studentId) where.studentId = String(studentId)
@@ -374,7 +403,7 @@ financesRouter.get('/invoices', verifyAuth, requireRole([...FINANCE_ROLES]), asy
 // oldest unpaid invoice has been overdue; academicYear/term (default: the
 // current period) only decide the `billedThisTerm` flag. Read-only, and gated
 // exactly like GET /invoices above, whose data it summarises.
-financesRouter.get('/billing-standing', verifyAuth, requireRole([...FINANCE_ROLES]), async (req, res) => {
+financesRouter.get('/billing-standing', verifyAuth, requireFinancePermission('invoice.list'), async (req, res) => {
   try {
     const { academicYear, term } = await settingsService.resolvePeriod(req.query)
     res.json(await feeService.listStudentBillingStanding(academicYear, term))
@@ -387,7 +416,7 @@ financesRouter.get('/billing-standing', verifyAuth, requireRole([...FINANCE_ROLE
 // opening the Record Payment modal for one specific invoice, rather than
 // relying on whatever was in the already-loaded list (which may be a
 // filtered/paged subset).
-financesRouter.get('/invoices/:id', verifyAuth, requireRole([...FINANCE_ROLES, 'student']), async (req, res) => {
+financesRouter.get('/invoices/:id', verifyAuth, requireFinancePermission('invoice.view'), async (req, res) => {
   try {
     const invoice = await prisma.invoice.findUniqueOrThrow({
       where: { id: String(req.params.id) },
@@ -405,7 +434,7 @@ financesRouter.get('/invoices/:id', verifyAuth, requireRole([...FINANCE_ROLES, '
 financesRouter.post(
   '/invoices/generate',
   verifyAuth,
-  requireRole(['admin', 'finance']),
+  requireFinancePermission('invoice.generate'),
   async (req, res) => {
     const parsed = GenerateInvoiceSchema.safeParse(req.body)
     if (!parsed.success) return res.status(400).json({ errors: parsed.error.flatten() })
@@ -431,7 +460,7 @@ financesRouter.post(
 financesRouter.post(
   '/invoices/:id/line-items',
   verifyAuth,
-  requireRole(['admin', 'finance']),
+  requireFinancePermission('invoice.edit'),
   async (req, res) => {
     const parsed = AddInvoiceLineItemSchema.safeParse({ ...req.body, invoiceId: req.params.id })
     if (!parsed.success) return res.status(400).json({ errors: parsed.error.flatten() })
@@ -448,7 +477,7 @@ financesRouter.post(
 financesRouter.get(
   '/balance/:studentId',
   verifyAuth,
-  requireRole(['admin', 'finance', 'high_rank', 'student']),
+  requireFinancePermission('balance.view'),
   async (req, res) => {
     let id = String(req.params.studentId)
     if (req.user!.role === 'student') {
@@ -467,7 +496,7 @@ financesRouter.get(
     // student's invoices + payments across every year (the full fee payment
     // history). Students are always limited to one year, as before.
     // Positive check: `!== 'student'` would treat any role added to the
-    // requireRole list above (or any future role) as staff.
+    // 'balance.view' access row (or any future role) as staff.
     const isStaff = isStaffRole(req.user!.role)
     const allYears = isStaff && req.query.academicYear === 'all'
     const result = await feeService.getStudentBalance(
@@ -499,7 +528,7 @@ financesRouter.get(
 // [PRODUCTION FIX] Read-only view of a student's unapplied overpayment
 // credit — see StudentCredit in schema.prisma. Students can view their
 // own; staff need finance role.
-financesRouter.get('/credits/:studentId', verifyAuth, async (req, res) => {
+financesRouter.get('/credits/:studentId', verifyAuth, requireFinancePermission('credit.view'), async (req, res) => {
   const studentId = String(req.params.studentId)
   if (req.user!.role === 'student') {
     try {
@@ -507,8 +536,6 @@ financesRouter.get('/credits/:studentId', verifyAuth, async (req, res) => {
     } catch (err: unknown) {
       return sendError(res, err, { tags: { module: 'finances', route: 'credits' } })
     }
-  } else if (!FINANCE_ROLES.includes(req.user!.role as typeof FINANCE_ROLES[number])) {
-    return res.status(403).json({ error: 'Not authorized to view this.' })
   }
   try {
     const credits = await prisma.studentCredit.findMany({
@@ -525,7 +552,7 @@ financesRouter.get('/credits/:studentId', verifyAuth, async (req, res) => {
 financesRouter.post(
   '/payments',
   verifyAuth,
-  requireRole(['admin', 'finance']),
+  requireFinancePermission('payment.record'),
   // [P1-06] Redis front filter; the durable guarantee is the idempotency record written with the payment.
   idempotent(),
   async (req, res) => {
@@ -559,10 +586,9 @@ financesRouter.post(
 financesRouter.get(
   '/payments/:id/receipt',
   verifyAuth,
-  // Same staff set that can open the Finances workspace and see invoices
-  // (FINANCE_ROLES = admin/high_rank/finance), plus the owning student.
+  // The staff who may see payments, plus the owning student.
   // high_rank was missing here, so they could list payments but never open one.
-  requireRole([...FINANCE_ROLES, 'student']),
+  requireFinancePermission('receipt.view'),
   async (req, res) => {
     const payment = await prisma.payment.findUniqueOrThrow({
       where: { id: String(req.params.id) },
@@ -593,7 +619,7 @@ financesRouter.get(
 )
 
 // ── EXPENSES
-financesRouter.get('/expenses', verifyAuth, requireRole([...FINANCE_ROLES]), async (req, res) => {
+financesRouter.get('/expenses', verifyAuth, requireFinancePermission('expense.view'), async (req, res) => {
   const { term } = req.query
   const where: Prisma.ExpenseWhereInput = { academicYear: await yearFrom(req.query.academicYear) }
   if (term) where.term = Number(term)
@@ -601,15 +627,22 @@ financesRouter.get('/expenses', verifyAuth, requireRole([...FINANCE_ROLES]), asy
   res.json(expenses)
 })
 
-financesRouter.post('/expenses', verifyAuth, requireRole(['admin', 'finance']), async (req, res) => {
+financesRouter.post('/expenses', verifyAuth, requireFinancePermission('expense.create'), async (req, res) => {
   const parsed = CreateExpenseSchema.safeParse(req.body)
   if (!parsed.success) return res.status(400).json({ errors: parsed.error.flatten() })
-  const expense = await prisma.expense.create({
-    data: {
-      ...parsed.data,
-      recordedByUid: req.user!.uid,
-      incurredAt: new Date(parsed.data.incurredAt),
-    } as Prisma.ExpenseUncheckedCreateInput,
+  const expense = await prisma.$transaction(async (tx) => {
+    const created = await tx.expense.create({
+      data: {
+        ...parsed.data,
+        recordedByUid: req.user!.uid,
+        incurredAt: new Date(parsed.data.incurredAt),
+      } as Prisma.ExpenseUncheckedCreateInput,
+    })
+    await auditService.recordFinancial(tx, {
+      action: 'finance.expense_created', entityType: 'Expense', entityId: created.id,
+      actorUid: req.user!.uid, actorRole: req.user!.role, after: created,
+    })
+    return created
   })
   res.status(201).json(expense)
 })
@@ -620,7 +653,7 @@ financesRouter.post('/expenses', verifyAuth, requireRole(['admin', 'finance']), 
 financesRouter.post(
   '/expenses/:id/receipt',
   verifyAuth,
-  requireRole(['admin', 'finance']),
+  requireFinancePermission('expense.create'),
   upload.single('file'),
   async (req, res) => {
     // [PRODUCTION FIX] No try/catch — same systemic bug as the other
@@ -641,9 +674,17 @@ financesRouter.post(
         req.file.originalname,
         req.file.mimetype
       )
-      const expense = await prisma.expense.update({
-        where: { id: String(req.params.id) },
-        data: { receiptKey: uploaded.fileId },
+      const id = String(req.params.id)
+      // Replacing the proof of an expense is recorded with the replacement: both keys are kept.
+      const expense = await prisma.$transaction(async (tx) => {
+        const before = await tx.expense.findUnique({ where: { id }, select: { receiptKey: true } })
+        const saved = await tx.expense.update({ where: { id }, data: { receiptKey: uploaded.fileId } })
+        await auditService.recordFinancial(tx, {
+          action: 'finance.expense_receipt_attached', entityType: 'Expense', entityId: id,
+          actorUid: req.user!.uid, actorRole: req.user!.role,
+          before: before ?? undefined, after: { receiptKey: saved.receiptKey },
+        })
+        return saved
       })
       res.status(201).json({ receiptKey: expense.receiptKey })
     } catch (err: unknown) {
@@ -658,7 +699,7 @@ financesRouter.post(
 financesRouter.get(
   '/expenses/:id/receipt',
   verifyAuth,
-  requireRole(['admin', 'finance']),
+  requireFinancePermission('expenseReceipt.view'),
   async (req, res) => {
     const expense = await prisma.expense.findUniqueOrThrow({
       where: { id: String(req.params.id) },
@@ -678,7 +719,7 @@ financesRouter.get(
 financesRouter.patch(
   '/expenses/:id/approve',
   verifyAuth,
-  requireRole(['admin', 'high_rank']),
+  requireFinancePermission('expense.approve'),
   idempotent(),
   async (req, res) => {
     const parsed = ApproveExpenseSchema.safeParse(req.body ?? {})
@@ -708,7 +749,7 @@ financesRouter.patch(
 financesRouter.patch(
   '/expenses/:id/mark-paid',
   verifyAuth,
-  requireRole(['admin', 'finance']),
+  requireFinancePermission('expense.markPaid'),
   idempotent(),
   async (req, res) => {
     try {
@@ -728,7 +769,7 @@ financesRouter.patch(
 // a staff-loan summary. Staff loan MANAGEMENT stays on the HR page's Loans
 // tab (already fully built) — this only reads a summary so Finance has
 // visibility without duplicating that UI.
-financesRouter.get('/debts', verifyAuth, requireRole([...FINANCE_ROLES]), async (_req, res) => {
+financesRouter.get('/debts', verifyAuth, requireFinancePermission('expense.view'), async (_req, res) => {
   const [vendorDebts, staffLoans] = await Promise.all([
     prisma.expense.findMany({
       where: { status: 'APPROVED', paidAt: null },
@@ -747,14 +788,13 @@ financesRouter.get('/debts', verifyAuth, requireRole([...FINANCE_ROLES]), async 
 
 // [R9] NEW — expense rejection, the workflow's second outcome. Gated on
 // the now-real finance.rejectExpense permission (previously granted to
-// zero roles) rather than requireRole, since this is new surface with no
-// legacy convention to preserve — see S/types/permissions.ts's header
-// comment for why high_rank is the exact mirror of finance.approveExpense.
+// zero roles) — see S/types/permissions.ts's header comment for why
+// high_rank is the exact mirror of finance.approveExpense.
 // No ledger posting — only an APPROVED expense reaches accountingService.
 financesRouter.patch(
   '/expenses/:id/reject',
   verifyAuth,
-  requirePermission('finance.rejectExpense'),
+  requireFinancePermission('expense.reject'),
   async (req, res) => {
     const reason = typeof req.body?.reason === 'string' ? req.body.reason.trim().slice(0, 500) : undefined
     try {
@@ -769,7 +809,7 @@ financesRouter.patch(
 )
 
 // ── SCHOLARSHIPS
-financesRouter.get('/scholarships', verifyAuth, requireRole([...FINANCE_ROLES]), async (_req, res) => {
+financesRouter.get('/scholarships', verifyAuth, requireFinancePermission('scholarship.view'), async (_req, res) => {
   const scholarships = await prisma.scholarship.findMany({ orderBy: { createdAt: 'desc' } })
   // [R9] Joined student name — Scholarship.studentId has no Prisma
   // @relation (same gap as LibraryFine.studentId), so this is the same
@@ -791,17 +831,24 @@ financesRouter.get('/scholarships', verifyAuth, requireRole([...FINANCE_ROLES]),
   )
 })
 
-financesRouter.post('/scholarships', verifyAuth, requireRole(['admin', 'finance']), async (req, res) => {
+financesRouter.post('/scholarships', verifyAuth, requireFinancePermission('scholarship.manage'), async (req, res) => {
   const parsed = CreateScholarshipSchema.safeParse(req.body)
   if (!parsed.success) return res.status(400).json({ errors: parsed.error.flatten() })
-  const s = await prisma.scholarship.create({
-    data: parsed.data as Prisma.ScholarshipUncheckedCreateInput,
+  const s = await prisma.$transaction(async (tx) => {
+    const created = await tx.scholarship.create({
+      data: parsed.data as Prisma.ScholarshipUncheckedCreateInput,
+    })
+    await auditService.recordFinancial(tx, {
+      action: 'finance.scholarship_created', entityType: 'Scholarship', entityId: created.id,
+      actorUid: req.user!.uid, actorRole: req.user!.role, after: created,
+    })
+    return created
   })
   res.status(201).json(s)
 })
 
 // ── BUDGET
-financesRouter.get('/budget', verifyAuth, requireRole([...FINANCE_ROLES, 'high_rank']), async (req, res) => {
+financesRouter.get('/budget', verifyAuth, requireFinancePermission('budget.view'), async (req, res) => {
   const { term } = req.query
   const data = await budgetService.getBudgetVsActual(
     await yearFrom(req.query.academicYear),
@@ -814,7 +861,7 @@ financesRouter.get('/budget', verifyAuth, requireRole([...FINANCE_ROLES, 'high_r
 // and worked — there was simply no route calling it, so the Budget tab had
 // no way to create a budget at all (confirmed: CreateBudgetSchema and the
 // service function had zero callers anywhere).
-financesRouter.post('/budget', verifyAuth, requireRole([...FINANCE_ROLES]), async (req, res) => {
+financesRouter.post('/budget', verifyAuth, requireFinancePermission('budget.manage'), async (req, res) => {
   const parsed = CreateBudgetSchema.safeParse(req.body)
   if (!parsed.success) {
     return res.status(400).json({ error: parsed.error.errors[0]?.message ?? 'Invalid budget data.' })
@@ -837,7 +884,7 @@ financesRouter.post('/budget', verifyAuth, requireRole([...FINANCE_ROLES]), asyn
 financesRouter.get(
   '/accounting/income-statement',
   verifyAuth,
-  requireRole([...FINANCE_ROLES]),
+  requireFinancePermission('ledger.view'),
   async (req, res) => {
     // [Issue 6] Bounded span, validated before any ledger query is issued.
     const range = parseDateRange(req.query)!
@@ -849,7 +896,7 @@ financesRouter.get(
 financesRouter.get(
   '/accounting/trial-balance',
   verifyAuth,
-  requireRole([...FINANCE_ROLES]),
+  requireFinancePermission('ledger.view'),
   async (_req, res) => {
     res.json(await accountingService.getTrialBalance())
   }
@@ -858,7 +905,7 @@ financesRouter.get(
 financesRouter.get(
   '/accounting/ledger/:code',
   verifyAuth,
-  requireRole([...FINANCE_ROLES]),
+  requireFinancePermission('ledger.view'),
   async (req, res) => {
     // [Issue 6] A ledger with no range was an all-time scan; from/to are now required and bounded.
     const range = parseDateRange(req.query)!
@@ -873,7 +920,7 @@ financesRouter.get(
 financesRouter.get(
   '/forecast',
   verifyAuth,
-  requireRole([...FINANCE_ROLES]),
+  requireFinancePermission('forecast.view'),
   async (req, res) => {
     const { forwardMonths } = req.query as {
       forwardMonths?: string
@@ -890,7 +937,7 @@ financesRouter.get(
 financesRouter.post(
   '/invoices/:id/installments',
   verifyAuth,
-  requireRole(['admin', 'finance']),
+  requireFinancePermission('installment.manage'),
   async (req, res) => {
     const parsed = CreateInstallmentPlanSchema.safeParse(req.body)
     if (!parsed.success) return res.status(400).json({ errors: parsed.error.flatten() })
@@ -908,7 +955,7 @@ financesRouter.post(
 financesRouter.get(
   '/invoices/:id/installments',
   verifyAuth,
-  requireRole(['admin', 'finance', 'student']),
+  requireFinancePermission('installment.view'),
   async (req, res) => {
     const invoiceId = String(req.params.id)
     // [R9] Ownership check — same pattern as GET /payments/:id/receipt.
@@ -929,7 +976,7 @@ financesRouter.get(
 financesRouter.get(
   '/invoices/:id/notes',
   verifyAuth,
-  requireRole(['admin', 'finance', 'high_rank']),
+  requireFinancePermission('invoiceNote.view'),
   async (req, res) => {
     const notes = await prisma.invoiceNote.findMany({
       where: { invoiceId: String(req.params.id) },
@@ -959,7 +1006,7 @@ financesRouter.get(
 financesRouter.post(
   '/invoices/:id/notes',
   verifyAuth,
-  requireRole(['admin', 'finance']),
+  requireFinancePermission('invoiceNote.add'),
   async (req, res) => {
     const { body } = req.body as { body: string }
     if (!body?.trim()) return res.status(400).json({ error: 'Note body is required' })
@@ -982,7 +1029,7 @@ financesRouter.post(
 financesRouter.post(
   '/invoices/bulk-generate',
   verifyAuth,
-  requireRole(['admin', 'finance']),
+  requireFinancePermission('invoice.bulkGenerate'),
   // [Issue 6] Many writes per request. Rate limited per user (dry runs too — the
   // roster preview is itself heavy) and idempotent for REAL runs, so a client retrying
   // after a timeout gets the original result instead of a second concurrent run whose
@@ -1009,7 +1056,7 @@ financesRouter.post(
 financesRouter.get(
   '/library-fines',
   verifyAuth,
-  requireRole(['high_rank', 'finance', 'library']),
+  requireFinancePermission('libraryFine.list'),
   async (req, res) => {
     const { status = 'PENDING' } = req.query
     // Cast to FineStatus enum directly — avoids exactOptionalPropertyTypes violation
@@ -1055,12 +1102,19 @@ financesRouter.get(
 financesRouter.post(
   '/library-fines',
   verifyAuth,
-  requireRole(['admin', 'library']),
+  requireFinancePermission('libraryFine.assess'),
   async (req, res) => {
     const parsed = CreateLibraryFineSchema.safeParse(req.body)
     if (!parsed.success) return res.status(400).json({ errors: parsed.error.flatten() })
-    const fine = await prisma.libraryFine.create({
-      data: { ...parsed.data, markedByUid: req.user!.uid },
+    const fine = await prisma.$transaction(async (tx) => {
+      const created = await tx.libraryFine.create({
+        data: { ...parsed.data, markedByUid: req.user!.uid },
+      })
+      await auditService.recordFinancial(tx, {
+        action: 'library.fine_applied', entityType: 'LibraryFine', entityId: created.id,
+        actorUid: req.user!.uid, actorRole: req.user!.role, after: created,
+      })
+      return created
     })
     res.status(201).json(fine)
   }
@@ -1070,7 +1124,7 @@ financesRouter.post(
 financesRouter.patch(
   '/library-fines/:id/pay',
   verifyAuth,
-  requireRole(['finance', 'library']),
+  requireFinancePermission('libraryFine.receive'),
   idempotent(),
   async (req, res) => {
     try {
@@ -1090,7 +1144,7 @@ financesRouter.patch(
 financesRouter.patch(
   '/library-fines/:id/waive',
   verifyAuth,
-  requireRole(['library']),
+  requireFinancePermission('libraryFine.waiveClosed'),
   (_req, res) => sendError(res, new FinancialError(
     'GONE', 410,
     'Fines are no longer waived directly. Request a waiver for this fine; another person approves it.',
@@ -1099,12 +1153,10 @@ financesRouter.patch(
 )
 
 // ── POSTING EXCEPTIONS (Finance Hardening Plan P1-07; Part 4 §13.2 and §14.1) ──
-// Who may do what follows the plan's target matrix (Part 5 §1.3): Admin may look, Finance and High Rank act.
-// The permission keys finance.viewControlCentre / finance.resolveExceptions replace these role lists in P1-10.
-const EXCEPTION_ACTORS = ['finance', 'high_rank'] as const
+// Admin may look, Finance and High Rank act (plan Part 5 §1.3; FINANCE_GATES).
 const exceptionTags = (route: string) => ({ tags: { module: 'finances', route } })
 
-financesRouter.get('/exceptions', verifyAuth, requireRole([...FINANCE_ROLES]), async (req, res) => {
+financesRouter.get('/exceptions', verifyAuth, requireFinancePermission('controlCentre.view'), async (req, res) => {
   const query = PostingExceptionQuerySchema.safeParse(req.query)
   if (!query.success) return res.status(400).json({ errors: query.error.flatten() })
   try {
@@ -1114,7 +1166,7 @@ financesRouter.get('/exceptions', verifyAuth, requireRole([...FINANCE_ROLES]), a
   }
 })
 
-financesRouter.post('/exceptions/:id/acknowledge', verifyAuth, requireRole([...EXCEPTION_ACTORS]), async (req, res) => {
+financesRouter.post('/exceptions/:id/acknowledge', verifyAuth, requireFinancePermission('exception.resolve'), async (req, res) => {
   try {
     return res.json(await postingRecoveryService.acknowledgeException(
       String(req.params.id), req.user!.uid, req.user!.role,
@@ -1124,7 +1176,7 @@ financesRouter.post('/exceptions/:id/acknowledge', verifyAuth, requireRole([...E
   }
 })
 
-financesRouter.post('/exceptions/:id/resolve', verifyAuth, requireRole([...EXCEPTION_ACTORS]), async (req, res) => {
+financesRouter.post('/exceptions/:id/resolve', verifyAuth, requireFinancePermission('exception.resolve'), async (req, res) => {
   const parsed = ResolvePostingExceptionSchema.safeParse(req.body)
   if (!parsed.success) return res.status(400).json({ errors: parsed.error.flatten() })
   try {
@@ -1140,7 +1192,7 @@ financesRouter.post('/exceptions/:id/resolve', verifyAuth, requireRole([...EXCEP
 financesRouter.post(
   '/transactions/:id/retry-posting',
   verifyAuth,
-  requireRole([...EXCEPTION_ACTORS]),
+  requireFinancePermission('exception.resolve'),
   idempotent(),
   async (req, res) => {
     try {
@@ -1159,7 +1211,7 @@ financesRouter.post(
 financesRouter.post(
   '/reports/export',
   verifyAuth,
-  requireRole(['admin', 'finance', 'high_rank']),
+  requireFinancePermission('financeReport.view'),
   async (req, res) => {
     const { type } = req.body as { type: string }
     const { academicYear, term } = await settingsService.resolvePeriod(req.body)
@@ -1181,7 +1233,7 @@ financesRouter.post(
 financesRouter.get(
   '/reports/data',
   verifyAuth,
-  requireRole(['admin', 'finance', 'high_rank']),
+  requireFinancePermission('financeReport.view'),
   async (req, res) => {
     const { type } = req.query as { type: string }
     const { academicYear, term } = await settingsService.resolvePeriod(req.query)
@@ -1241,13 +1293,13 @@ financesRouter.get(
 
 // Readable by anyone who can view budgets OR raise a requisition: requesters
 // (academic/hr) need to see which windows are open to raise one under.
-financesRouter.get('/budget-windows', verifyAuth, requireAnyPermission(['finance.viewBudget', 'procurement.createRequisition']),
+financesRouter.get('/budget-windows', verifyAuth, requireFinancePermission('budgetWindow.view'),
   async (req, res) => {
     const { academicYear, status } = req.query as { academicYear?: string; status?: string }
     return res.json(await budgetWindowService.listBudgetWindows({ academicYear, status }))
   })
 
-financesRouter.post('/budget-windows', verifyAuth, requirePermission('finance.manageBudgetWindows'),
+financesRouter.post('/budget-windows', verifyAuth, requireFinancePermission('budgetWindow.manage'),
   async (req, res) => {
     if (!req.user) return res.status(401).json({ error: 'Not authenticated.' })
     const parsed = CreateBudgetWindowSchema.safeParse(req.body)
@@ -1256,7 +1308,7 @@ financesRouter.post('/budget-windows', verifyAuth, requirePermission('finance.ma
   })
 
 // Generic transition (DRAFT/OPEN/REVIEW/CLOSED/ARCHIVED). /open and /close stay for compatibility.
-financesRouter.post('/budget-windows/:id/status', verifyAuth, requirePermission('finance.manageBudgetWindows'),
+financesRouter.post('/budget-windows/:id/status', verifyAuth, requireFinancePermission('budgetWindow.manage'),
   async (req, res) => {
     if (!req.user) return res.status(401).json({ error: 'Not authenticated.' })
     const id = Array.isArray(req.params.id) ? req.params.id[0] : req.params.id
@@ -1266,7 +1318,7 @@ financesRouter.post('/budget-windows/:id/status', verifyAuth, requirePermission(
     return res.json(await budgetWindowService.setBudgetWindowStatus(id, parsed.data.status, req.user.uid, req.user.role))
   })
 
-financesRouter.post('/budget-windows/:id/open', verifyAuth, requirePermission('finance.manageBudgetWindows'),
+financesRouter.post('/budget-windows/:id/open', verifyAuth, requireFinancePermission('budgetWindow.manage'),
   async (req, res) => {
     if (!req.user) return res.status(401).json({ error: 'Not authenticated.' })
     const id = Array.isArray(req.params.id) ? req.params.id[0] : req.params.id
@@ -1274,7 +1326,7 @@ financesRouter.post('/budget-windows/:id/open', verifyAuth, requirePermission('f
     return res.json(await budgetWindowService.setBudgetWindowStatus(id, 'OPEN', req.user.uid, req.user.role))
   })
 
-financesRouter.post('/budget-windows/:id/close', verifyAuth, requirePermission('finance.manageBudgetWindows'),
+financesRouter.post('/budget-windows/:id/close', verifyAuth, requireFinancePermission('budgetWindow.manage'),
   async (req, res) => {
     if (!req.user) return res.status(401).json({ error: 'Not authenticated.' })
     const id = Array.isArray(req.params.id) ? req.params.id[0] : req.params.id

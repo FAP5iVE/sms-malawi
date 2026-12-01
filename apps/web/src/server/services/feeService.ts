@@ -78,6 +78,7 @@ import * as algolia from '@/server/services/algoliaService'
 import { resolveStudentFromUid } from '@/server/services/studentService'
 import { getSchoolBranding } from '@/server/services/notificationService'
 import * as settingsService from '@/server/services/settingsService'
+import * as auditService from '@/server/services/auditService'
 import { SETTING_KEYS } from '@shared/types/settings'
 import { withInvoiceNumber } from '@/server/services/invoiceNumberService'
 // [P1-01] Exact Decimal money arithmetic (half-up, 2 dp) replaces the float `Math.round(n * 100) / 100`
@@ -356,6 +357,15 @@ export async function generateInvoice(
           data: { amount: c.remaining, lastAppliedAt: new Date() },
         })
       }
+      await auditService.recordFinancial(tx, {
+        action: 'finance.invoice_generated', entityType: 'Invoice', entityId: created.id, actorUid, actorRole,
+        after: {
+          invoiceNumber, studentId: data.studentId, academicYear: data.academicYear, term: data.term,
+          subtotal, discount, totalAmount, scholarshipId: scholarship?.id ?? null, creditApplied,
+          creditsLeft: creditApplications.map((c) => ({ creditId: c.id, remaining: c.remaining })),
+          feeStructureIds: data.feeStructureIds,
+        },
+      })
       return created
     })
   )
@@ -556,7 +566,7 @@ export async function recordPayment(
       where: { id: invoice.studentId },
       select: { firstName: true, lastName: true },
     })
-    await financialRegister.recordAndPost(
+    const registered = await financialRegister.recordAndPost(
       tx,
       {
         type: 'STUDENT_PAYMENT',
@@ -579,6 +589,19 @@ export async function recordPayment(
         paymentRef: p.reference ?? p.id,
       }),
     )
+    // [P1-11] Saved with the payment, or neither is.
+    await auditService.recordFinancial(tx, {
+      action: 'finance.payment_recorded', entityType: 'Payment', entityId: p.id, actorUid, actorRole,
+      financialTransactionId: registered.transactionId,
+      before: {
+        invoiceId: invoice.id, paidAmount: invoice.paidAmount, balance: invoice.balance, status: invoice.status,
+      },
+      after: {
+        invoiceId: invoice.id, studentId: invoice.studentId, amount: data.amount, method: data.method,
+        reference: p.reference, paidAmount: newPaid, balance: newBalance, status: newStatus,
+        creditCreated: totalCreditToCreate, allocations: data.allocations,
+      },
+    })
     return { payment: p, invoice: inv }
   })
 
@@ -734,6 +757,12 @@ export async function applyLatePenalties(penaltyRate?: number): Promise<number> 
             balance: penalty,
           },
         })
+        await auditService.recordFinancial(tx, {
+          action: 'finance.late_penalty_applied', entityType: 'Invoice', entityId: id,
+          actorUid: LATE_PENALTY_ACTOR, actorRole: 'system',
+          before: { totalAmount: invoice.totalAmount, balance: invoice.balance, status: invoice.status },
+          after: { penalty, rate, status: 'OVERDUE' },
+        })
         return tx.invoice.findUniqueOrThrow({ where: { id }, select: { id: true, status: true, balance: true } })
       })
       if (!updated) continue
@@ -773,15 +802,22 @@ export async function repairMissingLatePenaltyLineItems(): Promise<{ checked: nu
     const gap = sub(inv.totalAmount, lineTotal)
     const alreadyRepaired = inv.lineItems.some((li) => li.feeName === 'Late Payment Penalty')
     if (gt(gap, 1) && !alreadyRepaired) {
-      await prisma.invoiceLineItem.create({
-        data: {
-          invoiceId: inv.id,
-          feeStructureId: null,
-          feeName: 'Late Payment Penalty',
-          amount: gap,
-          paidAmount: 0,
-          balance: gap,
-        },
+      await prisma.$transaction(async (tx) => {
+        const line = await tx.invoiceLineItem.create({
+          data: {
+            invoiceId: inv.id,
+            feeStructureId: null,
+            feeName: 'Late Payment Penalty',
+            amount: gap,
+            paidAmount: 0,
+            balance: gap,
+          },
+        })
+        await auditService.recordFinancial(tx, {
+          action: 'finance.late_penalty_line_repaired', entityType: 'Invoice', entityId: inv.id,
+          actorUid: 'system:late-penalty-repair', actorRole: 'system',
+          after: { lineItemId: line.id, amount: gap },
+        })
       })
       repaired++
     }
@@ -897,11 +933,22 @@ export async function addInvoiceLineItem(
     const newTotal = round2(add(invoice.totalAmount, amount))
     const newBalance = round2(add(invoice.balance, amount))
     const newStatus = lte(newBalance, 0) ? 'PAID' : gt(invoice.paidAmount, 0) ? 'PARTIAL' : 'UNPAID'
-    return tx.invoice.update({
+    const saved = await tx.invoice.update({
       where: { id: invoice.id },
       data: { subtotal: newSubtotal, totalAmount: newTotal, balance: newBalance, status: newStatus },
       include: { lineItems: true },
     })
+    await auditService.recordFinancial(tx, {
+      action: 'finance.invoice_edited', entityType: 'Invoice', entityId: invoice.id, actorUid, actorRole,
+      before: {
+        subtotal: invoice.subtotal, totalAmount: invoice.totalAmount, balance: invoice.balance, status: invoice.status,
+      },
+      after: {
+        addedFeeStructureId: feeStructure.id, addedAmount: amount,
+        subtotal: newSubtotal, totalAmount: newTotal, balance: newBalance, status: newStatus,
+      },
+    })
+    return saved
   })
 
   logger.info({
@@ -1013,20 +1060,31 @@ export async function upsertStudentFeeCommitment(
     },
   })
 
-  const commitment = existing
-    ? await prisma.studentFeeCommitment.update({
-        where: { id: existing.id },
-        data: { status: 'COMMITTED', notes: data.notes ?? existing.notes },
-      })
-    : await prisma.studentFeeCommitment.create({
-        data: {
-          studentId: data.studentId,
-          feeStructureId: data.feeStructureId,
-          academicYear: data.academicYear,
-          notes: data.notes ?? null,
-          createdByUid: actorUid,
-        },
-      })
+  const commitment = await prisma.$transaction(async (tx) => {
+    const saved = existing
+      ? await tx.studentFeeCommitment.update({
+          where: { id: existing.id },
+          data: { status: 'COMMITTED', notes: data.notes ?? existing.notes },
+        })
+      : await tx.studentFeeCommitment.create({
+          data: {
+            studentId: data.studentId,
+            feeStructureId: data.feeStructureId,
+            academicYear: data.academicYear,
+            notes: data.notes ?? null,
+            createdByUid: actorUid,
+          },
+        })
+    await auditService.recordFinancial(tx, {
+      action: 'finance.fee_commitment_saved', entityType: 'StudentFeeCommitment', entityId: saved.id, actorUid,
+      before: existing ? { status: existing.status } : undefined,
+      after: {
+        studentId: data.studentId, feeStructureId: data.feeStructureId, academicYear: data.academicYear,
+        status: 'COMMITTED',
+      },
+    })
+    return saved
+  })
 
   logger.info({
     event: 'studentFeeCommitment.upserted', studentId: data.studentId,
@@ -1037,13 +1095,23 @@ export async function upsertStudentFeeCommitment(
 
 export async function updateStudentFeeCommitmentStatus(
   id: string,
-  data: UpdateStudentFeeCommitmentInput
+  data: UpdateStudentFeeCommitmentInput,
+  actorUid: string,
 ) {
-  const commitment = await prisma.studentFeeCommitment.update({
-    where: { id },
-    data: { status: data.status, ...(data.notes !== undefined ? { notes: data.notes } : {}) },
+  const commitment = await prisma.$transaction(async (tx) => {
+    const before = await tx.studentFeeCommitment.findUnique({ where: { id }, select: { status: true } })
+    const saved = await tx.studentFeeCommitment.update({
+      where: { id },
+      data: { status: data.status, ...(data.notes !== undefined ? { notes: data.notes } : {}) },
+    })
+    await auditService.recordFinancial(tx, {
+      action: 'finance.fee_commitment_status_changed', entityType: 'StudentFeeCommitment', entityId: id, actorUid,
+      before: before ?? undefined,
+      after: { status: data.status },
+    })
+    return saved
   })
-  logger.info({ event: 'studentFeeCommitment.statusChanged', id, status: data.status })
+  logger.info({ event: 'studentFeeCommitment.statusChanged', id, status: data.status, actorUid })
   return commitment
 }
 

@@ -63,6 +63,7 @@ import { recordDigitalResourceView } from './digitalViewRecorder'
 import * as algolia from '@/server/services/algoliaService'
 import * as settingsService from '@/server/services/settingsService'
 import * as notificationFeedService from '@/server/services/notificationFeedService'
+import * as auditService from '@/server/services/auditService'
 import { SETTING_KEYS } from '@shared/types/settings'
 
 // ─── CATALOG ─────────────────────────────────────────────
@@ -357,6 +358,22 @@ export async function returnBook(borrowingId: string, data: ReturnBorrowingInput
       await tx.book.update({
         where: { id: borrowing.bookId },
         data: { availableCopies: { increment: 1 } },
+      })
+    }
+
+    // [P1-11] Each charge raised by this return, recorded with it. Last: the audit chain is the last lock.
+    const charges = [
+      { fineId, kind: 'LATE', amount: fineAmount },
+      { fineId: conditionFeeId, kind: condition, amount: conditionFee },
+    ]
+    for (const charge of charges) {
+      if (!charge.fineId) continue
+      await auditService.recordFinancial(tx, {
+        action: 'library.fine_applied', entityType: 'LibraryFine', entityId: charge.fineId, actorUid,
+        after: {
+          borrowingId, studentId: borrowing.studentId, staffId: borrowing.staffId,
+          kind: charge.kind, amount: charge.amount,
+        },
       })
     }
   })

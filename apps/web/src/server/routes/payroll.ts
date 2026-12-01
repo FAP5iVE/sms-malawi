@@ -56,13 +56,16 @@
  * [DEPENDS ON]: payrollApprovalService.ts (R10), payrollService.ts
  *   (getPayrollRunWindow/getPayrollRunDetail/getMySalaryStructure — same
  *   redesign), sendError.ts
+ * [P1-10] The finance routes here use requireFinancePermission(...): the same
+ *   permissions as before, but with `finance.v2.permissions` on the super user
+ *   is judged by the account's own role (FINANCE_GATES).
  */
 
 import { Router, type Request, type Response } from 'express'
 import { verifyAuth } from '@/lib/verifyAuth'
 import { rateLimit } from '@/lib/ratelimit'
 import { idempotent } from '@/server/middleware/idempotency'
-import { requirePermission } from '@/server/middleware/verifyPermission'
+import { requireFinancePermission } from '@/server/middleware/verifyPermission'
 import { hasPermission } from '@shared/types/permissions'
 import * as payrollService from '@/server/services/payrollService'
 import * as payrollApprovalService from '@/server/services/payrollApprovalService'
@@ -74,7 +77,7 @@ import { financialIdempotency, replayAwareStatus } from '@/server/lib/financialU
 export const payrollRouter = Router()
 
 // GET /payroll?year=2026 — payroll run history
-payrollRouter.get('/', verifyAuth, requirePermission('finance.viewPayrollRuns'), async (req, res) => {
+payrollRouter.get('/', verifyAuth, requireFinancePermission('payroll.view'), async (req, res) => {
   const year = Number(req.query.year ?? new Date().getFullYear())
   res.json(await payrollService.getPayrollHistory(year))
 })
@@ -82,7 +85,7 @@ payrollRouter.get('/', verifyAuth, requirePermission('finance.viewPayrollRuns'),
 // GET /payroll/run-window?month=&year= — is the run window open right now,
 // has this month already been run, how many staff are enrolled. Defaults to
 // the current calendar month/year, matching what Run Payroll itself targets.
-payrollRouter.get('/run-window', verifyAuth, requirePermission('finance.viewPayrollRuns'), async (req, res) => {
+payrollRouter.get('/run-window', verifyAuth, requireFinancePermission('payroll.view'), async (req, res) => {
   const now = new Date()
   const month = Number(req.query.month ?? now.getMonth() + 1)
   const year = Number(req.query.year ?? now.getFullYear())
@@ -97,7 +100,7 @@ payrollRouter.get('/run-window', verifyAuth, requirePermission('finance.viewPayr
 // [Issue 6] Costly + side-effecting: rate limited per user and idempotent, so a client
 // retrying after a timeout cannot start a second concurrent run (the month lock in
 // payrollService is the final backstop).
-payrollRouter.post('/run', verifyAuth, requirePermission('finance.runPayroll'), rateLimit('bulk-mutation'), idempotent(), async (req, res) => {
+payrollRouter.post('/run', verifyAuth, requireFinancePermission('payroll.run'), rateLimit('bulk-mutation'), idempotent(), async (req, res) => {
   const { month, year } = req.body as { month: number; year: number }
   if (!month || !year || month < 1 || month > 12) {
     return res.status(400).json({ error: 'Valid month (1-12) and year required' })
@@ -205,7 +208,7 @@ const runTags = (route: string) => ({ tags: { module: 'payroll', route } })
 payrollRouter.post(
   '/runs/:id/submit-for-approval',
   verifyAuth,
-  requirePermission('finance.runPayroll'),
+  requireFinancePermission('payroll.run'),
   async (req, res) => {
     try {
       const run = await payrollApprovalService.submitForApproval(
@@ -221,7 +224,7 @@ payrollRouter.post(
 payrollRouter.post(
   '/runs/:id/approve',
   verifyAuth,
-  requirePermission('finance.approvePayroll'),
+  requireFinancePermission('payroll.approve'),
   async (req, res) => {
     try {
       const run = await payrollApprovalService.approve(
@@ -238,7 +241,7 @@ payrollRouter.post(
 payrollRouter.post(
   '/runs/:id/return',
   verifyAuth,
-  requirePermission('finance.approvePayroll'),
+  requireFinancePermission('payroll.approve'),
   async (req, res) => {
     const reason = typeof req.body?.reason === 'string' ? req.body.reason.trim().slice(0, 500) : ''
     if (!reason) return res.status(400).json({ error: 'A reason is required to return a payroll run.' })
@@ -256,7 +259,7 @@ payrollRouter.post(
 payrollRouter.post(
   '/runs/:id/lock',
   verifyAuth,
-  requirePermission('finance.lockPayroll'),
+  requireFinancePermission('payroll.lock'),
   idempotent(),
   async (req, res) => {
     try {
@@ -274,7 +277,7 @@ payrollRouter.post(
 payrollRouter.post(
   '/runs/:id/rollback',
   verifyAuth,
-  requirePermission('finance.rollbackPayroll'),
+  requireFinancePermission('payroll.rollback'),
   idempotent(),
   async (req, res) => {
     const reason = typeof req.body?.reason === 'string' ? req.body.reason.trim().slice(0, 500) : ''
@@ -302,7 +305,7 @@ payrollRouter.post(
 payrollRouter.post(
   '/runs/:id/discard',
   verifyAuth,
-  requirePermission('finance.runPayroll'),
+  requireFinancePermission('payroll.run'),
   async (req, res) => {
     try {
       await payrollService.discardStuckRun(String(req.params.id), req.user!.uid, req.user!.role)
@@ -325,7 +328,7 @@ payrollRouter.post(
 // payslips/:id/download all have 2+ path segments and are unaffected either
 // way, but ordering after them keeps the file's routes readable top-to-
 // bottom by specificity).
-payrollRouter.get('/:id', verifyAuth, requirePermission('finance.viewPayrollRuns'), async (req, res) => {
+payrollRouter.get('/:id', verifyAuth, requireFinancePermission('payroll.view'), async (req, res) => {
   try {
     const run = await payrollService.getPayrollRunDetail(String(req.params.id))
     res.json(run)

@@ -18,7 +18,7 @@
  * [DEPENDS ON]: ../types/permissions, ../types/roles
  */
 
-import { hasAnyPermission, type Permission } from '../types/permissions'
+import { hasAnyPermission, canPassFinanceGate, type FinanceGate, type Permission } from '../types/permissions'
 import type { UserRole } from '../types/roles'
 
 // ─── STATUS ───────────────────────────────────────────────
@@ -102,6 +102,11 @@ export function isApprovalSource(value: string): value is ApprovalSource {
 export interface ApprovalGate {
   roles?: readonly UserRole[]
   anyPermission?: readonly Permission[]
+  /**
+   * [P1-10] Finance decisions only: with `finance.v2.permissions` on, this row
+   * of FINANCE_GATES decides instead (and the super user is not exempt).
+   */
+  financeGate?: FinanceGate
 }
 
 export interface ApprovalSourceMeta {
@@ -166,8 +171,8 @@ export const APPROVAL_SOURCE_META: Record<ApprovalSource, ApprovalSourceMeta> = 
     source: 'loan',
     module: 'hr',
     typeLabel: 'Staff loan',
-    approve: { anyPermission: ['hr.approveLoan'] },
-    reject:  { anyPermission: ['hr.approveLoan'] },
+    approve: { anyPermission: ['hr.approveLoan'], financeGate: 'loan.decide' },
+    reject:  { anyPermission: ['hr.approveLoan'], financeGate: 'loan.decide' },
     approveLabel: 'Approve loan',
     rejectLabel: 'Reject',
     returnLabel: 'Return',
@@ -181,8 +186,8 @@ export const APPROVAL_SOURCE_META: Record<ApprovalSource, ApprovalSourceMeta> = 
     source: 'expense',
     module: 'finance',
     typeLabel: 'Expense',
-    approve: { roles: ['admin', 'high_rank'] },
-    reject:  { anyPermission: ['finance.rejectExpense'] },
+    approve: { roles: ['admin', 'high_rank'], financeGate: 'expense.approve' },
+    reject:  { anyPermission: ['finance.rejectExpense'], financeGate: 'expense.reject' },
     approveLabel: 'Approve expense',
     rejectLabel: 'Reject',
     returnLabel: 'Return',
@@ -196,8 +201,8 @@ export const APPROVAL_SOURCE_META: Record<ApprovalSource, ApprovalSourceMeta> = 
     source: 'payroll',
     module: 'finance',
     typeLabel: 'Payroll run',
-    approve: { anyPermission: ['finance.approvePayroll'] },
-    return:  { anyPermission: ['finance.approvePayroll'] },
+    approve: { anyPermission: ['finance.approvePayroll'], financeGate: 'payroll.approve' },
+    return:  { anyPermission: ['finance.approvePayroll'], financeGate: 'payroll.approve' },
     approveLabel: 'Approve payroll',
     rejectLabel: 'Reject',
     returnLabel: 'Return to Finance',
@@ -211,8 +216,8 @@ export const APPROVAL_SOURCE_META: Record<ApprovalSource, ApprovalSourceMeta> = 
     source: 'fine_waiver',
     module: 'library',
     typeLabel: 'Fine waiver',
-    approve: { anyPermission: ['library.waiveFine', 'finance.waiveFine'] },
-    reject:  { anyPermission: ['library.waiveFine', 'finance.waiveFine'] },
+    approve: { anyPermission: ['library.waiveFine', 'finance.waiveFine'], financeGate: 'fineWaiver.decide' },
+    reject:  { anyPermission: ['library.waiveFine', 'finance.waiveFine'], financeGate: 'fineWaiver.decide' },
     approveLabel: 'Waive fine',
     rejectLabel: 'Reject',
     returnLabel: 'Return',
@@ -481,8 +486,14 @@ export interface ApprovalBulkResult {
 }
 
 /** Does this role pass the gate (listed role OR any listed permission)? */
-export function passesApprovalGate(role: UserRole, gate: ApprovalGate | undefined, superUser = false): boolean {
+export function passesApprovalGate(
+  role: UserRole,
+  gate: ApprovalGate | undefined,
+  superUser = false,
+  financePermissionsV2 = false,
+): boolean {
   if (!gate) return false
+  if (financePermissionsV2 && gate.financeGate) return canPassFinanceGate(gate.financeGate, { role, superUser }, true)
   if (superUser) return true // alpha_admin passes every gate
   if (gate.roles?.includes(role)) return true
   if (gate.anyPermission && gate.anyPermission.length > 0) return hasAnyPermission(role, gate.anyPermission)
@@ -490,11 +501,14 @@ export function passesApprovalGate(role: UserRole, gate: ApprovalGate | undefine
 }
 
 /** May this role take ANY decision (approve, reject or return) on this kind of request? */
-export function canReviewApprovalSource(role: UserRole, meta: ApprovalSourceMeta, superUser = false): boolean {
-  return (
-    passesApprovalGate(role, meta.approve, superUser) ||
-    passesApprovalGate(role, meta.reject, superUser) ||
-    passesApprovalGate(role, meta.return, superUser)
+export function canReviewApprovalSource(
+  role: UserRole,
+  meta: ApprovalSourceMeta,
+  superUser = false,
+  financePermissionsV2 = false,
+): boolean {
+  return [meta.approve, meta.reject, meta.return].some((gate) =>
+    passesApprovalGate(role, gate, superUser, financePermissionsV2),
   )
 }
 

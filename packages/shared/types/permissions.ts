@@ -254,6 +254,59 @@ export type Permission =
   | 'finance.manageSalaryStructure'  // Set / update staff salary structures
   | 'finance.linkLoanToPayroll'      // Link an HR loan deduction to payroll
   | 'finance.viewForecast'           // View financial forecasting panel
+  // [P1-10] Finance hardening (plan Part 5 §1.3, D-04). Finance creates and
+  // processes, High Rank oversees and approves. Several keys name work that a
+  // later phase of the plan builds; they are declared now so the role mapping
+  // is complete in one place.
+  | 'finance.viewFinancialAccounts'        // See the payment accounts registry (numbers masked)
+  | 'finance.viewFinancialAccountDetails'  // Unmask an account number (audited)
+  | 'finance.manageFinancialAccounts'      // Draft / edit financial accounts
+  | 'finance.approveFinancialAccounts'     // Activate accounts and approve sensitive edits
+  | 'finance.manageAccountMappings'        // Propose posting-map changes
+  | 'finance.approveAccountMappings'       // Approve posting-map changes
+  | 'finance.manageChartOfAccounts'        // Maintain non-system ledger accounts
+  | 'finance.viewLedger'                   // View ledger, journals and statements
+  | 'finance.postManualJournal'            // Prepare a manual journal
+  | 'finance.approveManualJournal'         // Approve a manual journal
+  | 'finance.reverseJournal'               // Reverse a posted journal
+  | 'finance.prepareOpeningBalance'        // Prepare an opening balance
+  | 'finance.approveOpeningBalance'        // Approve an opening balance
+  | 'finance.closePeriod'                  // Close a financial period
+  | 'finance.reopenPeriod'                 // Reopen a financial period
+  | 'finance.viewControlCentre'            // See integrity checks and posting exceptions
+  | 'finance.resolveExceptions'            // Acknowledge, resolve and retry posting exceptions
+  | 'finance.viewAuditTrail'               // Read the financial audit trail
+  | 'finance.reversePayment'               // Request the reversal of a payment
+  | 'finance.approveReversal'              // Approve a payment reversal
+  | 'finance.voidInvoice'                  // Void an invoice / raise a credit note
+  | 'finance.applyCredit'                  // Apply a student's credit to an invoice
+  | 'finance.manageRefunds'                // Request a refund
+  | 'finance.approveRefund'                // Approve a refund
+  | 'finance.payRefund'                    // Pay an approved refund
+  | 'finance.approveScholarship'           // Approve a scholarship
+  | 'finance.manageSponsors'               // Maintain sponsors
+  | 'finance.recordExpensePayment'         // Record payment of an approved expense
+  | 'finance.approveExpensePayment'        // Approve an expense payment
+  | 'finance.manageSupplierInvoices'       // Record supplier invoices
+  | 'finance.approveSupplierInvoices'      // Approve supplier invoices
+  | 'finance.approveAdvanceWriteOff'       // Write off a procurement advance
+  | 'finance.approveRollback'              // Approve a payroll rollback
+  | 'finance.disbursePayroll'              // Pay out a locked payroll run
+  | 'finance.confirmDisbursement'          // Confirm a payroll disbursement
+  | 'finance.manageStatutory'              // Record statutory remittances
+  | 'finance.disburseLoan'                 // Pay out an approved staff loan
+  | 'finance.recordLoanRepayment'          // Record a staff loan repayment
+  | 'finance.writeOffLoan'                 // Write off a staff loan
+  | 'finance.receiveLibraryFine'           // Receive payment of a library fine
+  | 'finance.approveFineWaiver'            // Approve or reject a library fine waiver
+  | 'finance.manageTransfers'              // Move money between the school's accounts
+  | 'finance.approveTransfers'             // Approve transfers
+  | 'finance.importStatements'             // Import bank / mobile money statements
+  | 'finance.reconcile'                    // Prepare reconciliations
+  | 'finance.approveReconciliation'        // Sign off reconciliations
+  | 'finance.viewReports'                  // View and export finance reports
+  | 'finance.runHistoricalRepair'          // Scan and dry-run historical repairs
+  | 'finance.approveHistoricalRepair'      // Approve historical repairs
 
   // ── LIBRARY ──────────────────────────────────────────
   | 'library.viewCatalog'            // Search / browse the physical book catalog
@@ -264,6 +317,7 @@ export type Permission =
   | 'library.applyFine'              // Apply an overdue fine to a borrower
   | 'library.clearFine'              // Mark a fine as paid
   | 'library.waiveFine'              // Waive a fine (requires finance coordination)
+  | 'library.requestFineWaiver'      // [P1-10] Request a waiver for a borrower; High Rank decides
   | 'library.markLost'               // Mark a copy as lost
   | 'library.markDamaged'            // Mark a copy as damaged
   | 'library.viewDigitalResources'   // View / read digital library resources
@@ -522,6 +576,8 @@ export const ROLE_PERMISSIONS: Readonly<Record<UserRole, ReadonlySet<Permission>
     // Finance — system log visibility only (no write operations)
     'finance.viewSummary',
     'finance.viewSystemLogs',
+    'finance.viewAuditTrail',        // [P1-10] read-only
+    'finance.viewControlCentre',     // [P1-10] technical health only: cannot resolve, approve, post or pay
 
     // Library — storage management only (no business logic)
     'library.manageStorage',
@@ -725,6 +781,36 @@ export const ROLE_PERMISSIONS: Readonly<Record<UserRole, ReadonlySet<Permission>
     'finance.viewPayrollRuns',
     'finance.approvePayroll',
     'finance.viewForecast',
+    // [P1-10] oversight and approval keys (plan Part 5 §1.3)
+    'finance.viewFinancialAccounts',
+    'finance.viewFinancialAccountDetails',
+    'finance.approveFinancialAccounts',
+    'finance.approveAccountMappings',
+    'finance.viewLedger',
+    'finance.approveManualJournal',
+    'finance.reverseJournal',
+    'finance.approveOpeningBalance',
+    'finance.closePeriod',
+    'finance.reopenPeriod',
+    'finance.viewControlCentre',
+    'finance.resolveExceptions',
+    'finance.viewAuditTrail',
+    'finance.reversePayment',
+    'finance.approveReversal',
+    'finance.voidInvoice',
+    'finance.approveRefund',
+    'finance.approveScholarship',
+    'finance.approveExpensePayment',
+    'finance.approveSupplierInvoices',
+    'finance.approveAdvanceWriteOff',
+    'finance.approveRollback',
+    'finance.confirmDisbursement',
+    'finance.writeOffLoan',
+    'finance.approveFineWaiver',
+    'finance.approveTransfers',
+    'finance.approveReconciliation',
+    'finance.viewReports',
+    'finance.approveHistoricalRepair',
 
     // Library — view and reports
     'library.viewCatalog',
@@ -898,6 +984,37 @@ export const ROLE_PERMISSIONS: Readonly<Record<UserRole, ReadonlySet<Permission>
     'finance.manageSalaryStructure',
     'finance.linkLoanToPayroll',
     'finance.viewForecast',
+    // [P1-10] create and process keys (plan Part 5 §1.3)
+    'finance.viewFinancialAccounts',
+    'finance.viewFinancialAccountDetails',
+    'finance.manageFinancialAccounts',
+    'finance.manageAccountMappings',
+    'finance.manageChartOfAccounts',
+    'finance.viewLedger',
+    'finance.postManualJournal',
+    'finance.prepareOpeningBalance',
+    'finance.viewControlCentre',
+    'finance.resolveExceptions',
+    'finance.viewAuditTrail',
+    'finance.reversePayment',
+    'finance.voidInvoice',
+    'finance.applyCredit',
+    'finance.manageRefunds',
+    'finance.payRefund',
+    'finance.manageSponsors',
+    'finance.recordExpensePayment',
+    'finance.manageSupplierInvoices',
+    'finance.disbursePayroll',
+    'finance.confirmDisbursement',
+    'finance.manageStatutory',
+    'finance.disburseLoan',
+    'finance.recordLoanRepayment',
+    'finance.receiveLibraryFine',
+    'finance.manageTransfers',
+    'finance.importStatements',
+    'finance.reconcile',
+    'finance.viewReports',
+    'finance.runHistoricalRepair',
 
     // Library — fines access only (§3.14.1.3)
     'library.viewCatalog',
@@ -1025,6 +1142,7 @@ export const ROLE_PERMISSIONS: Readonly<Record<UserRole, ReadonlySet<Permission>
     'library.applyFine',
     'library.clearFine',
     'library.waiveFine',
+    'library.requestFineWaiver',     // [P1-10]
     'library.markLost',
     'library.markDamaged',
     'library.viewDigitalResources',
@@ -1126,8 +1244,9 @@ export const ROLE_PERMISSIONS: Readonly<Record<UserRole, ReadonlySet<Permission>
     'report.viewAttendanceSummary',
     'report.export',
 
-    // Finance — view student fee status only (§3.13.1.5)
-    'finance.viewInvoices',
+    // [P1-10] No finance access. The former 'finance.viewInvoices' grant opened no
+    // route or screen, and would have opened the invoice list once routes check
+    // permissions (plan Part 5 §1.3: roles not listed hold nothing).
 
     // Library — no access (§3.14.1.5)
 
@@ -1610,4 +1729,121 @@ export const ALL_GRANTED_PERMISSIONS: readonly Permission[] = Array.from(
 export function getPermissionsForRole(role: UserRole, superUser = false): Permission[] {
   if (superUser) return [...ALL_GRANTED_PERMISSIONS]
   return Array.from(ROLE_PERMISSIONS[role] as ReadonlySet<Permission>)
+}
+
+// ─────────────────────────────────────────────────────────
+//  FINANCE ACCESS TABLE  [P1-10] (D-04, X-01; plan Part 5 §1)
+//
+//  One row per finance action, used by the server (requireFinancePermission)
+//  and by the screens, so the two cannot disagree. Which side of a row applies
+//  is decided by the `finance.v2.permissions` flag:
+//
+//    off → `before`: exactly the check the route had before P1-10 (the super
+//          user passes, as it does everywhere else).
+//    on  → `permissions`: any one of these. The super user is judged by the
+//          account's own role (plan V-13), so it cannot do finance work that
+//          an Admin cannot.
+//
+//  `ownRecordRoles` also pass with the flag on, FOR THEIR OWN RECORD ONLY: the
+//  handler must check ownership for those roles.
+// ─────────────────────────────────────────────────────────
+
+export interface FinanceGateRule {
+  permissions: readonly Permission[]
+  ownRecordRoles?: readonly UserRole[]
+  before: { roles: readonly UserRole[] } | { anyOf: readonly Permission[] }
+}
+
+const roles = (...list: UserRole[]) => ({ roles: list }) as const
+const anyOf = (...list: Permission[]) => ({ anyOf: list }) as const
+
+/** The same permission with the flag on and off: only the super-user bypass differs. */
+const unchanged = (...list: Permission[]): FinanceGateRule => ({ permissions: list, before: { anyOf: list } })
+
+export const FINANCE_GATES = {
+  // Overview and receivables
+  'summary.view':          { permissions: ['finance.viewSummary'], before: roles('admin', 'high_rank', 'finance') },
+  'feeStructure.view':     { permissions: ['finance.viewFeeStructures'], ownRecordRoles: ['student'], before: roles('admin', 'high_rank', 'finance', 'student') },
+  'feeStructure.manage':   { permissions: ['finance.manageFeeStructures'], before: roles('admin', 'finance') },
+  'feeCommitment.view':    { permissions: ['finance.viewFeeStructures'], before: roles('admin', 'high_rank', 'finance') },
+  'feeCommitment.manage':  { permissions: ['finance.manageFeeStructures'], before: roles('admin', 'finance') },
+  'invoice.list':          { permissions: ['finance.viewInvoices'], before: roles('admin', 'high_rank', 'finance') },
+  'invoice.view':          { permissions: ['finance.viewInvoices'], ownRecordRoles: ['student'], before: roles('admin', 'high_rank', 'finance', 'student') },
+  'invoice.generate':      { permissions: ['finance.generateInvoice'], before: roles('admin', 'finance') },
+  'invoice.edit':          { permissions: ['finance.editInvoice'], before: roles('admin', 'finance') },
+  'invoice.bulkGenerate':  { permissions: ['finance.bulkGenerateInvoices'], before: roles('admin', 'finance') },
+  'invoiceNote.view':      { permissions: ['finance.viewInvoices'], before: roles('admin', 'high_rank', 'finance') },
+  'invoiceNote.add':       { permissions: ['finance.addInvoiceNote'], before: roles('admin', 'finance') },
+  'balance.view':          { permissions: ['finance.viewInvoices'], ownRecordRoles: ['student'], before: roles('admin', 'high_rank', 'finance', 'student') },
+  'credit.view':           { permissions: ['finance.viewPayments'], ownRecordRoles: ['student'], before: roles('admin', 'high_rank', 'finance', 'student') },
+  'payment.record':        { permissions: ['finance.recordPayment'], before: roles('admin', 'finance') },
+  'receipt.view':          { permissions: ['finance.viewPayments'], ownRecordRoles: ['student'], before: roles('admin', 'high_rank', 'finance', 'student') },
+  'installment.manage':    { permissions: ['finance.manageInstallmentPlans'], before: roles('admin', 'finance') },
+  'installment.view':      { permissions: ['finance.viewInstallmentPlans'], ownRecordRoles: ['student'], before: roles('admin', 'finance', 'student') },
+  'scholarship.view':      { permissions: ['finance.viewScholarships'], before: roles('admin', 'high_rank', 'finance') },
+  'scholarship.manage':    { permissions: ['finance.manageScholarships'], before: roles('admin', 'finance') },
+
+  // Spending and budgets
+  'expense.view':          { permissions: ['finance.viewExpenses'], before: roles('admin', 'high_rank', 'finance') },
+  'expense.create':        { permissions: ['finance.createExpense'], before: roles('admin', 'finance') },
+  'expenseReceipt.view':   { permissions: ['finance.viewExpenses'], before: roles('admin', 'finance') },
+  'expense.approve':       { permissions: ['finance.approveExpense'], before: roles('admin', 'high_rank') },
+  'expense.reject':        unchanged('finance.rejectExpense'),
+  'expense.markPaid':      { permissions: ['finance.recordExpensePayment'], before: roles('admin', 'finance') },
+  'budget.view':           { permissions: ['finance.viewBudget'], before: roles('admin', 'high_rank', 'finance') },
+  'budget.manage':         { permissions: ['finance.manageBudget'], before: roles('admin', 'high_rank', 'finance') },
+  'budgetWindow.view':     unchanged('finance.viewBudget', 'procurement.createRequisition'),
+  'budgetWindow.manage':   unchanged('finance.manageBudgetWindows'),
+  'advance.record':        unchanged('assets.manageAdvances'),
+  'advance.reconcile':     unchanged('assets.manageAdvances'),
+  'advance.writeOff':      { permissions: ['finance.approveAdvanceWriteOff'], before: anyOf('assets.manageAdvances') },
+
+  // Ledger, control and reports
+  'ledger.view':           { permissions: ['finance.viewLedger'], before: roles('admin', 'high_rank', 'finance') },
+  'forecast.view':         { permissions: ['finance.viewForecast'], before: roles('admin', 'high_rank', 'finance') },
+  'controlCentre.view':    { permissions: ['finance.viewControlCentre'], before: roles('admin', 'high_rank', 'finance') },
+  'exception.resolve':     { permissions: ['finance.resolveExceptions'], before: roles('high_rank', 'finance') },
+  'financeReport.view':    { permissions: ['finance.viewReports'], before: roles('admin', 'high_rank', 'finance') },
+  'financeConfig.manage':  { permissions: ['settings.manageFinanceConfig'], before: roles('admin', 'finance') },
+
+  // Payroll and staff loans
+  'payroll.view':          unchanged('finance.viewPayrollRuns'),
+  'payroll.run':           unchanged('finance.runPayroll'),
+  'payroll.approve':       unchanged('finance.approvePayroll'),
+  'payroll.lock':          unchanged('finance.lockPayroll'),
+  'payroll.rollback':      unchanged('finance.rollbackPayroll'),
+  'salaryStructure.manage': unchanged('hr.manageSalaryStructure', 'finance.manageSalaryStructure'),
+  'loan.list':             { permissions: ['hr.approveLoan', 'finance.disburseLoan', 'finance.recordLoanRepayment'], before: roles('admin', 'hr', 'finance', 'high_rank') },
+  'loan.decide':           unchanged('hr.approveLoan'),
+  'loan.disburse':         { permissions: ['finance.disburseLoan'], before: roles('admin', 'finance') },
+  'loan.recordRepayment':  { permissions: ['finance.recordLoanRepayment'], before: roles('admin', 'finance', 'hr') },
+
+  // Library fines
+  'libraryFine.list':      { permissions: ['finance.viewLibraryFines'], before: roles('high_rank', 'finance', 'library') },
+  'libraryFine.report':    { permissions: ['finance.viewLibraryFines'], before: anyOf('library.viewInventoryReports', 'library.clearFine') },
+  'libraryFine.assess':    { permissions: ['library.applyFine'], before: roles('admin', 'library') },
+  'libraryFine.receive':   { permissions: ['finance.receiveLibraryFine'], before: roles('finance', 'library') },
+  'libraryFine.clearClosed': { permissions: ['library.applyFine'], before: anyOf('library.clearFine') },
+  'libraryFine.waiveClosed': { permissions: ['library.requestFineWaiver'], before: roles('library') },
+  'fineWaiver.list':       { permissions: ['finance.viewLibraryFines'], before: anyOf('library.waiveFine', 'finance.waiveFine') },
+  'fineWaiver.requestForOthers': { permissions: ['library.requestFineWaiver'], before: anyOf('library.waiveFine', 'finance.waiveFine') },
+  'fineWaiver.decide':     { permissions: ['finance.approveFineWaiver'], before: anyOf('library.waiveFine', 'finance.waiveFine') },
+} as const satisfies Record<string, FinanceGateRule>
+
+export type FinanceGate = keyof typeof FINANCE_GATES
+
+/** May this signed-in person do this finance action? See the table above. */
+export function canPassFinanceGate(
+  gate: FinanceGate,
+  who: { role: UserRole; superUser?: boolean | undefined },
+  permissionsV2: boolean,
+): boolean {
+  const rule: FinanceGateRule = FINANCE_GATES[gate]
+  if (permissionsV2) {
+    return hasAnyPermission(who.role, rule.permissions) || (rule.ownRecordRoles?.includes(who.role) ?? false)
+  }
+  if (who.superUser === true) return true
+  return 'roles' in rule.before
+    ? rule.before.roles.includes(who.role)
+    : hasAnyPermission(who.role, rule.before.anyOf)
 }

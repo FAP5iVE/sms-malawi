@@ -10,6 +10,7 @@ import { StatusText } from '@/components/shared/StatusText'
 import { Loader2, Save, Plus, X } from 'lucide-react'
 import { apiFetch }            from '@/lib/api-client'
 import { useAuthStore }        from '@/store/authStore'
+import { useFinanceAccess }    from '@/hooks/usePermissions'
 import { FeatureRollout }      from '@/components/settings/finance/FeatureRollout'
 import type { PayeBracket }    from '@shared/types/settings'
 
@@ -27,6 +28,8 @@ interface FinanceConfig {
 }
 
 function FinanceGeneralSettings() {
+  // [P1-10] Under finance.v2.permissions only Finance changes these; Admin reads them.
+  const canEdit = useFinanceAccess().offers('financeConfig.manage', true)
   const [config,  setConfig]  = useState<FinanceConfig>({
     fee_reminder_days_before:  '3',
     late_payment_penalty_pct:  '5',
@@ -107,7 +110,9 @@ function FinanceGeneralSettings() {
         <h2 className="font-heading font-bold text-lg text-brand-navy">Finance preferences</h2>
         <p className="text-sm text-muted mt-0.5">Fee reminders, penalties, payroll and receipt settings.</p>
       </div>
+      {!canEdit && <p className="text-sm text-muted">Only Finance can change these settings.</p>}
       <form onSubmit={handleSave} className="space-y-6">
+        <fieldset disabled={!canEdit} className="space-y-6 min-w-0">
         {/* Fee Management */}
         <div className="pb-5 border-b border-base">
           <h3 className="font-heading font-semibold text-sm text-body mb-4">Fee management</h3>
@@ -237,6 +242,7 @@ function FinanceGeneralSettings() {
           </button>
           {saved && <StatusText tone="success" size="md">Saved</StatusText>}
         </div>
+        </fieldset>
       </form>
     </div>
   )
@@ -248,7 +254,8 @@ type FinanceSection = 'general' | 'rollout'
  * Settings → Finance. Gains an internal sub-navigation (Finance Hardening
  * Plan, Part 5 §4.1); only sections that exist are listed — each later phase
  * adds its own entry when its screen ships.
- *   General          — admin, finance (unchanged; its API is admin/finance only)
+ *   General          — admin, finance (its API is admin/finance only). [P1-10] Under
+ *                      finance.v2.permissions Admin reads it and only Finance saves.
  *   Feature rollout  — admin (read-only), finance (proposes), high_rank (approves)
  */
 export function FinanceSettings() {

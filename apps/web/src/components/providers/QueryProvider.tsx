@@ -3,7 +3,7 @@ import { useState }     from 'react'
 import { MutationCache, QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { ReactQueryDevtools }               from '@tanstack/react-query-devtools'
 import { toast }                                from 'sonner'
-import { ApiError }                             from '@/lib/api-client'
+import { ApiError, ReplayedActionError }         from '@/lib/api-client'
 import { getErrorMessage }                      from '@/lib/feedback'
 
 /**
@@ -59,6 +59,12 @@ function makeQueryClient(): QueryClient {
       onError: (error, _variables, _context, mutation) => {
         if (mutation.meta?.['feedback'] === 'manual') return
         if (isPromptNotFailure(error)) return
+        if (error instanceof ReplayedActionError) {
+          // Not a failure and not a success: the work was done earlier. Show what is on record.
+          void client.invalidateQueries()
+          if (mutation.meta?.['feedback'] !== 'manual') toast.info(error.message, { id: 'mutation-replayed' })
+          return
+        }
         const title  = mutation.meta?.['failureTitle']
         const reason = getErrorMessage(error)
         toast.error(typeof title === 'string' ? title : reason, {

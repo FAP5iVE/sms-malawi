@@ -33,6 +33,7 @@ import {
   useDeleteAllowance,
 } from '@/hooks/useHR'
 import { useSalaryRoster } from '@/hooks/usePayroll'
+import { useFinanceAccess } from '@/hooks/usePermissions'
 import type { ApiStaffProfile } from '@shared/types/api'
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -252,6 +253,8 @@ function SalaryEditor({ staff }: { staff: ApiStaffProfile }) {
   const { data: allowances = [], isLoading: allowancesLoading } = useAllowances(staff.id)
   const updateSalary = useUpdateSalary()
   const deleteAllowance = useDeleteAllowance()
+  // [P1-10] Under finance.v2.permissions only roles that may change salaries get the controls.
+  const canManage = useFinanceAccess().offers('salaryStructure.manage', true)
 
   const [baseSalaryOverride, setBaseSalaryOverride] = useState<string | null>(null)
   const [showAddForm, setShowAddForm] = useState(false)
@@ -308,18 +311,20 @@ function SalaryEditor({ staff }: { staff: ApiStaffProfile }) {
             onChange={(e) => setBaseSalaryOverride(e.target.value)}
             type="number"
             min={0}
-            disabled={salaryLoading}
+            disabled={salaryLoading || !canManage}
             className="min-h-[44px] px-3 rounded-xl text-sm border border-base bg-page text-body w-48 focus:outline-none focus:ring-2 focus:ring-brand-teal/25"
           />
-          <button
-            type="button"
-            onClick={saveBaseSalary}
-            disabled={!isDirty || updateSalary.isPending}
-            className="min-h-[44px] px-5 rounded-xl text-sm font-heading font-semibold text-white bg-brand-deep hover:brightness-110 disabled:opacity-50 transition-colors flex items-center gap-2"
-          >
-            {updateSalary.isPending && <Loader2 className="w-4 h-4 animate-spin" />}
-            Save
-          </button>
+          {canManage && (
+            <button
+              type="button"
+              onClick={saveBaseSalary}
+              disabled={!isDirty || updateSalary.isPending}
+              className="min-h-[44px] px-5 rounded-xl text-sm font-heading font-semibold text-white bg-brand-deep hover:brightness-110 disabled:opacity-50 transition-colors flex items-center gap-2"
+            >
+              {updateSalary.isPending && <Loader2 className="w-4 h-4 animate-spin" />}
+              Save
+            </button>
+          )}
           {saved && (
             <span className="text-xs text-emerald-600 font-heading font-semibold">Saved</span>
           )}
@@ -343,7 +348,7 @@ function SalaryEditor({ staff }: { staff: ApiStaffProfile }) {
       <div>
         <div className="flex items-center justify-between mb-3">
           <h4 className="font-heading font-semibold text-sm text-body">Allowances</h4>
-          {!showAddForm && (
+          {canManage && !showAddForm && (
             <button
               type="button"
               onClick={() => setShowAddForm(true)}
@@ -354,7 +359,7 @@ function SalaryEditor({ staff }: { staff: ApiStaffProfile }) {
           )}
         </div>
 
-        {showAddForm && (
+        {canManage && showAddForm && (
           <div className="mb-3">
             <AddAllowanceForm staffId={staff.id} onDone={() => setShowAddForm(false)} />
           </div>
@@ -381,18 +386,20 @@ function SalaryEditor({ staff }: { staff: ApiStaffProfile }) {
                 <span className="font-heading font-semibold tabular text-body">
                   {formatMWK(Number(a.amount))}
                 </span>
-                <button
-                  type="button"
-                  aria-label={`Remove ${a.type}`}
-                  onClick={() => deleteAllowance.mutate({ allowanceId: a.id, staffId: staff.id })}
-                  disabled={deleteAllowance.isPending && deleteAllowance.variables?.allowanceId === a.id}
-                  aria-busy={deleteAllowance.isPending && deleteAllowance.variables?.allowanceId === a.id}
-                  className="p-1.5 rounded-lg text-muted hover:bg-brand-coral/10 hover:text-tone-coral transition-colors disabled:opacity-50"
-                >
-                  {deleteAllowance.isPending && deleteAllowance.variables?.allowanceId === a.id
-                    ? <Loader2 className="w-4 h-4 animate-spin" aria-hidden />
-                    : <Trash2 className="w-4 h-4" />}
-                </button>
+                {canManage && (
+                  <button
+                    type="button"
+                    aria-label={`Remove ${a.type}`}
+                    onClick={() => deleteAllowance.mutate({ allowanceId: a.id, staffId: staff.id })}
+                    disabled={deleteAllowance.isPending && deleteAllowance.variables?.allowanceId === a.id}
+                    aria-busy={deleteAllowance.isPending && deleteAllowance.variables?.allowanceId === a.id}
+                    className="p-1.5 rounded-lg text-muted hover:bg-brand-coral/10 hover:text-tone-coral transition-colors disabled:opacity-50"
+                  >
+                    {deleteAllowance.isPending && deleteAllowance.variables?.allowanceId === a.id
+                      ? <Loader2 className="w-4 h-4 animate-spin" aria-hidden />
+                      : <Trash2 className="w-4 h-4" />}
+                  </button>
+                )}
               </div>
             </div>
           ))}

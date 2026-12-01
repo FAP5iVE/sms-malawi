@@ -40,7 +40,7 @@ const h = vi.hoisted(() => {
 })
 vi.mock('@/lib/prisma', () => ({ prisma: h.prisma }))
 vi.mock('@/lib/logger', () => ({ logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() } }))
-vi.mock('@/server/services/auditService', () => ({ log: vi.fn() }))
+vi.mock('@/server/services/auditService', () => ({ log: vi.fn(), logAfterCommit: vi.fn(), recordFinancial: vi.fn() }))
 vi.mock('@/server/services/settingsService', () => ({ isFinanceV2: vi.fn(async () => false) }))
 vi.mock('@/server/lib/selfReview', () => ({ assertNotSelfReview: vi.fn() }))
 

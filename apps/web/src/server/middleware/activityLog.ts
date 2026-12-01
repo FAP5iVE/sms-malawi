@@ -37,6 +37,7 @@ import 'server-only'
  * [DEPENDS ON]: W/server/services/auditService.ts, W/lib/logger.ts
  */
 
+import { randomUUID } from 'node:crypto'
 import type { Request, Response, NextFunction } from 'express'
 import * as auditService from '@/server/services/auditService'
 import { logger } from '@/lib/logger'
@@ -228,6 +229,12 @@ async function recordGenericEntry(req: Request, res: Response, endChunk: unknown
 
 export function activityLogger(req: Request, res: Response, next: NextFunction): void {
   const ctx = auditService.createAuditContext()
+  // [P1-11] Carried onto financial audit rows. The user is read late: verifyAuth has not run yet.
+  const forwarded = req.headers?.['x-vercel-id'] ?? req.headers?.['x-request-id']
+  const requestId = (Array.isArray(forwarded) ? forwarded[0] : forwarded)?.slice(0, 200)
+  ctx.requestId = requestId || randomUUID()
+  if (req.ip) ctx.ipAddress = req.ip
+  ctx.currentActor = () => (req.user ? { uid: req.user.uid, role: req.user.role } : undefined)
   const originalEnd = res.end as (...a: unknown[]) => unknown
   let deferred = false
 

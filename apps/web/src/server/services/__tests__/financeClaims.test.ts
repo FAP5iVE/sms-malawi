@@ -28,7 +28,9 @@ const h = vi.hoisted(() => {
 
 vi.mock('@/lib/prisma', () => ({ prisma: h.prisma }))
 vi.mock('@/lib/logger', () => ({ logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() } }))
-vi.mock('@/server/services/auditService', () => ({ log: h.audit, logAsync: vi.fn() }))
+vi.mock('@/server/services/auditService', () => ({
+  log: h.audit, logAfterCommit: h.audit, logAsync: vi.fn(), recordFinancial: vi.fn(),
+}))
 vi.mock('@/server/services/financialRegisterService', () => ({ recordAndPost: h.recordAndPost, reverseAndPost: vi.fn() }))
 vi.mock('@/server/services/settingsService', () => ({ isFinanceV2: vi.fn(async () => false), get: vi.fn(async () => 0), getMany: vi.fn() }))
 vi.mock('@/lib/email', () => ({ sendEmail: vi.fn() }))

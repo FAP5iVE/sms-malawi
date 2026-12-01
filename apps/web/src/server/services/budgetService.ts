@@ -34,6 +34,7 @@
 
 import 'server-only'
 import { prisma } from '@/lib/prisma'
+import * as auditService from '@/server/services/auditService'
 import type { ExpenseCategory, Prisma } from '@prisma/client'
 import { FinancialError } from '@/server/lib/financialUnitOfWork'
 import type { CreateBudgetInput } from '@shared/schemas/finance'
@@ -52,17 +53,23 @@ export async function createBudget(data: CreateBudgetInput, actorUid: string) {
       )
     }
   }
-  return prisma.budget.create({
-    data: {
-      academicYear: data.academicYear,
-      term: data.term ?? null,              // nullable field — null not undefined
-      department: data.department,
-      category: data.category,
-      allocated: data.allocated,
-      description: data.description ?? null, // nullable field
-      budgetWindowId: data.budgetWindowId ?? null,
-      createdByUid: actorUid,
-    },
+  return prisma.$transaction(async (tx) => {
+    const budget = await tx.budget.create({
+      data: {
+        academicYear: data.academicYear,
+        term: data.term ?? null,              // nullable field — null not undefined
+        department: data.department,
+        category: data.category,
+        allocated: data.allocated,
+        description: data.description ?? null, // nullable field
+        budgetWindowId: data.budgetWindowId ?? null,
+        createdByUid: actorUid,
+      },
+    })
+    await auditService.recordFinancial(tx, {
+      action: 'finance.budget_created', entityType: 'Budget', entityId: budget.id, actorUid, after: budget,
+    })
+    return budget
   })
 }
 

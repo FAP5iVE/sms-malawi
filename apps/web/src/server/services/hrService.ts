@@ -70,7 +70,7 @@ import { sendEmail, getSchoolDisplayName } from '@/lib/email'
 import { generateTempPassword } from '@/lib/tempPassword'
 import { addDays, startOfDay, endOfDay } from 'date-fns'
 import * as auditService from '@/server/services/auditService'
-import { assertNotSelfReview } from '@/server/lib/selfReview'
+import { assertNotSelfReview, assertSegregation, resolvePerson } from '@/server/lib/selfReview'
 // [P1-08] Loan steps are claims inside one transaction.
 import { FinancialError, runFinancialTransaction, type IdempotencyContext } from '@/server/lib/financialUnitOfWork'
 import { add, sub, lt, isZero, round2, ZERO } from '@/lib/money'
@@ -254,12 +254,23 @@ export async function getSalaryStructure(id: string) {
 export async function upsertSalaryStructure(id: string, data: UpdateSalaryInput, actorUid: string, actorRole: string) {
   const staff = await prisma.staffProfile.findUnique({ where: { id }, select: { uid: true } })
   if (!staff) throw staffNotFound()
-  const result = await prisma.salaryStructure.upsert({
-    where:  { staffUid: staff.uid },
-    update: { baseSalary: data.baseSalary },
-    create: { staffUid: staff.uid, baseSalary: data.baseSalary },
+  const result = await prisma.$transaction(async (tx) => {
+    const before = await tx.salaryStructure.findUnique({
+      where: { staffUid: staff.uid }, select: { baseSalary: true },
+    })
+    const saved = await tx.salaryStructure.upsert({
+      where:  { staffUid: staff.uid },
+      update: { baseSalary: data.baseSalary },
+      create: { staffUid: staff.uid, baseSalary: data.baseSalary },
+    })
+    await auditService.recordFinancial(tx, {
+      action: 'finance.salary_structure_updated', entityType: 'SalaryStructure', entityId: saved.id,
+      actorUid, actorRole,
+      before: before ?? undefined, after: { staffId: id, baseSalary: data.baseSalary },
+    })
+    return saved
   })
-  await auditService.log({
+  await auditService.logAfterCommit({
     action:     'hr.salary.upsert',
     entityType: 'SalaryStructure',
     entityId:   result.id,
@@ -288,19 +299,27 @@ export async function listAllowances(id: string) {
 export async function addAllowance(id: string, data: CreateAllowanceInput, actorUid: string, actorRole: string) {
   const staff = await prisma.staffProfile.findUnique({ where: { id }, select: { uid: true } })
   if (!staff) throw staffNotFound()
-  const result = await prisma.staffAllowance.create({
-    data: {
-      staffUid:     staff.uid,
-      type:         data.type,
-      amount:       data.amount,
-      recurring:    data.recurring,
-      paidMonth:    data.recurring ? null : data.paidMonth,
-      paidYear:     data.recurring ? null : data.paidYear,
-      notes:        data.notes,
-      createdByUid: actorUid,
-    },
+  // [P1-11] An allowance is pay: it is saved with its financial audit row.
+  const result = await prisma.$transaction(async (tx) => {
+    const created = await tx.staffAllowance.create({
+      data: {
+        staffUid:     staff.uid,
+        type:         data.type,
+        amount:       data.amount,
+        recurring:    data.recurring,
+        paidMonth:    data.recurring ? null : data.paidMonth,
+        paidYear:     data.recurring ? null : data.paidYear,
+        notes:        data.notes,
+        createdByUid: actorUid,
+      },
+    })
+    await auditService.recordFinancial(tx, {
+      action: 'hr.allowance.create', entityType: 'StaffAllowance', entityId: created.id, actorUid, actorRole,
+      after: created,
+    })
+    return created
   })
-  await auditService.log({
+  await auditService.logAfterCommit({
     action: 'hr.allowance.create', entityType: 'StaffAllowance', entityId: result.id,
     actorUid, actorRole, metadata: { context: { staffId: id, type: data.type, amount: data.amount, recurring: data.recurring } },
   })
@@ -308,8 +327,14 @@ export async function addAllowance(id: string, data: CreateAllowanceInput, actor
 }
 
 export async function deleteAllowance(allowanceId: string, actorUid: string, actorRole: string) {
-  await prisma.staffAllowance.delete({ where: { id: allowanceId } })
-  await auditService.log({
+  await prisma.$transaction(async (tx) => {
+    const removed = await tx.staffAllowance.delete({ where: { id: allowanceId } })
+    await auditService.recordFinancial(tx, {
+      action: 'hr.allowance.delete', entityType: 'StaffAllowance', entityId: allowanceId, actorUid, actorRole,
+      before: removed,
+    })
+  })
+  await auditService.logAfterCommit({
     action: 'hr.allowance.delete', entityType: 'StaffAllowance', entityId: allowanceId, actorUid, actorRole,
   })
 }
@@ -1230,7 +1255,11 @@ function loanConflict(message: string, status?: string): FinancialError {
 
 const loanNotFound = () => new FinancialError('NOT_FOUND', 404, 'Loan not found.')
 
-export async function requestLoan(staffId: string, data: LoanRequestInput) {
+export async function requestLoan(
+  staffId: string,
+  data: LoanRequestInput,
+  actor?: { uid: string; role: string },
+) {
   // [PRODUCTION FIX 2026-07-28] No interest rate concept existed anywhere —
   // loans were interest-free by omission, not by design decision. Flat
   // (simple, non-compounding) interest applied once at request time:
@@ -1249,9 +1278,15 @@ export async function requestLoan(staffId: string, data: LoanRequestInput) {
       where: { staffId, status: { in: ['PENDING','APPROVED','DISBURSED','REPAYING'] } },
     })
     if (existing) throw loanConflict(ACTIVE_LOAN_MESSAGE)
-    return tx.staffLoan.create({
+    const created = await tx.staffLoan.create({
       data: { staffId, amount: data.amount, monthlyDeduction: data.monthlyDeduction, balance, reason: data.reason },
     })
+    await auditService.recordFinancial(tx, {
+      action: 'hr.loan_applied', entityType: 'StaffLoan', entityId: created.id,
+      actorUid: actor?.uid ?? `staff:${staffId}`, actorRole: actor?.role ?? 'staff', reason: data.reason,
+      after: { staffId, amount: data.amount, monthlyDeduction: data.monthlyDeduction, balance, status: 'PENDING' },
+    })
+    return created
   })
 }
 
@@ -1281,7 +1316,13 @@ export async function approveLoan(loanId: string, actorUid: string, options: Loa
         data: { status: 'APPROVED', approvedByUid: actorUid, approvedAt: new Date() },
       })
       if (claim.count !== 1) throw loanConflict('Only a pending loan can be approved.')
-      return tx.staffLoan.findUniqueOrThrow({ where: { id: loanId } })
+      const saved = await tx.staffLoan.findUniqueOrThrow({ where: { id: loanId } })
+      await auditService.recordFinancial(tx, {
+        action: 'hr.loan_approved', entityType: 'StaffLoan', entityId: loanId, actorUid,
+        actorRole: options.actorRole,
+        before: { status: 'PENDING' }, after: { status: 'APPROVED', staffId: loan.staffId, amount: saved.amount },
+      })
+      return saved
     })
   } catch (err) {
     // UQ-16: another loan of the same person became active at the same moment.
@@ -1289,7 +1330,7 @@ export async function approveLoan(loanId: string, actorUid: string, options: Loa
     throw err
   }
   if (!options.idempotency?.replayed) {
-    await auditService.log({
+    await auditService.logAfterCommit({
       action: 'hr.loan_approved', entityType: 'StaffLoan', entityId: loanId,
       actorUid, actorRole: options.actorRole ?? 'unknown',
       metadata: { context: { amount: Number(approved.amount) } },
@@ -1313,13 +1354,20 @@ export async function rejectLoan(loanId: string, actorUid: string, actorRole: st
   if (loan.status !== 'PENDING') throw loanConflict('Only a pending loan can be rejected.', loan.status)
   assertNotSelfReview(loan.staff.uid, actorUid, 'loan request')
   // [P1-08] Claim: a loan approved in the meantime stays approved.
-  const claim = await prisma.staffLoan.updateMany({
-    where: { id: loanId, status: 'PENDING' },
-    data:  { status: 'REJECTED' },
+  const updated = await prisma.$transaction(async (tx) => {
+    const claim = await tx.staffLoan.updateMany({
+      where: { id: loanId, status: 'PENDING' },
+      data:  { status: 'REJECTED' },
+    })
+    if (claim.count !== 1) throw loanConflict('Only a pending loan can be rejected.')
+    const saved = await tx.staffLoan.findUniqueOrThrow({ where: { id: loanId } })
+    await auditService.recordFinancial(tx, {
+      action: 'hr.loan_rejected', entityType: 'StaffLoan', entityId: loanId, actorUid, actorRole, reason,
+      before: { status: 'PENDING' }, after: { status: 'REJECTED' },
+    })
+    return saved
   })
-  if (claim.count !== 1) throw loanConflict('Only a pending loan can be rejected.')
-  const updated = await prisma.staffLoan.findUniqueOrThrow({ where: { id: loanId } })
-  await auditService.log({
+  await auditService.logAfterCommit({
     action:     'hr.loan_rejected',
     entityType: 'StaffLoan',
     entityId:   loanId,
@@ -1341,6 +1389,8 @@ export async function rejectLoan(loanId: string, actorUid: string, actorRole: st
 // [P1-08] (X-38) Who released the money is recorded, and the status and the
 // payroll deduction change together.
 export async function disburseLoan(loanId: string, actorUid: string, options: LoanActionOptions = {}) {
+  // [P1-10] With finance.v2.permissions on, the person releasing the money is neither the borrower nor the approver.
+  const segregate = await settingsService.isFinanceV2('permissions')
   const loan = await runFinancialTransaction({ actorUid, idempotency: options.idempotency }, async (tx) => {
     // [Issue 7] Money may only be released against an APPROVED loan. Without
     // this guard, finance could disburse a PENDING / REJECTED / already
@@ -1359,6 +1409,16 @@ export async function disburseLoan(loanId: string, actorUid: string, options: Lo
       where:   { id: loanId },
       include: { staff: { select: { uid: true } } },
     })
+    // A refusal here rolls the claim back with the transaction.
+    if (segregate) {
+      const actor = await resolvePerson(tx, actorUid)
+      assertSegregation('SoD-14', actor, { uid: disbursed.staff.uid, staffId: disbursed.staffId },
+        'You cannot disburse your own loan. Ask another authorised user.')
+      if (disbursed.approvedByUid) {
+        assertSegregation('SoD-05', actor, await resolvePerson(tx, disbursed.approvedByUid),
+          'You approved this loan, so another authorised user must disburse it.')
+      }
+    }
     const deduction = await tx.salaryStructure.updateMany({
       where: { staffUid: disbursed.staff.uid },
       data:  { monthlyLoanDeduction: disbursed.monthlyDeduction },
@@ -1366,11 +1426,20 @@ export async function disburseLoan(loanId: string, actorUid: string, options: Lo
     if (deduction.count === 0) {
       logger.warn({ event: 'loan.disbursed_no_salary_structure', loanId, staffUid: disbursed.staff.uid })
     }
+    await auditService.recordFinancial(tx, {
+      action: 'hr.loan_disbursed', entityType: 'StaffLoan', entityId: loanId, actorUid,
+      actorRole: options.actorRole,
+      before: { status: 'APPROVED' },
+      after: {
+        status: 'DISBURSED', staffId: disbursed.staffId, amount: disbursed.amount,
+        monthlyDeduction: disbursed.monthlyDeduction,
+      },
+    })
     return disbursed
   })
 
   if (!options.idempotency?.replayed) {
-    await auditService.log({
+    await auditService.logAfterCommit({
       action: 'hr.loan_disbursed', entityType: 'StaffLoan', entityId: loanId,
       actorUid, actorRole: options.actorRole ?? 'unknown',
       metadata: { context: { amount: Number(loan.amount) } },
@@ -1396,6 +1465,8 @@ export async function recordLoanRepayment(
   }
   // The monthly payroll run records repayments itself and passes no person.
   const actorUid = options.actorUid ?? 'system:payroll'
+  // [P1-13 review] A person recording money on their own loan (SoD-14). The payroll run is not a person.
+  const segregate = options.actorUid ? await settingsService.isFinanceV2('permissions') : false
   let settled = false
   const updated = await runFinancialTransaction({ actorUid, idempotency: options.idempotency }, async (tx) => {
     await tx.$queryRaw`SELECT "id" FROM "staff_loans" WHERE "id" = ${loanId} FOR UPDATE`
@@ -1404,6 +1475,10 @@ export async function recordLoanRepayment(
       include: { staff: { select: { uid: true } } },
     })
     if (!loan) throw loanNotFound()
+    if (segregate) {
+      assertSegregation('SoD-14', await resolvePerson(tx, actorUid), { uid: loan.staff.uid, staffId: loan.staffId },
+        'You cannot record repayments on your own loan. Ask another authorised user.')
+    }
     // [Issue 7] Repayments only make sense against a loan that has been paid out.
     if (loan.status !== 'DISBURSED' && loan.status !== 'REPAYING') {
       throw loanConflict('Repayments can only be recorded against a disbursed loan.', loan.status)
@@ -1426,11 +1501,18 @@ export async function recordLoanRepayment(
         data:  { monthlyLoanDeduction: 0 },
       })
     }
-    return tx.staffLoan.findUniqueOrThrow({ where: { id: loanId } })
+    const saved = await tx.staffLoan.findUniqueOrThrow({ where: { id: loanId } })
+    await auditService.recordFinancial(tx, {
+      action: 'hr.loan_repayment_recorded', entityType: 'StaffLoan', entityId: loanId, actorUid,
+      actorRole: options.actorRole,
+      before: { status: loan.status, balance: loan.balance, totalRepaid: loan.totalRepaid },
+      after: { status: settled ? 'SETTLED' : 'REPAYING', balance: newBalance, amount },
+    })
+    return saved
   })
 
   if (settled && !options.idempotency?.replayed) {
-    await auditService.log({
+    await auditService.logAfterCommit({
       action: 'hr.loan_settled', entityType: 'StaffLoan', entityId: loanId,
       actorUid, actorRole: options.actorRole ?? 'system',
     })

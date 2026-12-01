@@ -22,6 +22,7 @@ import { useMemo, useState } from 'react'
 import { useRouter } from 'next/navigation'
 import { useStudents } from '@/hooks/useStudents'
 import { useClasses } from '@/hooks/useClasses'
+import { useFinanceAccess } from '@/hooks/usePermissions'
 import {
   useFeeStructures,
   useFeeCommitments,
@@ -48,6 +49,8 @@ export function FinanceFeeStructureTab({ academicYear, term }: { academicYear: s
   const [classFilter, setClassFilter] = useState('')
   const [selectedStudentId, setSelectedStudentId] = useState<string | null>(null)
   const [showCommitmentsModal, setShowCommitmentsModal] = useState(false)
+  // [P1-10] Under finance.v2.permissions only roles that may change commitments get the button.
+  const canManageCommitments = useFinanceAccess().offers('feeCommitment.manage', true)
 
   const { data: classes = [] } = useClasses(academicYear)
   const { data: studentsData, isLoading: studentsLoading } = useStudents({
@@ -194,13 +197,15 @@ export function FinanceFeeStructureTab({ academicYear, term }: { academicYear: s
                     )}
                   </p>
                 </div>
-                <button
-                  type="button"
-                  onClick={() => setShowCommitmentsModal(true)}
-                  className="inline-flex items-center gap-1.5 border border-base rounded-lg px-3 py-2 text-sm font-medium text-body hover:bg-page min-h-11"
-                >
-                  <Pencil className="w-3.5 h-3.5" /> Edit Add-on Commitments
-                </button>
+                {canManageCommitments && (
+                  <button
+                    type="button"
+                    onClick={() => setShowCommitmentsModal(true)}
+                    className="inline-flex items-center gap-1.5 border border-base rounded-lg px-3 py-2 text-sm font-medium text-body hover:bg-page min-h-11"
+                  >
+                    <Pencil className="w-3.5 h-3.5" /> Edit Add-on Commitments
+                  </button>
+                )}
               </div>
             </div>
 

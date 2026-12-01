@@ -128,7 +128,9 @@ const NETWORK_ERROR_MESSAGE = 'Could not reach the server. Check your internet c
 export async function apiFetch<T>(
   path: string,
   options?: RequestInit,
-  tokenOverride?: string
+  tokenOverride?: string,
+  /** Sees the response that is being answered with (headers only; the body is read here). */
+  observe?: (res: Response) => void,
 ): Promise<T> {
   const url = buildApiUrl(path)
 
@@ -189,6 +191,7 @@ export async function apiFetch<T>(
           )
         }
 
+        observe?.(retryRes)
         return retryRes.json() as Promise<T>
       } catch (err) {
         if (err instanceof ApiError) throw err
@@ -208,6 +211,7 @@ export async function apiFetch<T>(
     )
   }
 
+  observe?.(res)
   return res.json() as Promise<T>
 }
 
@@ -283,20 +287,28 @@ export function isKeyReuseError(error: unknown): boolean {
   )
 }
 
+/** True when the server answered from an earlier request that used the same key instead of doing the work again. */
+export function isReplayResponse(res: Response): boolean {
+  return res.headers.get('Idempotent-Replay') === 'true' || res.headers.get('Idempotent-Replayed') === 'true'
+}
+
 /**
  * [P1-08] Send a money action under its idempotency key (see actionKeyFor). The key is released once the server
  * confirms, so the next action on the same record gets a new one; after a lost connection or a double click the same
- * key is sent again and the server answers with the first result.
+ * key is sent again and the server answers with the first result, which is reported as a ReplayedActionError.
  */
 export async function apiAction<T>(slot: string, path: string, init: RequestInit): Promise<T> {
   try {
+    let replayed = false
     const result = await apiFetch<T>(path, {
       ...init,
       headers: { ...(init.headers as Record<string, string> | undefined), 'Idempotency-Key': actionKeyFor(slot) },
-    })
+    }, undefined, (res) => { replayed = isReplayResponse(res) })
     releaseActionKey(slot)
+    if (replayed) throw new ReplayedActionError()
     return result
   } catch (err) {
+    if (err instanceof ReplayedActionError) throw err
     if (!isKeyReuseError(err)) throw err
     // An earlier attempt with different details DID go through.
     releaseActionKey(slot)
@@ -326,6 +338,19 @@ export class ApiError extends Error {
   ) {
     super(message)
     this.name = 'ApiError'
+  }
+}
+
+/**
+ * [P1-13 review] A money action the server had already done under this key. Reusing a key is how a lost answer is
+ * made safe, but a key that outlived its action would also swallow a NEW identical action and let the screen say
+ * "recorded" when nothing was. So a replay is never shown as a success: the key is released, the screen is refreshed
+ * (QueryProvider) and the person is told that nothing new was added. Sending again then starts a fresh action.
+ */
+export class ReplayedActionError extends ApiError {
+  constructor() {
+    super('This was already recorded earlier, so nothing new was added. The screen now shows what is on record.', 409)
+    this.name = 'ReplayedActionError'
   }
 }
 
@@ -390,6 +415,8 @@ export const queryKeys = {
   // ── Finances
   finances: {
     all: () => ['finances'] as const,
+    // [P1-10] Which finance permission rules are in force (finance.v2.permissions).
+    access: () => ['finances', 'access'] as const,
     summary: (year: string, term: number) =>
       ['finances', 'summary', year, term] as const,
     feeStructures: (year: string, studentId?: string, term?: number) =>

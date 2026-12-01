@@ -5,8 +5,74 @@ import {
   hasPermission,
   hasAllPermissions,
   hasAnyPermission,
+  canPassFinanceGate,
+  FINANCE_GATES,
+  type FinanceGate,
+  type FinanceGateRule,
   type Permission,
 } from '@shared/types/permissions'
+import { sendError } from '@/server/lib/sendError'
+
+// ─── FINANCE ACCESS [P1-10] ──────────────────────────────
+
+/** Marker on the middleware, read by the route-matrix test. */
+export const FINANCE_GATE_PROPERTY = 'financeGate'
+
+/**
+ * May this person do this finance action right now? Reads the
+ * `finance.v2.permissions` flag (see FINANCE_GATES). For checks made inside a
+ * handler or service; routes use requireFinancePermission().
+ * A failed flag read throws, so access is never granted by accident.
+ */
+export async function mayDoFinance(
+  user: { role: Parameters<typeof canPassFinanceGate>[1]['role']; superUser?: boolean | undefined },
+  gate: FinanceGate,
+): Promise<boolean> {
+  return canPassFinanceGate(gate, user, await financePermissionsV2())
+}
+
+/**
+ * The flag. settingsService is loaded on first use: it brings the database
+ * client with it, which the other gates in this file never need.
+ */
+async function financePermissionsV2(): Promise<boolean> {
+  const { isFinanceV2 } = await import('@/server/services/settingsService')
+  return isFinanceV2('permissions')
+}
+
+/**
+ * Express middleware for a finance route: the row of FINANCE_GATES decides.
+ * Must be placed after verifyAuth.
+ *
+ * @example
+ *   router.post('/payments', verifyAuth, requireFinancePermission('payment.record'), handler)
+ */
+export function requireFinancePermission(gate: FinanceGate) {
+  const check = async (req: Request, res: Response, next: NextFunction): Promise<void> => {
+    if (!req.user) {
+      res.status(401).json({ error: 'Not authenticated.' })
+      return
+    }
+    let permissionsV2: boolean
+    try {
+      permissionsV2 = await financePermissionsV2()
+    } catch (err: unknown) {
+      sendError(res, err, { tags: { module: 'finance-access', gate } })
+      return
+    }
+    if (!canPassFinanceGate(gate, req.user, permissionsV2)) {
+      const rule: FinanceGateRule = FINANCE_GATES[gate]
+      res.status(403).json({
+        error: 'You do not have permission to perform this action.',
+        ...(permissionsV2 ? { requiredAny: rule.permissions } : {}),
+        role: req.user.role,
+      })
+      return
+    }
+    next()
+  }
+  return Object.assign(check, { [FINANCE_GATE_PROPERTY]: gate })
+}
 
 // ─── SINGLE PERMISSION CHECK ─────────────────────────────
 

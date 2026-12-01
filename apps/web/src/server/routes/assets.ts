@@ -25,7 +25,7 @@
  */
 import { Router } from 'express'
 import { verifyAuth } from '@/lib/verifyAuth'
-import { requirePermission } from '@/server/middleware/verifyPermission'
+import { requirePermission, requireFinancePermission } from '@/server/middleware/verifyPermission'
 import { idempotent } from '@/server/middleware/idempotency'
 import { financialIdempotency, replayAwareStatus } from '@/server/lib/financialUnitOfWork'
 import { prisma } from '@/lib/prisma'
@@ -119,7 +119,7 @@ assetsRouter.get('/requests/:id/advances', verifyAuth, requirePermission('assets
     return res.json(await assetService.listAdvances({ assetRequestId: requestId }))
   })
 
-assetsRouter.post('/requests/:id/advances', verifyAuth, requirePermission('assets.manageAdvances'),
+assetsRouter.post('/requests/:id/advances', verifyAuth, requireFinancePermission('advance.record'),
   async (req, res) => {
     if (!req.user) return res.status(401).json({ error: 'Not authenticated.' })
     const requestId = getRequiredRouteParam(req.params.id)
@@ -129,7 +129,7 @@ assetsRouter.post('/requests/:id/advances', verifyAuth, requirePermission('asset
     return res.status(201).json(await assetService.recordAdvance(requestId, parsed.data, req.user.uid, req.user.role))
   })
 
-assetsRouter.patch('/advances/:id/reconcile', verifyAuth, requirePermission('assets.manageAdvances'), idempotent(),
+assetsRouter.patch('/advances/:id/reconcile', verifyAuth, requireFinancePermission('advance.reconcile'), idempotent(),
   async (req, res) => {
     if (!req.user) return res.status(401).json({ error: 'Not authenticated.' })
     const advanceId = getRequiredRouteParam(req.params.id)
@@ -147,7 +147,7 @@ assetsRouter.patch('/advances/:id/reconcile', verifyAuth, requirePermission('ass
     }
   })
 
-assetsRouter.patch('/advances/:id/write-off', verifyAuth, requirePermission('assets.manageAdvances'), idempotent(),
+assetsRouter.patch('/advances/:id/write-off', verifyAuth, requireFinancePermission('advance.writeOff'), idempotent(),
   async (req, res) => {
     if (!req.user) return res.status(401).json({ error: 'Not authenticated.' })
     const advanceId = getRequiredRouteParam(req.params.id)
@@ -250,4 +250,4 @@ assetsRouter.post('/assignments/:assignmentId/return', verifyAuth, requirePermis
     const parsed = ReturnAssetSchema.safeParse(req.body)
     if (!parsed.success) return res.status(400).json({ errors: parsed.error.flatten() })
     return res.json(await assetService.returnAsset(assignmentId, parsed.data, req.user.uid, req.user.role))
-  })
+  })

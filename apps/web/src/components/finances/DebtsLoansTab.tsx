@@ -17,7 +17,7 @@
 
 import Link from 'next/link'
 import { useDebts, useMarkExpensePaid } from '@/hooks/useFinances'
-import { usePermissions } from '@/hooks/usePermissions'
+import { usePermissions, useFinanceAccess } from '@/hooks/usePermissions'
 import { formatMWK } from '@shared/constants/malawi'
 import { format } from 'date-fns'
 import { Building2, Users, ArrowUpRight, Check, Loader2, AlertCircle } from 'lucide-react'
@@ -28,7 +28,8 @@ export function DebtsLoansTab() {
   const { data, isLoading, isError } = useDebts()
   const markPaid = useMarkExpensePaid()
   const { can } = usePermissions()
-  const canMarkPaid = can('finance.approveExpense')
+  // [P1-10] Under finance.v2.permissions paying belongs to Finance, not to the approver.
+  const canMarkPaid = useFinanceAccess().offers('expense.markPaid', can('finance.approveExpense'))
 
   const vendorDebts   = (data?.vendorDebts   ?? []) as ApiExpense[]
   const staffLoans    = (data?.staffLoans    ?? []) as ApiStaffLoan[]

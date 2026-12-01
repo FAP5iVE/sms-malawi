@@ -56,7 +56,7 @@ import { Router } from 'express'
 import { rateLimit } from '@/lib/ratelimit'
 import { boundedInt, REQUEST_LIMITS } from '@/lib/requestLimits'
 import { verifyAuth, requireRole } from '@/lib/verifyAuth'
-import { requirePermission, requireAnyPermission } from '@/server/middleware/verifyPermission'
+import { requirePermission, requireAnyPermission, requireFinancePermission } from '@/server/middleware/verifyPermission'
 import { hasPermission } from '@shared/types/permissions'
 import { CreateStaffSchema, UpdateStaffSchema, UpdateOwnDetailsSchema, TerminateStaffSchema, StaffResponsibilitySchema, LeaveRequestSchema, ReviewLeaveSchema, LoanRequestSchema, PerformanceNoteSchema, UpdateSalarySchema, CreateAllowanceSchema } from '@shared/schemas/hr'
 import * as hrService from '@/server/services/hrService'
@@ -158,7 +158,7 @@ hrRouter.get('/staff-picker', verifyAuth,
 // the Loans tab never received a loan list. (It also meant `finance`, which
 // this route allows but GET /:id does not, got a 403 instead.) Every
 // single-segment literal GET path must be registered before GET /:id.
-hrRouter.get('/loans', verifyAuth, requireRole(['admin', 'hr', 'finance', 'high_rank']),
+hrRouter.get('/loans', verifyAuth, requireFinancePermission('loan.list'),
   async (req, res) => {
     const { status } = req.query as { status?: string }
     return res.json(await hrService.listLoans(
@@ -276,7 +276,7 @@ hrRouter.get('/:id/salary', verifyAuth,
   })
 
 hrRouter.put('/:id/salary', verifyAuth,
-  requireAnyPermission(['hr.manageSalaryStructure', 'finance.manageSalaryStructure']),
+  requireFinancePermission('salaryStructure.manage'),
   async (req, res) => {
     const parsed = UpdateSalarySchema.safeParse(req.body)
     if (!parsed.success) return res.status(400).json({ errors: parsed.error.flatten() })
@@ -304,7 +304,7 @@ hrRouter.get('/:id/allowances', verifyAuth,
   })
 
 hrRouter.post('/:id/allowances', verifyAuth,
-  requireAnyPermission(['hr.manageSalaryStructure', 'finance.manageSalaryStructure']),
+  requireFinancePermission('salaryStructure.manage'),
   async (req, res) => {
     const parsed = CreateAllowanceSchema.safeParse(req.body)
     if (!parsed.success) return res.status(400).json({ errors: parsed.error.flatten() })
@@ -319,7 +319,7 @@ hrRouter.post('/:id/allowances', verifyAuth,
   })
 
 hrRouter.delete('/allowances/:allowanceId', verifyAuth,
-  requireAnyPermission(['hr.manageSalaryStructure', 'finance.manageSalaryStructure']),
+  requireFinancePermission('salaryStructure.manage'),
   async (req, res) => {
     try {
       await hrService.deleteAllowance(String(req.params.allowanceId), req.user!.uid, req.user!.role)
@@ -488,7 +488,8 @@ hrRouter.post('/loans/request', verifyAuth,
     const sp = await prisma.staffProfile.findFirst({ where: { uid: req.user!.uid }, select: { id: true } })
     if (!sp) return res.status(404).json({ error: 'Staff profile not found.' })
     try {
-      return res.status(201).json(await hrService.requestLoan(sp.id, parsed.data))
+      return res.status(201).json(await hrService.requestLoan(sp.id, parsed.data,
+        { uid: req.user!.uid, role: req.user!.role }))
     } catch (err) {
       return sendError(res, err, { tags: { module: 'hr', route: 'loan-request' } })
     }
@@ -501,11 +502,12 @@ hrRouter.post('/loans/request', verifyAuth,
 // codebase's own consistently-applied design (admin does not perform
 // // business operations — recording payments, entering marks, approving
 // loans — those belong to domain/senior-staff roles) rather than
-// perpetuating the one inconsistent exception. disburse/repay below are
-// intentionally left role-gated: no dedicated permission exists for
-// either action in the matrix, so there is no real mismatch to correct.
+// perpetuating the one inconsistent exception.
+// [P1-10] Approve, reject, disburse and repay are now rows of FINANCE_GATES;
+// with `finance.v2.permissions` on, disburse and repay need
+// finance.disburseLoan / finance.recordLoanRepayment (Finance only).
 // [P1-08] Approve, disburse and repay are claims: a step already taken answers 409. Each takes an Idempotency-Key.
-hrRouter.patch('/loans/:id/approve', verifyAuth, requirePermission('hr.approveLoan'), idempotent(),
+hrRouter.patch('/loans/:id/approve', verifyAuth, requireFinancePermission('loan.decide'), idempotent(),
   async (req, res) => {
     try {
       const idempotency = await financialIdempotency(req, 'hr.loan_approve')
@@ -519,7 +521,7 @@ hrRouter.patch('/loans/:id/approve', verifyAuth, requirePermission('hr.approveLo
 
 // [NEW — Approvals Hub] The missing half of loan review — the schema has a
 // REJECTED status but nothing could ever set it.
-hrRouter.patch('/loans/:id/reject', verifyAuth, requirePermission('hr.approveLoan'),
+hrRouter.patch('/loans/:id/reject', verifyAuth, requireFinancePermission('loan.decide'),
   async (req, res) => {
     const reason = typeof req.body?.reason === 'string' ? req.body.reason.trim().slice(0, 500) : ''
     if (!reason) return res.status(400).json({ error: 'A reason is required to reject a loan.' })
@@ -530,7 +532,7 @@ hrRouter.patch('/loans/:id/reject', verifyAuth, requirePermission('hr.approveLoa
     }
   })
 
-hrRouter.patch('/loans/:id/disburse', verifyAuth, requireRole(['admin','finance']), idempotent(),
+hrRouter.patch('/loans/:id/disburse', verifyAuth, requireFinancePermission('loan.disburse'), idempotent(),
   async (req, res) => {
     try {
       const idempotency = await financialIdempotency(req, 'hr.loan_disburse')
@@ -542,7 +544,7 @@ hrRouter.patch('/loans/:id/disburse', verifyAuth, requireRole(['admin','finance'
     }
   })
 
-hrRouter.patch('/loans/:id/repay', verifyAuth, requireRole(['admin','finance','hr']), idempotent(),
+hrRouter.patch('/loans/:id/repay', verifyAuth, requireFinancePermission('loan.recordRepayment'), idempotent(),
   async (req, res) => {
     const { amount } = req.body as { amount: number }
     if (!amount || amount <= 0) return res.status(400).json({ error: 'Valid amount required.' })

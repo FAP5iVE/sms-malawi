@@ -61,7 +61,7 @@ import { useSearchParams }  from 'next/navigation'
 import { RoleGuard }        from '@/components/shared/RoleGuard'
 import { ModuleSurface }    from '@/components/shared/ModuleSurface'
 import { useAuthStore }     from '@/store/authStore'
-import { usePermissions }   from '@/hooks/usePermissions'
+import { usePermissions, useFinanceAccess } from '@/hooks/usePermissions'
 import type { LeaveRequestInput } from '@shared/schemas/hr'
 import { LEAVE_TYPE_LABELS } from '@shared/types/settings'
 import type { LeaveTypeKey } from '@shared/types/settings'
@@ -908,10 +908,12 @@ function LoansTab({
   isHR:         boolean
   role:         string | null | undefined
 }) {
-  const canManage    = isHR || role === 'finance'
-  const canApprove   = role === 'admin' || role === 'hr'
-  const canDisburse  = role === 'admin' || role === 'finance'
-  const canRepay     = role === 'admin' || role === 'finance' || role === 'hr'
+  // [P1-10] With finance.v2.permissions off these are the role checks used before.
+  const finance      = useFinanceAccess()
+  const canManage    = finance.permissionsV2 ? finance.can('loan.list') : isHR || role === 'finance'
+  const canApprove   = finance.offers('loan.decide', role === 'admin' || role === 'hr')
+  const canDisburse  = finance.offers('loan.disburse', role === 'admin' || role === 'finance')
+  const canRepay     = finance.offers('loan.recordRepayment', role === 'admin' || role === 'finance' || role === 'hr')
 
   const [showRequestForm, setShowRequestForm] = useState(false)
   const [amount, setAmount]                   = useState('')

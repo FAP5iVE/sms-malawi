@@ -65,7 +65,7 @@ import {
 } from 'lucide-react'
 import { formatMWK } from '@shared/constants/malawi'
 import type { ApiPayrollRun, ApiPayslip } from '@shared/types/api'
-import { usePermissions } from '@/hooks/usePermissions'
+import { usePermissions, useFinanceAccess } from '@/hooks/usePermissions'
 import {
   usePayrollHistory, useRunWindowStatus, usePayrollRunDetail,
   useRunPayroll, useSubmitPayrollForApproval, useApprovePayrollRun,
@@ -214,12 +214,20 @@ function RollbackDialog({
 // without the two instances interfering with each other.
 // ─────────────────────────────────────────────────────────────────────────────
 
-function RunActions({ run, showInlineMessages = true }: { run: ApiPayrollRun; showInlineMessages?: boolean }) {
+/** Which payroll actions to offer. [P1-10] With finance.v2.permissions off: the permission checks used before. */
+function useRunPermissions(): RunPermissions {
   const { can } = usePermissions()
-  const canRun = can('finance.runPayroll')
-  const canApprove = can('finance.approvePayroll')
-  const canLock = can('finance.lockPayroll')
-  const canRollback = can('finance.rollbackPayroll')
+  const finance = useFinanceAccess()
+  return {
+    canRun: finance.offers('payroll.run', can('finance.runPayroll')),
+    canApprove: finance.offers('payroll.approve', can('finance.approvePayroll')),
+    canLock: finance.offers('payroll.lock', can('finance.lockPayroll')),
+    canRollback: finance.offers('payroll.rollback', can('finance.rollbackPayroll')),
+  }
+}
+
+function RunActions({ run, showInlineMessages = true }: { run: ApiPayrollRun; showInlineMessages?: boolean }) {
+  const { canRun, canApprove, canLock, canRollback } = useRunPermissions()
 
   const submitMutation = useSubmitPayrollForApproval()
   const approveMutation = useApprovePayrollRun()
@@ -438,8 +446,7 @@ function CurrentCycleCard({
   currentRun: ApiPayrollRun | undefined
   onInspect: () => void
 }) {
-  const { can } = usePermissions()
-  const canRun = can('finance.runPayroll')
+  const { canRun } = useRunPermissions()
 
   const { data: runWindow, isLoading: windowLoading } = useRunWindowStatus(CURRENT_MONTH, CURRENT_YEAR)
   const runMutation = useRunPayroll()
@@ -567,13 +574,7 @@ function CurrentCycleCard({
 const STATUS_OPTIONS = ['COMPLETED', 'PENDING_APPROVAL', 'APPROVED', 'LOCKED'] as const
 
 export function PayrollRunsTab() {
-  const { can } = usePermissions()
-  const perms: RunPermissions = {
-    canRun: can('finance.runPayroll'),
-    canApprove: can('finance.approvePayroll'),
-    canLock: can('finance.lockPayroll'),
-    canRollback: can('finance.rollbackPayroll'),
-  }
+  const perms = useRunPermissions()
 
   const [search, setSearch] = useState('')
   const [yearFilter, setYearFilter] = useState<'all' | number>(CURRENT_YEAR)

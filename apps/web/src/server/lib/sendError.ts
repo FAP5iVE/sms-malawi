@@ -117,9 +117,11 @@ export function sendError(res: Response, err: unknown, opts: SendErrorOptions = 
 }
 
 // [P1-06] Finance rule errors also carry a code the client can act on (plan Part 4 §1.4: { error, code, details }).
-// Only these two classes: other errors' `code` values (Prisma's, a provider's) are not for the client.
+// Only these classes: other errors' `code` values (Prisma's, a provider's) are not for the client.
+const RULE_ERRORS = ['FinancialError', 'LedgerError', 'SegregationError']
+
 function ruleFields(err: unknown): { code?: string; details?: unknown } {
-  if (!(err instanceof Error) || (err.name !== 'FinancialError' && err.name !== 'LedgerError')) return {}
+  if (!(err instanceof Error) || !RULE_ERRORS.includes(err.name)) return {}
   const { code, details } = err as Error & { code?: string; details?: unknown }
   return details === undefined ? { code } : { code, details }
 }

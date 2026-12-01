@@ -90,6 +90,19 @@ describe('schemas that use it', () => {
     ).toBe(false)
   })
 
+  it('RecordPaymentSchema rejects the same fee allocated twice, and accepts two different fees', () => {
+    const twice = RecordPaymentSchema.safeParse({
+      ...payment, amount: 200,
+      allocations: [{ lineItemId: 'li1', amount: 100 }, { lineItemId: 'li1', amount: 100 }],
+    })
+    expect(twice.success).toBe(false)
+    expect(twice.success ? '' : twice.error.issues[0]?.message).toMatch(/only once/)
+    expect(RecordPaymentSchema.safeParse({
+      ...payment, amount: 200,
+      allocations: [{ lineItemId: 'li1', amount: 100 }, { lineItemId: 'li2', amount: 100 }],
+    }).success).toBe(true)
+  })
+
   it('CreateExpenseSchema and CreateLibraryFineSchema reject sub-cent amounts', () => {
     const expense = {
       category: 'UTILITIES' as const, description: 'Power', amount: 10.999,

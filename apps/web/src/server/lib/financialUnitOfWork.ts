@@ -16,7 +16,8 @@
  * second payment. Nothing here retries by itself — only the client does, with the same key.
  *
  * Lock order (Part 4 §1.2): idempotency key → the aggregate row(s) in ascending id → child rows → ledger accounts
- * (accountingService.postEntry already takes those in ascending id).
+ * (accountingService.postEntry already takes those in ascending id) → LAST, the financial audit chain
+ * (auditService.recordFinancial, P1-11): it is school-wide and held until commit, so nothing is locked after it.
  */
 import 'server-only'
 import type { Prisma } from '@prisma/client'

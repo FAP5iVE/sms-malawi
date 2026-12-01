@@ -25,6 +25,7 @@ import { useSearchParams } from 'next/navigation'
 import { RoleGuard } from '@/components/shared/RoleGuard'
 import { ModuleSurface } from '@/components/shared/ModuleSurface'
 import { PermissionGuard } from '@/components/shared/PermissionGuard'
+import { usePermissions, useFinanceAccess } from '@/hooks/usePermissions'
 import { StatCard, StatCardGrid } from '@/components/shared/StatCard'
 import { StaffSelect } from '@/components/shared/StaffSelect'
 import {
@@ -1198,6 +1199,12 @@ function AdvancesPanel() {
   const [advancingRequestId, setAdvancingRequestId] = useState<string | null>(null)
   const reconcile = useReconcileAdvance()
   const writeOff = useWriteOffAdvance()
+  // [P1-10] With finance.v2.permissions off these are the permission checks used before.
+  const { can } = usePermissions()
+  const finance = useFinanceAccess()
+  const canRecord = finance.offers('advance.record', can('assets.manageAdvances'))
+  const canReconcile = finance.offers('advance.reconcile', can('assets.manageAdvances'))
+  const canWriteOff = finance.offers('advance.writeOff', can('assets.manageAdvances'))
 
   return (
     <div className="pb-2">
@@ -1205,7 +1212,8 @@ function AdvancesPanel() {
         Procurement advances
       </h2>
 
-      <PermissionGuard permission="assets.manageAdvances">
+      {canRecord && (
+        <>
         {approvedRequests && approvedRequests.length > 0 && (
           <div className="mb-4">
             <p className="text-xs font-semibold text-muted mb-2">Approved: awaiting procurement</p>
@@ -1234,7 +1242,8 @@ function AdvancesPanel() {
             </div>
           </div>
         )}
-      </PermissionGuard>
+        </>
+      )}
 
       <p className="text-xs font-semibold text-muted mb-2">Outstanding advances</p>
       <div className="space-y-2">
@@ -1255,26 +1264,30 @@ function AdvancesPanel() {
                 {new Date(a.advancedAt).toLocaleDateString()}
               </p>
             </div>
-            <PermissionGuard permission="assets.manageAdvances">
+            {(canReconcile || canWriteOff) && (
               <div className="flex items-center gap-3 shrink-0">
-                <button
-                  type="button"
-                  disabled={reconcile.isPending}
-                  onClick={() => reconcile.mutate({ id: a.id, data: {} })}
-                  className="text-tone-teal font-semibold min-h-11 px-1"
-                >
-                  Reconcile
-                </button>
-                <button
-                  type="button"
-                  disabled={writeOff.isPending}
-                  onClick={() => writeOff.mutate({ id: a.id, data: {} })}
-                  className="text-tone-coral font-semibold min-h-11 px-1"
-                >
-                  Write off
-                </button>
+                {canReconcile && (
+                  <button
+                    type="button"
+                    disabled={reconcile.isPending}
+                    onClick={() => reconcile.mutate({ id: a.id, data: {} })}
+                    className="text-tone-teal font-semibold min-h-11 px-1"
+                  >
+                    Reconcile
+                  </button>
+                )}
+                {canWriteOff && (
+                  <button
+                    type="button"
+                    disabled={writeOff.isPending}
+                    onClick={() => writeOff.mutate({ id: a.id, data: {} })}
+                    className="text-tone-coral font-semibold min-h-11 px-1"
+                  >
+                    Write off
+                  </button>
+                )}
               </div>
-            </PermissionGuard>
+            )}
           </div>
         ))}
       </div>
