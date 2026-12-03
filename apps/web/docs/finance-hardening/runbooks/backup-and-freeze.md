@@ -111,6 +111,29 @@ After the merge:
 - If the build failed on the migration, fix the cause, run `prisma migrate resolve --rolled-back 20261130090000_financial_audit_log` against production
   (`DIRECT_URL`) and redeploy. The previous code keeps working against the new schema; redeploying it needs no database change.
 
+## 2e. Merging P2-01 to P2-03 (`20261202090000_chart_of_accounts_v2`, `20261202100000_account_mappings`, `20261202110000_financial_accounts_registry`)
+
+Before the merge:
+1. The integration suite has passed on the test branch, including `chartOfAccounts.itest.ts`, `accountMappings.itest.ts` and `financialAccounts.itest.ts`.
+2. Do the rolled-back trial (§2) of all three on a branch of production data. They are additive: new columns with defaults, three new enums, new tables,
+   triggers and checks. M03 **inserts** accounts that do not exist (existing codes, names and balances are untouched) and backfills flags and sections on the rows
+   already there. M04 inserts 47 mapping rows. All three are safe to run twice. The previous code ignores the new columns and tables.
+3. **Check the trial for TRG-06 on real data:** it refuses a journal line on a heading, and only accounts the migration marks as headings are affected. If any
+   existing posting rule uses one of them, the trial will say so on the first post; none should.
+4. Do **not** switch on `finance.v2.accountsRegistry` as part of this merge. With it off, every posting uses the codes it always used and the chart, map and
+   registry can be read but not changed. Before switching it on: set `FINANCE_DATA_KEY` and `FINANCE_FINGERPRINT_KEY` in the host (`finance-data-key.md`),
+   and review the Posting map screen with Finance and High Rank.
+5. Nothing may delete from `financial_accounts` or change or delete `financial_account_revisions` (triggers refuse it). Test resets must not list them in a
+   DELETE; `TRUNCATE ... CASCADE` of `chart_of_accounts` or `financial_accounts` in a restore must be done knowingly.
+
+After the merge:
+- `_prisma_migrations` shows all three with `finished_at` set.
+- `SELECT count(*) FROM chart_of_accounts WHERE "statementSection" IS NULL` is 0; `SELECT count(*) FROM account_mappings WHERE status = 'ACTIVE'` is 47;
+  `SELECT count(*) FROM financial_providers` is 9; `financial_accounts` is empty.
+- Record one small payment: it posts to the same accounts as before.
+- If the build failed on a migration, fix the cause, run `prisma migrate resolve --rolled-back <folder>` against production (`DIRECT_URL`) and redeploy.
+  The previous code keeps working against the new schema.
+
 ## 3. Rolling a migration back
 
 Because migrations are additive, the first response to a problem is **to switch the module's flag off**

@@ -72,6 +72,7 @@ import type {
 } from '@shared/schemas/finance'
 import { generateReceipt } from '@/server/services/receiptService'
 import * as accountingService from '@/server/services/accountingService'
+import { createMappingResolver } from '@/server/services/accountMappingService'
 import * as financialRegister from '@/server/services/financialRegisterService'
 import { runFinancialTransaction, type IdempotencyContext } from '@/server/lib/financialUnitOfWork'
 import * as algolia from '@/server/services/algoliaService'
@@ -566,6 +567,7 @@ export async function recordPayment(
       where: { id: invoice.studentId },
       select: { firstName: true, lastName: true },
     })
+    const accounts = createMappingResolver(tx)
     const registered = await financialRegister.recordAndPost(
       tx,
       {
@@ -587,6 +589,10 @@ export async function recordPayment(
         studentName: student ? `${student.firstName} ${student.lastName}` : invoice.studentId,
         amount: data.amount,
         paymentRef: p.reference ?? p.id,
+      }, {
+        // [P2-02] Where the money goes comes from the posting map (1000 and 4000 until the map is changed).
+        cash: await accounts.code('ASSET.LEGACY_CASH'),
+        revenue: await accounts.code('REVENUE.FEE.TUITION'),
       }),
     )
     // [P1-11] Saved with the payment, or neither is.

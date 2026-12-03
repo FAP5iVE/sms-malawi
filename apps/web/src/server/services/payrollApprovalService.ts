@@ -79,6 +79,7 @@ import {
 } from '@/server/lib/financialUnitOfWork'
 // [P1-03] Exact deductions: the journal now balances to the cent with no tolerance.
 import { sub, gt, lt, isZero, toNumber, ZERO } from '@/lib/money'
+import { createMappingResolver } from '@/server/services/accountMappingService'
 import type { UserRole } from '@shared/types/roles'
 import type { PayrollRun, PayrollStatus, Prisma } from '@prisma/client'
 
@@ -300,6 +301,7 @@ export async function lock(
       const earlier = await tx.financialTransaction.count({
         where: { sourceType: 'PAYROLL_RUN', sourceId: runId, type: 'PAYROLL_RECOGNITION' },
       })
+      const accounts = createMappingResolver(tx)
       const registered = await financialRegister.recordAndPost(
         tx,
         {
@@ -321,16 +323,16 @@ export async function lock(
           lines: [
             ...(isZero(run.totalGross)
               ? []
-              : [{ accountCode: '5000', debit: grossPayroll, description: 'Gross staff salaries' }]),
+              : [{ accountCode: await accounts.code('EXPENSE.PAYROLL'), debit: grossPayroll, description: 'Gross staff salaries' }]),
             ...(isZero(run.totalNet)
               ? []
               : [{
-                  accountCode: '2100',
+                  accountCode: await accounts.code('LIAB.SALARIES'),
                   ...(lt(run.totalNet, ZERO) ? { debit: -netPayroll } : { credit: netPayroll }),
                   description: 'Net payroll payable',
                 }]),
             ...(gt(deductionsExact, ZERO)
-              ? [{ accountCode: '2000', credit: deductions, description: 'PAYE tax, pension, loans' }]
+              ? [{ accountCode: await accounts.code('LIAB.AP'), credit: deductions, description: 'PAYE tax, pension, loans' }]
               : []),
           ],
         },

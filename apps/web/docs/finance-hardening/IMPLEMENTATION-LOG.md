@@ -639,6 +639,93 @@ With `finance.v2.permissions` **off** (as now), nothing should look different ex
    person cannot submit and lock one payroll run; the borrower cannot record a repayment on their own loan.
 8. Settings, Finance: save a change; the audit entry is written with it. A change that fails changes nothing.
 
+## Phase P2: Chart of accounts and the payment-accounts registry
+
+All of P2-01 to P2-03 is in one commit by the owner's instruction (no commit between sub-phases). Branch `finance-hardening/p2-01-to-p2-03`, **not pushed**.
+Everything below is **written and unit-tested; the integration suite, the Prisma type check and the screens in a browser have not been run.**
+
+### P2-01 Chart of accounts v2  (2026-12-02)
+What was done:
+- Migration `20261202090000_chart_of_accounts_v2`: enum `StatementSection`; columns `isSystem`, `isPostable`, `parentId`, `statementSection`, `deactivatedAt`;
+  the 46 accounts of Part 3 §5.1 inserted only where missing (existing accounts keep their names and balances) and backfilled; TRG-06 refuses a journal line on
+  a heading (`LEDGER_ACCOUNT_NOT_POSTABLE`); checks: no own parent, deactivated-consistent (added **after** the backfill, see "Found by running it").
+- `packages/shared/constants/chartOfAccounts.ts` is the one list (chart, ranges, posting-map keys). `chartOfAccountsSeed.test.ts` parses the migration SQL and
+  fails if SQL and TypeScript disagree.
+- `chartOfAccountsService`: list, get, create, update, deactivate, reactivate. A system account cannot be renamed, retyped or switched off; switching off needs
+  zero balance, no draft lines, no active child, no ACTIVE or PENDING mapping, no live payment account. Codes in the cash, bank, mobile-money and clearing
+  ranges belong to the registry (P2-03).
+- `accountingService` refuses postings to a heading (`ACCOUNT_NOT_POSTABLE`) or a switched-off account (`ACCOUNT_INACTIVE`); `voidEntry` is allowed to use a
+  switched-off account (it reverses history).
+- Routes `/finance-ledger/chart…`; Settings → Finance → "Chart of accounts" screen.
+Decisions: I-61, I-62.
+
+### P2-02 Posting map  (2026-12-02)
+What was done:
+- Migration `20261202100000_account_mappings`: enum `AccountMappingStatus`, table `account_mappings`, the 47 initial ACTIVE rows (the codes the application
+  always used), UQ-22 (one ACTIVE and at most one PENDING per key, partial unique indexes), a history trigger (no delete; key and account never change; a
+  decided row never goes back to PENDING), and `fee_structures."revenueMappingKey"` (nullable, format-checked).
+- `accountMappingService`: `createMappingResolver(tx)` (flag off: legacy codes, **no database read**; flag on: the ACTIVE mapping, `NOT_CONFIGURED` if missing
+  or unusable); propose and decide (SoD-13 for everyone, claim-then-act, supersede first).
+- `expenseApprovalService`, `libraryWorkflowService`, `payrollApprovalService` and `feeService` ask the resolver for their accounts instead of constants.
+  `postingRecoveryService` is **unchanged** (it still names the legacy codes).
+- Routes `/finance-ledger/mappings…`; Settings → Finance → "Posting map" screen. A fee structure can name its revenue key.
+Decisions: I-63, I-64.
+
+### P2-03 Payment-accounts registry (backend)  (2026-12-03)
+What was done:
+- Migration `20261202110000_financial_accounts_registry`: enums `FinancialAccountCategory`, `FinancialAccountStatus`, `FinancialAccountUse`; tables
+  `financial_providers` (9 suggested names), `financial_accounts`, `financial_account_revisions`. The database holds: the code `FA-001…` (counter `FA`, given
+  on insert, never changes, nor does the category); UQ-20 (one ledger account per payment account); UQ-21 (one live registration per number, partial unique index
+  on the fingerprint); a live account has an approver who is not the creator; a bank or wallet account past draft has its number; TRG-08 (no delete); TRG-09
+  (the ledger account is an ASSET that takes postings); TRG-10 (the ledger link cannot move once the ledger account has lines); an archived account is read-only;
+  revisions are append-only.
+- `lib/fieldCrypto.ts`: AES-256-GCM (`FINANCE_DATA_KEY`, optional `FINANCE_DATA_KEY_PREVIOUS`), keyed fingerprint (`FINANCE_FINGERPRINT_KEY`), number
+  normalisation and masking. A missing key means NOT_CONFIGURED, never plain text. Runbook: `runbooks/finance-data-key.md`.
+- `financialAccountService`: create (with its ledger account, or an existing free asset account), edit, submit, approve or send back, deactivate, activate,
+  archive (with blockers), pending changes, revisions, masked reads, the audited details call, duplicate pre-check, and the selectable list.
+- Routes at `/finances/financial-accounts…` (own file `routes/financeAccounts.ts`), all writes need `finance.v2.accountsRegistry`.
+- `.env.example` has the three new settings. `assertRegistryOn` moved into `accountMappingService` and is shared by both routers.
+- No screen yet: the registry screens are P2-04, and the payment forms do not use `/selectable` yet (P2-05).
+Decisions: I-65 to I-72.
+
+### P2-01 to P2-03 files and verification  (2026-12-03)
+Files: migrations `20261202090000_chart_of_accounts_v2`, `20261202100000_account_mappings`, `20261202110000_financial_accounts_registry`; `prisma/schema.prisma`;
+`packages/shared` (`constants/chartOfAccounts` new, `schemas/finance`, `types/permissions`); services `chartOfAccountsService`, `accountMappingService`,
+`financialAccountService` (new), `accountingService`, `expenseApprovalService`, `libraryWorkflowService`, `payrollApprovalService`, `feeService`;
+`lib/fieldCrypto` (new), `lib/financialUnitOfWork` (3 error codes), `lib/api-app`; routes `financeLedger`, `financeAccounts` (new), `finances`; hook
+`useFinanceLedger`; screens `ChartOfAccounts`, `PostingMap`, `FinanceSettings`; regenerated `docs/security/endpoint-inventory.md`; tests (new: `chartOfAccountsService`
+32, `chartOfAccountsSeed` 11, `accountMappingService` 26, `financialAccountService` 43, `fieldCrypto` 17, and three `.itest.ts` files; updated: `financeAccess`,
+`accountingService`, `feeService.money`, `harness.ts` comment); these documents.
+Verification (2026-12-03):
+- Unit: **32 failed, 2425 passed (2457)** with the throwaway config. The failing tests are **exactly the same names** as the baseline (13 files); no new failure.
+  (Before P2: 32 failed, 2291 passed.)
+- Local Postgres 16: all 41 migrations apply in order to a fresh database; the three P2 migrations apply **twice** without error; every rule in the P2-03
+  list above was provoked and refused with its own message (also the self-parent, deactivated-consistent, TRG-06 and the mapping history rules for P2-01 and P2-02),
+  and a legacy database with real rows kept every name and balance. Every column of the six touched models in `schema.prisma` matches the database.
+- `tsc`: only the missing-Prisma-type noise (no generated client here) plus one `accountMappingService.ts(183)` line that follows from it; the Vercel build is the
+  real type check. eslint clean on the new and changed files under `apps/web`.
+- Mutation check on the service tests: removing the duplicate pre-check makes `refuses the same number…` fail; the tests do catch regressions.
+- **Not run:** the three integration suites (owner), `prisma validate` / `format` / `migrate diff` (engine blocked), the migration on a Neon branch, the screens in
+  a browser, `docs:security` through its own script (the script file is not in this checkout; the same renderers were run and the two files rewritten),
+  a real deployment with `FINANCE_DATA_KEY` set.
+- Found by running it: M03 first added the deactivated-consistent check before the backfill, which failed on rows already switched off. Fixed by adding it after.
+  While designing archive, the "live account has an approver" check refused archiving a draft that was never approved; it now allows ARCHIVED.
+  The type check found that the update schema inherited a required `displayName`, which would have refused every edit that did not repeat it; fixed.
+
+### Screen check list for the owner  (P2-01 to P2-03)
+With `finance.v2.accountsRegistry` **off** (as now), nothing should look different, except that Settings → Finance has two new items.
+1. Settings → Finance → Chart of accounts: the list shows the 46 accounts; headings are marked; nothing can be edited while the registry flag is off (it says why).
+2. Settings → Finance → Posting map: 47 keys, each pointing at the account the application always used.
+3. Record a payment, an expense payment and a payroll run exactly as before: same accounts, same amounts.
+4. Switch the flag on **in the preview only**: add an account to the chart, propose a map change as one Finance person, approve it as a High Rank person (the same
+   person cannot), post an expense and see it land in the new account; then try to post with a key whose account you switched off and read the refusal.
+5. Registry API (no screen until P2-04): with the flag on and `FINANCE_DATA_KEY` set, create a bank account, submit it, approve it as someone else, and read
+   `/api/finances/financial-accounts/selectable?use=RECEIVE_STUDENT_PAYMENTS`. The number shows as `••••1234`; only `/details` shows it in full.
+
 ### Next in order
+P2-04 (registry screens) and P2-05 (payment forms use `/selectable`) follow on the owner's instruction. Before merging P2: run the integration suite, the rolled-back
+trial of the three new migrations on a Neon branch (runbook §2e), set `FINANCE_DATA_KEY` and `FINANCE_FINGERPRINT_KEY` in the host (runbook `finance-data-key.md`).
+
+### Earlier "Next in order" (end of P1)
 P1 is complete in code. What is left is on the owner: run the integration suite, the rolled-back trial of `20261130090000_financial_audit_log` (the only
 migration new since `main`; runbook §2d), the screen check above, then merge. P2 starts only on the owner's instruction.

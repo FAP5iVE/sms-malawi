@@ -53,6 +53,12 @@ vi.mock('@/server/services/algoliaService', () => ({ updateInvoice: vi.fn() }))
 vi.mock('@/server/services/studentService', () => ({ resolveStudentFromUid: vi.fn() }))
 vi.mock('@/server/services/notificationService', () => ({ getSchoolBranding: vi.fn() }))
 vi.mock('@/server/services/settingsService', () => ({}))
+// [P2-02] The posting map resolver: with the registry off it answers with the codes the payment always used.
+vi.mock('@/server/services/accountMappingService', () => ({
+  createMappingResolver: () => ({
+    code: async (key: string) => (({ 'ASSET.LEGACY_CASH': '1000', 'REVENUE.FEE.TUITION': '4000' }) as Record<string, string>)[key],
+  }),
+}))
 vi.mock('@/server/services/invoiceNumberService', () => ({ withInvoiceNumber: vi.fn() }))
 vi.mock('@/server/services/analytics/financeLogic', () => ({ summariseInvoices: vi.fn() }))
 vi.mock('@/server/services/reporting/kpi', () => ({ daysBetween: vi.fn() }))
@@ -275,6 +281,7 @@ describe('recordPayment', () => {
     await recordPayment(input() as never, 'uid1', 'finance')
     expect(accountingService.paymentPostingPlan).toHaveBeenCalledWith(
       expect.objectContaining({ invoiceId: 'inv1', amount: 500, studentName: 'A B' }),
+      { cash: '1000', revenue: '4000' }, // [P2-02] resolved from the posting map; the old codes until it is changed
     )
     expect(financialRegister.recordAndPost).toHaveBeenCalledWith(
       h.tx,

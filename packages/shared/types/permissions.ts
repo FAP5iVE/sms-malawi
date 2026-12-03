@@ -1806,6 +1806,21 @@ export const FINANCE_GATES = {
   'financeReport.view':    { permissions: ['finance.viewReports'], before: roles('admin', 'high_rank', 'finance') },
   'financeConfig.manage':  { permissions: ['settings.manageFinanceConfig'], before: roles('admin', 'finance') },
 
+  // [P2] Chart of accounts, posting map and payment-accounts registry (plan Part 5 §1.3). These screens and routes are
+  // new in P2: with `finance.v2.permissions` off they stay as narrow as the old finance roles (`before`).
+  'chart.view':            { permissions: ['finance.viewLedger'], before: roles('admin', 'high_rank', 'finance') },
+  'chart.manage':          { permissions: ['finance.manageChartOfAccounts'], before: roles('admin', 'finance') },
+  'mapping.view':          { permissions: ['finance.viewLedger'], before: roles('admin', 'high_rank', 'finance') },
+  'mapping.propose':       { permissions: ['finance.manageAccountMappings'], before: roles('admin', 'finance') },
+  'mapping.decide':        { permissions: ['finance.approveAccountMappings'], before: roles('admin', 'high_rank') },
+  'financialAccount.view': { permissions: ['finance.viewFinancialAccounts'], before: roles('admin', 'high_rank', 'finance') },
+  'financialAccount.viewDetails': { permissions: ['finance.viewFinancialAccountDetails'], before: roles('admin', 'high_rank', 'finance') },
+  'financialAccount.manage':  { permissions: ['finance.manageFinancialAccounts'], before: roles('admin', 'finance') },
+  'financialAccount.approve': { permissions: ['finance.approveFinancialAccounts'], before: roles('admin', 'high_rank') },
+  // The pick-list a payment screen reads: anyone who may take a payment or pay an expense may list the accounts
+  // that are open for it (numbers masked).
+  'financialAccount.select': { permissions: ['finance.recordPayment', 'finance.recordExpensePayment', 'finance.viewFinancialAccounts'], before: roles('admin', 'high_rank', 'finance') },
+
   // Payroll and staff loans
   'payroll.view':          unchanged('finance.viewPayrollRuns'),
   'payroll.run':           unchanged('finance.runPayroll'),

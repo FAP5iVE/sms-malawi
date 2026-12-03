@@ -29,21 +29,12 @@ import {
   FinancialError, runFinancialTransaction, type FinancialTx, type IdempotencyContext,
 } from '@/server/lib/financialUnitOfWork'
 import { gt, toNumber, ZERO } from '@/lib/money'
+import { createMappingResolver, expenseKeyForCategory } from '@/server/services/accountMappingService'
 
-// [R9] Maps each ExpenseCategory to the chart-of-accounts expense code
-// accountingService.seedChartOfAccounts() seeds. LIBRARY and TRANSPORT
-// have no dedicated seeded account — mapped to 5900 Miscellaneous Expense
-// rather than adding new accounts, since this phase makes no change to
-// accountingService.ts's own ledger logic (the seeded chart is untouched).
-const EXPENSE_CATEGORY_ACCOUNT: Record<string, string> = {
-  SALARIES: '5000',
-  UTILITIES: '5100',
-  MAINTENANCE: '5200',
-  PROCUREMENT: '5300',
-  LIBRARY: '5900',
-  TRANSPORT: '5900',
-  MISCELLANEOUS: '5900',
-}
+// [P2-02] The expense account is no longer a table in this file. Each ExpenseCategory names a posting-map key
+// (`expenseKeyForCategory`: EXPENSE.CATEGORY.UTILITIES, …) and the map says which account it points to. At the start
+// the map holds exactly what this file used to: SALARIES 5000, UTILITIES 5100, MAINTENANCE 5200, PROCUREMENT 5300, and
+// 5900 for LIBRARY, TRANSPORT and MISCELLANEOUS. While `finance.v2.accountsRegistry` is off those codes are used as is.
 
 function alreadyDecided(status: string): FinancialError {
   return new FinancialError(
@@ -116,6 +107,7 @@ export async function approveExpense(
       let registerId: string | undefined
       if (gt(approved.amount, ZERO)) {
         const amount = toNumber(approved.amount)
+        const accounts = createMappingResolver(tx)
         const registered = await financialRegister.recordAndPost(
           tx,
           {
@@ -138,13 +130,13 @@ export async function approveExpense(
             description: `Expense approved — ${approved.description} (${approved.category})`,
             lines: [
               {
-                accountCode: EXPENSE_CATEGORY_ACCOUNT[approved.category] ?? '5900',
+                accountCode: await accounts.code(expenseKeyForCategory(approved.category)),
                 debit: amount,
                 description: approved.description,
               },
               paidImmediately
-                ? { accountCode: '1000', credit: amount, description: 'Cash paid for expense' }
-                : { accountCode: '2000', credit: amount, description: `Owed — ${approved.description}` },
+                ? { accountCode: await accounts.code('ASSET.LEGACY_CASH'), credit: amount, description: 'Cash paid for expense' }
+                : { accountCode: await accounts.code('LIAB.AP'), credit: amount, description: `Owed — ${approved.description}` },
             ],
           },
         )
@@ -227,6 +219,7 @@ export async function markExpensePaid(
       let registerId: string | undefined
       if (gt(current.amount, ZERO)) {
         const amount = toNumber(current.amount)
+        const accounts = createMappingResolver(tx)
         const registered = await financialRegister.recordAndPost(
           tx,
           {
@@ -246,8 +239,8 @@ export async function markExpensePaid(
             reference: `EXP-PAY-${id.slice(-8).toUpperCase()}`,
             description: `Payable settled — ${current.description}`,
             lines: [
-              { accountCode: '2000', debit: amount, description: 'Clear payable' },
-              { accountCode: '1000', credit: amount, description: 'Cash paid' },
+              { accountCode: await accounts.code('LIAB.AP'), debit: amount, description: 'Clear payable' },
+              { accountCode: await accounts.code('ASSET.LEGACY_CASH'), credit: amount, description: 'Cash paid' },
             ],
           },
         )

@@ -14,18 +14,19 @@ Read it all before touching code. `IMPLEMENTATION-LOG.md` and `DECISIONS.md` are
 > Implement P1-10 to P1-13 with their test files, one task and one commit at a time, then test all of P1 thoroughly at the end.
 > Commit and push to that branch. Never push or merge to main. Use the connected Neon database only as the guide describes, and do not change production.
 
-## 1. Where things stand (2026-12-02)
+## 1. Where things stand (2026-12-03)
 
 | Item | State |
 |---|---|
-| `main` | `c3272b7` (includes P1-07 to P1-09 and the Vercel build fix). |
-| P1-10 to P1-13 | Branch `finance-hardening/p1-06-to-p1-13`, **one commit, not pushed, not merged.** New migration `20261130090000_financial_audit_log`. |
-| Integration suite | **Never shown green for P1-02 to P1-13.** Written, not run. |
-| Neon trial (rolled back) | Done for P1-05 only. |
-| Independent review | Done for P1-05, and for P1-06 to P1-13 (2026-12-02; findings 1, 2, 3 and 5 fixed, finding 4 is P3-04 and P3-05). |
-| Screens in a browser | Not tried for P1-06 to P1-13. The log has a check list. |
+| `main` | `e2facf8` (P1 complete and merged). |
+| P2-01 to P2-03 | Branch `finance-hardening/p2-01-to-p2-03`, **one commit, not pushed, not merged.** New migrations `20261202090000_chart_of_accounts_v2`, `20261202100000_account_mappings`, `20261202110000_financial_accounts_registry`. |
+| Integration suite | **Never shown green for P1-02 onward, nor for P2.** Written, not run. |
+| Neon trial (rolled back) | Done for P1-05 only. P2 migrations were applied twice on a local Postgres 16 only. |
+| Screens in a browser | Not tried for P1-06 onward or for the P2 screens (chart, posting map). The log has check lists. |
+| Needed before using the registry | `FINANCE_DATA_KEY` (and `FINANCE_FINGERPRINT_KEY`) set in the host: `runbooks/finance-data-key.md`. |
+| Next | P2-04 registry screens, P2-05 payment forms use `/selectable`, then the rest of P2, only on the owner's instruction. |
 
-Next numbers: implementer decision **I-61**; migration folder timestamps after `20261130090000`.
+Next numbers: implementer decision **I-73**; migration folder timestamps after `20261202110000`.
 
 ## 2. The owner's instructions (standing)
 

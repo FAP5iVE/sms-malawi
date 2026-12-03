@@ -96,6 +96,8 @@ import { applicationsRouter }  from '@/server/routes/applications'
 import { assignmentsRouter }   from '@/server/routes/assignments'
 import { attendanceRouter }    from '@/server/routes/attendance'
 import { financesRouter }      from '@/server/routes/finances'
+import { financeAccountsRouter } from '@/server/routes/financeAccounts'
+import { financeLedgerRouter } from '@/server/routes/financeLedger'
 import { payrollRouter }       from '@/server/routes/payroll'
 import { examsRouter }         from '@/server/routes/exams'
 import { announcementsRouter } from '@/server/routes/announcements'
@@ -239,7 +241,10 @@ export function createApiApp() {
   app.use('/applications',    applicationsRouter)
   app.use('/assignments',     assignmentsRouter)
   app.use('/attendance',      attendanceRouter)
+  // [P2-03] The payment-accounts registry. Registered before /finances so its paths are not caught there.
+  app.use('/finances/financial-accounts', financeAccountsRouter)
   app.use('/finances',        financesRouter)
+  app.use('/finance-ledger',  financeLedgerRouter) // [P2-01] chart of accounts, [P2-02] posting map
   app.use('/payroll',         payrollRouter)
   app.use('/exams',           examsRouter)
   app.use('/announcements',   announcementsRouter)

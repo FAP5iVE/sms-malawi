@@ -8,9 +8,9 @@ Every server entry point, extracted from source by `test/security/endpointInvent
 
 | Measure | Count |
 |---|---:|
-| Express endpoints (mounted under `/api`) | 639 |
-| — mutations (non-GET) | 300 |
-| — with a role/permission gate | 550 (270 mutations) |
+| Express endpoints (mounted under `/api`) | 665 |
+| — mutations (non-GET) | 315 |
+| — with a role/permission gate | 576 (285 mutations) |
 | — signed-in only, with a declared policy | 64 |
 | — public (no identity) | 25 |
 | — declared `cron-or-admin` | 1 |
@@ -92,6 +92,8 @@ A student token passes `verifyAuth`; any mutation that is reachable without a ga
 | `budget.view` | admin, high_rank, finance | high_rank, finance | `finance.viewBudget` |
 | `budgetWindow.manage` | high_rank, finance | high_rank, finance | `finance.manageBudgetWindows` |
 | `budgetWindow.view` | high_rank, finance, academic, hr | high_rank, finance, academic, hr | `finance.viewBudget`, `procurement.createRequisition` |
+| `chart.manage` | admin, finance | finance | `finance.manageChartOfAccounts` |
+| `chart.view` | admin, high_rank, finance | high_rank, finance | `finance.viewLedger` |
 | `controlCentre.view` | admin, high_rank, finance | admin, high_rank, finance | `finance.viewControlCentre` |
 | `credit.view` | admin, high_rank, finance, student | high_rank, finance, student (own) | `finance.viewPayments` |
 | `exception.resolve` | high_rank, finance | high_rank, finance | `finance.resolveExceptions` |
@@ -107,6 +109,11 @@ A student token passes `verifyAuth`; any mutation that is reachable without a ga
 | `feeStructure.view` | admin, high_rank, finance, student | high_rank, finance, student (own) | `finance.viewFeeStructures` |
 | `financeConfig.manage` | admin, finance | finance | `settings.manageFinanceConfig` |
 | `financeReport.view` | admin, high_rank, finance | high_rank, finance | `finance.viewReports` |
+| `financialAccount.approve` | admin, high_rank | high_rank | `finance.approveFinancialAccounts` |
+| `financialAccount.manage` | admin, finance | finance | `finance.manageFinancialAccounts` |
+| `financialAccount.select` | admin, high_rank, finance | high_rank, finance | `finance.recordPayment`, `finance.recordExpensePayment`, `finance.viewFinancialAccounts` |
+| `financialAccount.view` | admin, high_rank, finance | high_rank, finance | `finance.viewFinancialAccounts` |
+| `financialAccount.viewDetails` | admin, high_rank, finance | high_rank, finance | `finance.viewFinancialAccountDetails` |
 | `fineWaiver.decide` | library | high_rank | `finance.approveFineWaiver` |
 | `fineWaiver.list` | library | high_rank, finance, library | `finance.viewLibraryFines` |
 | `fineWaiver.requestForOthers` | library | library | `library.requestFineWaiver` |
@@ -131,6 +138,9 @@ A student token passes `verifyAuth`; any mutation that is reachable without a ga
 | `loan.disburse` | admin, finance | finance | `finance.disburseLoan` |
 | `loan.list` | admin, high_rank, finance, hr | high_rank, finance, hr | `hr.approveLoan`, `finance.disburseLoan`, `finance.recordLoanRepayment` |
 | `loan.recordRepayment` | admin, finance, hr | finance | `finance.recordLoanRepayment` |
+| `mapping.decide` | admin, high_rank | high_rank | `finance.approveAccountMappings` |
+| `mapping.propose` | admin, finance | finance | `finance.manageAccountMappings` |
+| `mapping.view` | admin, high_rank, finance | high_rank, finance | `finance.viewLedger` |
 | `payment.record` | admin, finance | finance | `finance.recordPayment` |
 | `payroll.approve` | high_rank | high_rank | `finance.approvePayroll` |
 | `payroll.lock` | finance | finance | `finance.lockPayroll` |
@@ -409,6 +419,42 @@ Columns: **Client IDs** = path params plus `body` / `query` when the handler rea
 |  | GET | `/api/exams/results/:studentId` | signed-in user | object-checked | :studentId, query |
 |  | GET | `/api/exams/results/:studentId/class-standing` | signed-in user | object-checked | :studentId, query |
 | ● | POST | `/api/exams/transcript` | `requireRole([admin, exam_officer])` |  | body |
+
+### financeAccounts
+
+| M | Method | Path | Access | Declared policy | Client IDs |
+|:-:|---|---|---|---|---|
+|  | GET | `/api/finances/financial-accounts` | `requireFinancePermission(financialAccount.view)` |  | query |
+| ● | POST | `/api/finances/financial-accounts` | `requireFinancePermission(financialAccount.manage)` |  | body |
+|  | GET | `/api/finances/financial-accounts/:id` | `requireFinancePermission(financialAccount.view)` |  | :id |
+| ● | PATCH | `/api/finances/financial-accounts/:id` | `requireFinancePermission(financialAccount.manage)` |  | :id, body |
+| ● | POST | `/api/finances/financial-accounts/:id/activate` | `requireFinancePermission(financialAccount.approve)` |  | :id, body |
+| ● | POST | `/api/finances/financial-accounts/:id/archive` | `requireFinancePermission(financialAccount.approve)` |  | :id, body |
+| ● | POST | `/api/finances/financial-accounts/:id/deactivate` | `requireFinancePermission(financialAccount.manage)` |  | :id, body |
+| ● | POST | `/api/finances/financial-accounts/:id/decision` | `requireFinancePermission(financialAccount.approve)` |  | :id, body |
+|  | GET | `/api/finances/financial-accounts/:id/details` | `requireFinancePermission(financialAccount.viewDetails)` |  | :id |
+| ● | POST | `/api/finances/financial-accounts/:id/pending-change/decision` | `requireFinancePermission(financialAccount.approve)` |  | :id, body |
+|  | GET | `/api/finances/financial-accounts/:id/revisions` | `requireFinancePermission(financialAccount.view)` |  | :id |
+| ● | POST | `/api/finances/financial-accounts/:id/submit` | `requireFinancePermission(financialAccount.manage)` |  | :id |
+| ● | POST | `/api/finances/financial-accounts/check-duplicate` | `requireFinancePermission(financialAccount.manage)` |  | body |
+|  | GET | `/api/finances/financial-accounts/providers` | `requireFinancePermission(financialAccount.view)` |  | query |
+|  | GET | `/api/finances/financial-accounts/selectable` | `requireFinancePermission(financialAccount.select)` |  | query |
+
+### financeLedger
+
+| M | Method | Path | Access | Declared policy | Client IDs |
+|:-:|---|---|---|---|---|
+|  | GET | `/api/finance-ledger/chart` | `requireFinancePermission(chart.view)` |  | query |
+| ● | POST | `/api/finance-ledger/chart` | `requireFinancePermission(chart.manage)` |  | body |
+|  | GET | `/api/finance-ledger/chart/:id` | `requireFinancePermission(chart.view)` |  | :id |
+| ● | PATCH | `/api/finance-ledger/chart/:id` | `requireFinancePermission(chart.manage)` |  | :id, body |
+| ● | POST | `/api/finance-ledger/chart/:id/deactivate` | `requireFinancePermission(chart.manage)` |  | :id, body |
+| ● | POST | `/api/finance-ledger/chart/:id/reactivate` | `requireFinancePermission(chart.manage)` |  | :id, body |
+|  | GET | `/api/finance-ledger/mappings` | `requireFinancePermission(mapping.view)` |  | — |
+|  | GET | `/api/finance-ledger/mappings/:key/candidates` | `requireFinancePermission(mapping.view)` |  | :key |
+|  | GET | `/api/finance-ledger/mappings/:key/history` | `requireFinancePermission(mapping.view)` |  | :key |
+| ● | POST | `/api/finance-ledger/mappings/proposals` | `requireFinancePermission(mapping.propose)` |  | body |
+| ● | POST | `/api/finance-ledger/mappings/proposals/:id/decision` | `requireFinancePermission(mapping.decide)` |  | :id, body |
 
 ### finances
 

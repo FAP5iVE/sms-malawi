@@ -149,7 +149,10 @@ export interface TestDb {
   teardown: () => Promise<void>
 }
 
-/** Snapshot of the seeded chart (mirrors accountingService DEFAULT_ACCOUNTS; chart v2 arrives in P2-01). */
+/**
+ * Snapshot of the original fifteen accounts. [P2-01] Migration M03 inserts the rest of chart v2 into the template,
+ * so `seed()` only matters for a database built without it.
+ */
 const SEED_CHART = [
   { code: '1000', name: 'Cash / Bank',           type: 'ASSET',     category: 'Current Assets' },
   { code: '1100', name: 'Accounts Receivable',   type: 'ASSET',     category: 'Current Assets' },

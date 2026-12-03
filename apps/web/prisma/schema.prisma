@@ -601,6 +601,9 @@ model FeeStructure {
   academicYear String
   term         Int?                              // null = applies to all terms
   isActive     Boolean      @default(true)        // false = archived (see header note above)
+  // [P2-02] The revenue key this fee posts to (e.g. "REVENUE.FEE.TRANSPORT"). Empty = the key of its category.
+  // Nothing reads it before P3. CHECK in migration 20261202100000_account_mappings.
+  revenueMappingKey String?
   commitments  StudentFeeCommitment[]
   createdAt    DateTime     @default(now())
   updatedAt    DateTime     @updatedAt
@@ -1075,6 +1078,20 @@ enum AccountType {
   EXPENSE
 }
 
+// [P2-01] Where an account is reported. The posting map (P2-02) uses it to say which accounts a key may point to.
+enum StatementSection {
+  CURRENT_ASSET
+  NON_CURRENT_ASSET
+  CURRENT_LIABILITY
+  NON_CURRENT_LIABILITY
+  EQUITY
+  OPERATING_REVENUE
+  OTHER_REVENUE
+  CONTRA_REVENUE
+  OPERATING_EXPENSE
+  OTHER_EXPENSE
+}
+
 model ChartOfAccount {
   id           String       @id @default(cuid())
   code         String       @unique   // e.g. "1000" Cash, "4000" Fee Revenue
@@ -1083,12 +1100,177 @@ model ChartOfAccount {
   category     String?      // sub-group label e.g. "Current Assets"
   isActive     Boolean      @default(true)
   balance      Decimal      @db.Decimal(14, 2) @default(0)
+  // [P2-01] Chart v2 (migration 20261202090000_chart_of_accounts_v2).
+  isSystem         Boolean           @default(false) // wired into the posting rules: no rename, retype or switch-off by hand
+  isPostable       Boolean           @default(true)  // false = heading; TRG-06 refuses a journal line on it
+  parentId         String?
+  parent           ChartOfAccount?   @relation("ChartOfAccountTree", fields: [parentId], references: [id])
+  children         ChartOfAccount[]  @relation("ChartOfAccountTree")
+  statementSection StatementSection?
+  deactivatedAt    DateTime?
   createdAt    DateTime     @default(now())
   updatedAt    DateTime     @updatedAt
   lines        JournalLine[]
+  mappings     AccountMapping[]
+  financialAccount FinancialAccount?  // [P2-03] at most one payment account per ledger account (UQ-20)
 
   @@index([type, isActive])
+  @@index([parentId])
+  @@index([statementSection])
   @@map("chart_of_accounts")
+}
+
+// [P2-02] The posting map (plan D-13, Part 3 §5.2; migration 20261202100000_account_mappings). A posting rule names a
+// key, and this table says which ledger account the key points to. Exactly one ACTIVE row per key and at most one
+// PENDING proposal per key (partial unique indexes, UQ-22); rows are never deleted and their key and account never
+// change (trigger MAPPING_HISTORY).
+enum AccountMappingStatus {
+  ACTIVE
+  PENDING
+  REJECTED
+  SUPERSEDED
+}
+
+model AccountMapping {
+  id             String               @id @default(cuid())
+  key            String
+  accountId      String
+  account        ChartOfAccount       @relation(fields: [accountId], references: [id])
+  status         AccountMappingStatus
+  proposedByUid  String
+  proposedAt     DateTime             @default(now())
+  proposalReason String?
+  decidedByUid   String?
+  decidedAt      DateTime?
+  decisionNote   String?
+  effectiveFrom  DateTime?
+  createdAt      DateTime             @default(now())
+  updatedAt      DateTime             @updatedAt
+
+  @@index([key, status])
+  @@index([accountId])
+  @@map("account_mappings")
+}
+
+// [P2-03] The payment-accounts registry (plan D-03, D-06; migration 20261202110000_financial_accounts_registry).
+// The school's bank, mobile-money, cash and clearing accounts as data. The ledger balance is the ledger account's balance
+// (there is no balance column here). The database holds: the code (FA-001…) given on insert and fixed, one ledger
+// account per payment account (UQ-20), one live account per number (UQ-21, on the keyed fingerprint), an approver who is
+// not the creator, no delete (TRG-08), an asset+postable ledger account (TRG-09), and a ledger link that is fixed once the
+// ledger account has postings (TRG-10). An account number is stored encrypted (lib/fieldCrypto.ts).
+enum FinancialAccountCategory {
+  BANK
+  MOBILE_MONEY
+  CASH
+  CLEARING
+}
+
+enum FinancialAccountStatus {
+  DRAFT
+  ACTIVE
+  INACTIVE
+  ARCHIVED
+}
+
+enum FinancialAccountUse {
+  RECEIVE_STUDENT_PAYMENTS
+  RECEIVE_FINES
+  RECEIVE_SPONSOR_FUNDS
+  PAY_EXPENSES
+  PAY_SUPPLIERS
+  PAY_PAYROLL
+  PAY_STATUTORY
+  DISBURSE_LOANS
+  TRANSFERS
+  REFUNDS
+}
+
+// Suggestions for the provider field only; a person may type any other name.
+model FinancialProvider {
+  id          String                   @id @default(cuid())
+  name        String
+  category    FinancialAccountCategory
+  isActive    Boolean                  @default(true)
+  isSuggested Boolean                  @default(true)
+  createdAt   DateTime                 @default(now())
+  updatedAt   DateTime                 @updatedAt
+  accounts    FinancialAccount[]
+
+  @@unique([name, category])
+  @@map("financial_providers")
+}
+
+model FinancialAccount {
+  id                     String                   @id @default(cuid())
+  accountCode            String                   @unique @default("")  // FA-001…, given by a trigger on insert
+  category               FinancialAccountCategory
+  displayName            String
+  providerName           String?
+  providerId             String?
+  provider               FinancialProvider?       @relation(fields: [providerId], references: [id])
+  registeredName         String?
+  accountNumberEnc       String?                  // AES-256-GCM token; never leaves the server in clear except via the audited details route
+  accountNumberLast4     String?
+  accountFingerprint     String?                  // keyed HMAC of the normalised number; UQ-21 is a partial unique index in the migration
+  branch                 String?
+  custodianStaffId       String?
+  custodian              StaffProfile?            @relation("FinancialAccountCustodian", fields: [custodianStaffId], references: [id])
+  location               String?
+  currency               String                   @default("MWK")
+  purpose                String?
+  description            String?
+  supportedMethods       PaymentMethod[]
+  allowedUses            FinancialAccountUse[]
+  ledgerAccountId        String                   @unique  // UQ-20
+  ledgerAccount          ChartOfAccount           @relation(fields: [ledgerAccountId], references: [id])
+  settlementAccountId    String?
+  settlementAccount      FinancialAccount?        @relation("FinancialAccountSettlement", fields: [settlementAccountId], references: [id])
+  settlesFrom            FinancialAccount[]       @relation("FinancialAccountSettlement")
+  settlementDelayDays    Int?
+  expectedFeeRule        Json?
+  requiresReconciliation Boolean                  @default(true)
+  status                 FinancialAccountStatus   @default(DRAFT)
+  openingBalanceDate     DateTime?
+  openingEntryId         String?
+  createdByUid           String
+  submittedByUid         String?
+  submittedAt            DateTime?
+  approvedByUid          String?
+  approvedAt             DateTime?
+  deactivatedByUid       String?
+  deactivatedAt          DateTime?
+  deactivationReason     String?
+  archivedByUid          String?
+  archivedAt             DateTime?
+  pendingChange          Json?
+  pendingChangeByUid     String?
+  pendingChangeAt        DateTime?
+  pendingChangeReason    String?
+  version                Int                      @default(1)
+  createdAt              DateTime                 @default(now())
+  updatedAt              DateTime                 @updatedAt
+  revisions              FinancialAccountRevision[]
+
+  @@index([category, status])
+  @@index([status])
+  @@index([settlementAccountId])
+  @@map("financial_accounts")
+}
+
+// Append-only history of every creation and change (the database refuses UPDATE and DELETE).
+model FinancialAccountRevision {
+  id            String           @id @default(cuid())
+  accountId     String
+  account       FinancialAccount @relation(fields: [accountId], references: [id])
+  version       Int
+  action        String
+  changedFields Json             @default("{}")
+  changedByUid  String
+  reason        String?
+  createdAt     DateTime         @default(now())
+
+  @@unique([accountId, version])
+  @@map("financial_account_revisions")
 }
 
 // [P1-05] Journal model (plan A1-DEL, D-12; spec Part 3 §3). The database enforces what this schema cannot say:
@@ -1821,6 +2003,7 @@ model StaffProfile {
   assetAssignments    AssetAssignment[]
   departmentRef       Department?    @relation(fields: [departmentId], references: [id])
   custodianOfRooms    Room[]         @relation("RoomCustodian")
+  custodianOfFinancialAccounts FinancialAccount[] @relation("FinancialAccountCustodian")
   createdAt           DateTime       @default(now())
   updatedAt           DateTime       @updatedAt
 

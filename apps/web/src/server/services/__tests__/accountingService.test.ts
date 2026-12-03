@@ -156,3 +156,49 @@ describe('accountingService.createJournalEntry [P1-05]', () => {
     expect(mp.journalEntry.create.mock.calls[0]![0].data.entryKind).toBe('REVERSAL')
   })
 })
+
+// [P2-01] A heading takes no postings; a switched-off account takes no new ones, except to reverse an older posting.
+describe('accountingService.createJournalEntry: chart v2 account rules', () => {
+  const lines = [
+    { accountCode: '1001', debit: 100, credit: 0 },
+    { accountCode: '4001', debit: 0, credit: 100 },
+  ]
+  const input = { reference: 'R-1', description: 'x', entryDate, actorUid: 'uid-1', lines }
+
+  beforeEach(() => {
+    vi.clearAllMocks()
+    mp.journalEntry.create.mockResolvedValue({ id: 'je-1' })
+  })
+
+  it('refuses a heading account', async () => {
+    mp.chartOfAccount.findMany.mockResolvedValue([
+      { id: 'a', code: '1001', isPostable: false, isActive: true },
+      { id: 'b', code: '4001', isPostable: true, isActive: true },
+    ])
+    await expect(accounting.createJournalEntry(input)).rejects.toMatchObject({ code: 'ACCOUNT_NOT_POSTABLE', status: 422 })
+    expect(mp.journalEntry.create).not.toHaveBeenCalled()
+  })
+
+  it('refuses a switched-off account', async () => {
+    mp.chartOfAccount.findMany.mockResolvedValue([
+      { id: 'a', code: '1001', isPostable: true, isActive: true },
+      { id: 'b', code: '4001', isPostable: true, isActive: false },
+    ])
+    await expect(accounting.createJournalEntry(input)).rejects.toMatchObject({ code: 'ACCOUNT_INACTIVE', status: 422 })
+    expect(mp.journalEntry.create).not.toHaveBeenCalled()
+  })
+
+  it('lets a reversal use a switched-off account, but never a heading', async () => {
+    mp.chartOfAccount.findMany.mockResolvedValue([
+      { id: 'a', code: '1001', isPostable: true, isActive: false },
+      { id: 'b', code: '4001', isPostable: true, isActive: true },
+    ])
+    await expect(accounting.createJournalEntry({ ...input, allowInactiveAccounts: true })).resolves.toBe('je-1')
+
+    mp.chartOfAccount.findMany.mockResolvedValue([
+      { id: 'a', code: '1001', isPostable: false, isActive: false },
+      { id: 'b', code: '4001', isPostable: true, isActive: true },
+    ])
+    await expect(accounting.createJournalEntry({ ...input, allowInactiveAccounts: true })).rejects.toMatchObject({ code: 'ACCOUNT_NOT_POSTABLE' })
+  })
+})

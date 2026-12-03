@@ -258,6 +258,8 @@ financesRouter.post(
             academicYear: parsed.data.academicYear,
             ...(parsed.data.term != null ? { term: parsed.data.term } : {}),
             ...(parsed.data.classId ? { classId: parsed.data.classId } : {}),
+            // [P2-02] The revenue key this fee posts to; empty means the key of its category. Read from P3.
+            ...(parsed.data.revenueMappingKey ? { revenueMappingKey: parsed.data.revenueMappingKey } : {}),
           },
         })
         await auditService.recordFinancial(tx, {

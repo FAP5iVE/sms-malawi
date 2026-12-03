@@ -28,7 +28,8 @@ const gateOf = (e: ExpressEndpoint): FinanceGate | null => {
 }
 
 /** Finance routes: the whole of these two routers … */
-const WHOLE_ROUTERS = /^\/api\/(finances|payroll)(\/|$)/
+// [P2] finance-ledger (chart of accounts, posting map) and finance-accounts (payment-accounts registry) are finance routers too.
+const WHOLE_ROUTERS = /^\/api\/(finances|payroll|finance-ledger|finance-accounts)(\/|$)/
 /** … except these, which act on the caller's own record or name no data. */
 const SELF_SERVICE = new Set([
   'GET /api/finances/access',
@@ -118,7 +119,10 @@ describe('with finance.v2.permissions on', () => {
     expect((await ask(gate, { uid: 'u', role: 'high_rank' })).status).toBe(403)
   })
 
-  it.each<FinanceGate>(['expense.approve', 'expense.reject', 'payroll.approve', 'loan.decide', 'fineWaiver.decide', 'advance.writeOff'])(
+  it.each<FinanceGate>([
+    'expense.approve', 'expense.reject', 'payroll.approve', 'loan.decide', 'fineWaiver.decide', 'advance.writeOff',
+    'mapping.decide', 'financialAccount.approve',
+  ])(
     'Finance cannot decide its own work: %s',
     async (gate) => {
       expect((await ask(gate, { uid: 'u', role: 'finance' })).status).toBe(403)

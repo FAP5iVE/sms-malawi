@@ -12,6 +12,8 @@ import { apiFetch }            from '@/lib/api-client'
 import { useAuthStore }        from '@/store/authStore'
 import { useFinanceAccess }    from '@/hooks/usePermissions'
 import { FeatureRollout }      from '@/components/settings/finance/FeatureRollout'
+import { ChartOfAccounts }     from '@/components/settings/finance/ChartOfAccounts'
+import { PostingMap }          from '@/components/settings/finance/PostingMap'
 import type { PayeBracket }    from '@shared/types/settings'
 
 const inputCls = 'w-full min-h-[44px] border border-base rounded-xl px-3 py-2.5 text-sm bg-page text-body focus:outline-none focus:ring-2 focus:ring-brand-teal/25'
@@ -248,7 +250,7 @@ function FinanceGeneralSettings() {
   )
 }
 
-type FinanceSection = 'general' | 'rollout'
+type FinanceSection = 'general' | 'chart' | 'postingMap' | 'rollout'
 
 /**
  * Settings → Finance. Gains an internal sub-navigation (Finance Hardening
@@ -256,6 +258,8 @@ type FinanceSection = 'general' | 'rollout'
  * adds its own entry when its screen ships.
  *   General          — admin, finance (its API is admin/finance only). [P1-10] Under
  *                      finance.v2.permissions Admin reads it and only Finance saves.
+ *   Chart of Accounts — [P2-01] admin, high_rank and finance read; Finance changes it.
+ *   Posting Map      — [P2-02] same readers; Finance proposes, High Rank approves (never the proposer).
  *   Feature rollout  — admin (read-only), finance (proposes), high_rank (approves)
  */
 export function FinanceSettings() {
@@ -263,8 +267,14 @@ export function FinanceSettings() {
   const superUser = useAuthStore((s) => s.superUser)
 
   const showGeneral = superUser || role === 'admin' || role === 'finance'
+  // [P2-01] Whoever may read the ledger sees the chart. The server refuses anyone else.
+  const finance = useFinanceAccess()
+  const showChart = finance.can('chart.view')
+  const showMap = finance.can('mapping.view') // [P2-02]
   const sections: { id: FinanceSection; label: string }[] = [
     ...(showGeneral ? [{ id: 'general' as const, label: 'General' }] : []),
+    ...(showChart ? [{ id: 'chart' as const, label: 'Chart of Accounts' }] : []),
+    ...(showMap ? [{ id: 'postingMap' as const, label: 'Posting Map' }] : []),
     { id: 'rollout' as const, label: 'Feature rollout' },
   ]
   const [picked, setPicked] = useState<FinanceSection | null>(null)
@@ -292,7 +302,7 @@ export function FinanceSettings() {
           ))}
         </div>
       )}
-      {active === 'general' ? <FinanceGeneralSettings /> : <FeatureRollout />}
+      {active === 'general' ? <FinanceGeneralSettings /> : active === 'chart' ? <ChartOfAccounts /> : active === 'postingMap' ? <PostingMap /> : <FeatureRollout />}
     </div>
   )
 }

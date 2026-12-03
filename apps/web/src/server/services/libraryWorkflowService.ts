@@ -63,6 +63,7 @@ import {
 import * as financialRegister from '@/server/services/financialRegisterService'
 import * as auditService from '@/server/services/auditService'
 import { gt, toNumber, ZERO } from '@/lib/money'
+import { createMappingResolver } from '@/server/services/accountMappingService'
 
 // ─────────────────────────────────────────────────────────────────────────────
 // RESOURCE RECOMMENDATIONS
@@ -338,6 +339,7 @@ export async function payLibraryFine(
         : current.staffId
           ? { partyType: 'STAFF' as const, partyId: current.staffId }
           : {}
+      const accounts = createMappingResolver(tx)
       registered = await financialRegister.recordAndPost(
         tx,
         {
@@ -357,8 +359,8 @@ export async function payLibraryFine(
           reference:   `LIB-${fineId.slice(-8).toUpperCase()}`,
           description: `Library fine paid — ${current.bookTitle} (${current.reason})`,
           lines: [
-            { accountCode: '1000', debit: amount, description: 'Cash received' },
-            { accountCode: '4300', credit: amount, description: 'Library fine revenue' },
+            { accountCode: await accounts.code('ASSET.LEGACY_CASH'), debit: amount, description: 'Cash received' },
+            { accountCode: await accounts.code('REVENUE.LIBRARY_FINE'), credit: amount, description: 'Library fine revenue' },
           ],
         },
       )

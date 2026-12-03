@@ -38,6 +38,7 @@
  */
 import { z } from 'zod'
 import { SPONSOR_TYPES } from '../constants/malawi/demographics'
+import { ACCOUNT_CODE_PATTERN, ACCOUNT_MAPPING_KEYS, LEDGER_ACCOUNT_TYPES, STATEMENT_SECTIONS } from '../constants/chartOfAccounts'
 
 // ─── MONEY INPUT ──────────────────────────────────────────
 // [CHANGE TYPE]: ADDITION. Finance Hardening Plan P1-01 (X-15, D-11).
@@ -114,6 +115,11 @@ export const FeeCommitmentStatusSchema = z.enum(['COMMITTED', 'WAIVED'])
 // billing schedule. `code` is validated as uppercase-alnum-plus-hyphen so
 // it reads consistently in tables ("TUI-01") regardless of how it was
 // typed.
+/** The revenue keys a fee item may name (P2-02: FeeStructure.revenueMappingKey). */
+export const FeeRevenueMappingKeySchema = z.enum(
+  ACCOUNT_MAPPING_KEYS.filter((k) => k.startsWith('REVENUE.FEE.')) as [string, ...string[]],
+)
+
 export const CreateFeeStructureSchema = z.object({
   name: z.string().min(1),
   code: z
@@ -130,6 +136,8 @@ export const CreateFeeStructureSchema = z.object({
   classId: z.string().optional(),
   academicYear: z.string().regex(/^\d{4}\/\d{4}$/),
   term: z.number().int().min(1).max(3).optional(),
+  // [P2-02] Empty = the revenue key of the category. Read from P3.
+  revenueMappingKey: FeeRevenueMappingKeySchema.nullable().optional(),
 })
 
 // Partial update — every field optional, plus the archive/restore toggle.
@@ -155,6 +163,7 @@ export const UpdateFeeStructureSchema = z.object({
   classId: z.string().nullable().optional(),
   term: z.number().int().min(1).max(3).nullable().optional(),
   isActive: z.boolean().optional(),
+  revenueMappingKey: FeeRevenueMappingKeySchema.nullable().optional(),
 })
 
 // ─── STUDENT FEE COMMITMENTS (enrolled add-ons) ──────────
@@ -354,6 +363,165 @@ export const ResolvePostingExceptionSchema = z.object({
   accept: z.boolean().optional(),
 })
 
+// ─── CHART OF ACCOUNTS  [P2-01] ──────────────────────────
+export const LedgerAccountTypeSchema = z.enum(LEDGER_ACCOUNT_TYPES)
+export const StatementSectionSchema  = z.enum(STATEMENT_SECTIONS)
+
+export const ChartAccountQuerySchema = z.object({
+  type:            LedgerAccountTypeSchema.optional(),
+  section:         StatementSectionSchema.optional(),
+  includeInactive: z.enum(['true', 'false']).optional(),
+  search:          z.string().trim().max(60).optional(),
+})
+
+export const CreateChartAccountSchema = z.object({
+  code:             z.string().trim().regex(ACCOUNT_CODE_PATTERN, 'An account code is four digits, starting 1 to 5.'),
+  name:             z.string().trim().min(1, 'Give the account a name.').max(120),
+  type:             LedgerAccountTypeSchema,
+  statementSection: StatementSectionSchema,
+  category:         z.string().trim().max(80).nullable().optional(),
+  isPostable:       z.boolean().optional(),
+  parentId:         z.string().trim().min(1).nullable().optional(),
+})
+
+export const UpdateChartAccountSchema = z.object({
+  name:             z.string().trim().min(1).max(120).optional(),
+  category:         z.string().trim().max(80).nullable().optional(),
+  statementSection: StatementSectionSchema.optional(),
+  isPostable:       z.boolean().optional(),
+  parentId:         z.string().trim().min(1).nullable().optional(),
+})
+
+export const ChartAccountReasonSchema = z.object({
+  reason: z.string().trim().min(1, 'Say why.').max(500),
+})
+
+// ─── POSTING MAP  [P2-02] ────────────────────────────────
+export const AccountMappingKeySchema = z.enum(ACCOUNT_MAPPING_KEYS as [string, ...string[]])
+
+export const ProposeAccountMappingSchema = z.object({
+  key:       AccountMappingKeySchema,
+  accountId: z.string().trim().min(1, 'Choose an account.'),
+  reason:    z.string().trim().min(1, 'Say why the map should change.').max(500),
+})
+
+export const DecideAccountMappingSchema = z.object({
+  decision: z.enum(['APPROVE', 'REJECT']),
+  note:     z.string().trim().max(500).optional(),
+}).refine((v) => v.decision === 'APPROVE' || (v.note ?? '').length > 0, {
+  message: 'Say why the change is rejected.',
+  path: ['note'],
+})
+
+// ─── PAYMENT ACCOUNTS REGISTRY  [P2-03] ──────────────────
+export const FINANCIAL_ACCOUNT_CATEGORIES = ['BANK', 'MOBILE_MONEY', 'CASH', 'CLEARING'] as const
+export const FinancialAccountCategorySchema = z.enum(FINANCIAL_ACCOUNT_CATEGORIES)
+
+export const FINANCIAL_ACCOUNT_STATUSES = ['DRAFT', 'ACTIVE', 'INACTIVE', 'ARCHIVED'] as const
+export const FinancialAccountStatusSchema = z.enum(FINANCIAL_ACCOUNT_STATUSES)
+
+export const FINANCIAL_ACCOUNT_USES = [
+  'RECEIVE_STUDENT_PAYMENTS', 'RECEIVE_FINES', 'RECEIVE_SPONSOR_FUNDS', 'PAY_EXPENSES', 'PAY_SUPPLIERS',
+  'PAY_PAYROLL', 'PAY_STATUTORY', 'DISBURSE_LOANS', 'TRANSFERS', 'REFUNDS',
+] as const
+export const FinancialAccountUseSchema = z.enum(FINANCIAL_ACCOUNT_USES)
+
+/** What each kind of account can take or pay out. A tick-box list on the form is limited to these. */
+export const METHODS_BY_FINANCIAL_CATEGORY: Record<(typeof FINANCIAL_ACCOUNT_CATEGORIES)[number], readonly z.infer<typeof PaymentMethodSchema>[]> = {
+  BANK:         ['BANK_TRANSFER', 'CHEQUE', 'POS_CARD'],
+  MOBILE_MONEY: ['MOBILE_MONEY', 'AIRTEL_MONEY', 'TNM_MPAMBA'],
+  CASH:         ['CASH'],
+  CLEARING:     ['BANK_TRANSFER', 'POS_CARD', 'MOBILE_MONEY', 'AIRTEL_MONEY', 'TNM_MPAMBA'],
+}
+
+/** Uses that send money OUT of the account; the rest bring money in. */
+export const OUTGOING_FINANCIAL_ACCOUNT_USES: readonly z.infer<typeof FinancialAccountUseSchema>[] = [
+  'PAY_EXPENSES', 'PAY_SUPPLIERS', 'PAY_PAYROLL', 'PAY_STATUTORY', 'DISBURSE_LOANS', 'REFUNDS',
+]
+
+const OptionalText = (max: number) => z.string().trim().max(max).nullable().optional()
+
+/** A fee the provider takes, e.g. 1.5% or a flat MK 500. Only recorded now; reconciliation (P7) uses it. */
+export const ExpectedFeeRuleSchema = z.object({
+  percent:    z.number().min(0).max(100).optional(),
+  flatAmount: z.number().min(0).max(1_000_000_000).optional(),
+  note:       z.string().trim().max(200).optional(),
+}).strict()
+
+/** Where the ledger balance of the new account lives: a fresh ledger account in the right range, or one already on the chart. */
+export const FinancialAccountLedgerChoiceSchema = z.discriminatedUnion('mode', [
+  z.object({ mode: z.literal('create') }),
+  z.object({ mode: z.literal('existing'), ledgerAccountId: z.string().trim().min(1, 'Choose a ledger account.') }),
+])
+
+const FinancialAccountDetailFields = {
+  displayName:            z.string().trim().min(1, 'Give the account a name.').max(120),
+  providerName:           OptionalText(120),
+  providerId:             z.string().trim().min(1).nullable().optional(),
+  registeredName:         OptionalText(160),
+  /** Write-only. Stored encrypted; reads give the last four digits only. */
+  accountNumber:          z.string().trim().min(1).max(60).optional(),
+  branch:                 OptionalText(120),
+  custodianStaffId:       z.string().trim().min(1).nullable().optional(),
+  location:               OptionalText(160),
+  currency:               z.string().trim().toUpperCase().regex(/^[A-Z]{3}$/, 'Use a three-letter currency code, e.g. MWK.').optional(),
+  purpose:                OptionalText(200),
+  description:            OptionalText(1000),
+  supportedMethods:       z.array(PaymentMethodSchema).max(8).optional(),
+  allowedUses:            z.array(FinancialAccountUseSchema).max(FINANCIAL_ACCOUNT_USES.length).optional(),
+  settlementAccountId:    z.string().trim().min(1).nullable().optional(),
+  settlementDelayDays:    z.number().int().min(0).max(60).nullable().optional(),
+  expectedFeeRule:        ExpectedFeeRuleSchema.nullable().optional(),
+  requiresReconciliation: z.boolean().optional(),
+  openingBalanceDate:     z.coerce.date().nullable().optional(),
+}
+
+export const CreateFinancialAccountSchema = z.object({
+  category: FinancialAccountCategorySchema,
+  ...FinancialAccountDetailFields,
+  ledger:   FinancialAccountLedgerChoiceSchema.default({ mode: 'create' }),
+})
+
+/** Every field optional. `ledgerAccountId` moves the account to another ledger account (a sensitive change). */
+export const UpdateFinancialAccountSchema = z.object({
+  ...FinancialAccountDetailFields,
+  displayName:     FinancialAccountDetailFields.displayName.optional(),
+  ledgerAccountId: z.string().trim().min(1).optional(),
+  reason:          z.string().trim().max(500).optional(),
+})
+
+export const FinancialAccountReasonSchema = z.object({
+  reason: z.string().trim().min(1, 'Say why.').max(500),
+})
+
+export const FinancialAccountDecisionSchema = z.object({
+  decision: z.enum(['APPROVE', 'REJECT']),
+  note:     z.string().trim().max(500).optional(),
+}).refine((v) => v.decision === 'APPROVE' || (v.note ?? '').length > 0, {
+  message: 'Say why this is rejected.',
+  path: ['note'],
+})
+
+export const FinancialAccountListQuerySchema = z.object({
+  category: FinancialAccountCategorySchema.optional(),
+  status:   FinancialAccountStatusSchema.optional(),
+  q:        z.string().trim().max(80).optional(),
+})
+
+/** The pick-list a payment screen reads. `use` is the workflow ("RECEIVE_STUDENT_PAYMENTS"), `method` how the money moves. */
+export const SelectableFinancialAccountsQuerySchema = z.object({
+  use:      FinancialAccountUseSchema,
+  method:   PaymentMethodSchema.optional(),
+  currency: z.string().trim().toUpperCase().regex(/^[A-Z]{3}$/).default('MWK'),
+})
+
+export const CheckFinancialAccountDuplicateSchema = z.object({
+  category:      z.enum(['BANK', 'MOBILE_MONEY']),
+  providerName:  z.string().trim().max(120).nullable().optional(),
+  accountNumber: z.string().trim().min(1).max(60),
+  excludeId:     z.string().trim().min(1).optional(),
+})
+
 // ─── INFERRED TYPES ──────────────────────────────────────
 export type RecordPaymentInput = z.infer<typeof RecordPaymentSchema>
 export type PaymentAllocationInput = z.infer<typeof PaymentAllocationSchema>
@@ -369,3 +537,10 @@ export type CreateScholarshipInput = z.infer<typeof CreateScholarshipSchema>
 export type CreateBudgetInput = z.infer<typeof CreateBudgetSchema>
 export type CreateInstallmentPlanInput = z.infer<typeof CreateInstallmentPlanSchema>
 export type CreateLibraryFineInput = z.infer<typeof CreateLibraryFineSchema>
+export type CreateChartAccountInput = z.infer<typeof CreateChartAccountSchema>
+export type UpdateChartAccountInput = z.infer<typeof UpdateChartAccountSchema>
+export type CreateFinancialAccountInput = z.infer<typeof CreateFinancialAccountSchema>
+export type UpdateFinancialAccountInput = z.infer<typeof UpdateFinancialAccountSchema>
+export type FinancialAccountCategory = z.infer<typeof FinancialAccountCategorySchema>
+export type FinancialAccountStatus = z.infer<typeof FinancialAccountStatusSchema>
+export type FinancialAccountUse = z.infer<typeof FinancialAccountUseSchema>

@@ -14,7 +14,8 @@
  *   getTrialBalance()     — All accounts with running debit/credit totals
  *   getLedger()           — All posted lines for one account
  *
- * Seeded chart of accounts (ISO / school-standard):
+ * Seeded chart of accounts (ISO / school-standard). [P2-01] Since v2 the full list is in
+ *   packages/shared/constants/chartOfAccounts.ts; these are the accounts that always existed:
  *   1000 Cash / Bank                ASSET
  *   1100 Accounts Receivable        ASSET
  *   1200 Library Inventory          ASSET
@@ -39,6 +40,8 @@ import { logger }     from '@/lib/logger'
 // [P1-01] All arithmetic below uses the shared money utility (Decimal, half-up, 2 dp) instead of
 // JavaScript floats (plan X-11). Amounts still leave this module as numbers where they did before.
 import { add, sub, sum, round2, toNumber, eq, gt, lt, isZero, ZERO } from '@/lib/money'
+// [P2-01] The chart is data in the shared package (the migration repeats it in SQL; a test keeps them equal).
+import { CHART_OF_ACCOUNTS_V2, defaultCodeFor } from '@shared/constants/chartOfAccounts'
 
 // ─────────────────────────────────────────────────────────────────────────────
 // TRANSACTION AWARENESS  [P1-02]  (plan C-11; root cause of A1-F3)
@@ -90,7 +93,9 @@ export class LedgerError extends Error {
     public readonly code:
       | 'ALREADY_POSTED' | 'UNBALANCED' | 'NOT_FOUND'
       | 'NOT_POSTED' | 'ALREADY_REVERSED' | 'REASON_REQUIRED'
-      | 'VALIDATION_ERROR',
+      | 'VALIDATION_ERROR'
+      // [P2-01] The account cannot take this posting: it is a heading, or it has been switched off.
+      | 'ACCOUNT_NOT_POSTABLE' | 'ACCOUNT_INACTIVE',
     public readonly status: 400 | 404 | 409 | 422,
     message: string,
   ) {
@@ -144,6 +149,8 @@ export interface CreateJournalEntryInput {
   sourceId?:     string
   /** [P1-06] The register row this entry is written for (unique, UQ-03). A posted entry cannot gain one later. */
   financialTransactionId?: string
+  /** [P2-01] Set only by voidEntry: a reversal must be able to undo a posting on an account switched off since. */
+  allowInactiveAccounts?: boolean
 }
 
 export interface IncomeStatement {
@@ -177,30 +184,20 @@ export interface LedgerLine {
 // SEED
 // ─────────────────────────────────────────────────────────────────────────────
 
-const DEFAULT_ACCOUNTS = [
-  { code: '1000', name: 'Cash / Bank',             type: 'ASSET'     as const, category: 'Current Assets'   },
-  { code: '1100', name: 'Accounts Receivable',      type: 'ASSET'     as const, category: 'Current Assets'   },
-  { code: '1200', name: 'Library Inventory',        type: 'ASSET'     as const, category: 'Non-Current Assets'},
-  { code: '2000', name: 'Accounts Payable',         type: 'LIABILITY' as const, category: 'Current Liabilities'},
-  { code: '2100', name: 'Salaries Payable',         type: 'LIABILITY' as const, category: 'Current Liabilities'},
-  { code: '3000', name: 'Retained Surplus',         type: 'EQUITY'    as const, category: 'Equity'           },
-  { code: '4000', name: 'Tuition Fee Revenue',      type: 'REVENUE'   as const, category: 'Operating Revenue'},
-  { code: '4100', name: 'Boarding Fee Revenue',     type: 'REVENUE'   as const, category: 'Operating Revenue'},
-  { code: '4200', name: 'Exam Fee Revenue',         type: 'REVENUE'   as const, category: 'Operating Revenue'},
-  { code: '4300', name: 'Library Fine Revenue',     type: 'REVENUE'   as const, category: 'Other Revenue'    },
-  { code: '5000', name: 'Staff Salaries Expense',   type: 'EXPENSE'   as const, category: 'Operating Expense'},
-  { code: '5100', name: 'Utilities Expense',        type: 'EXPENSE'   as const, category: 'Operating Expense'},
-  { code: '5200', name: 'Maintenance Expense',      type: 'EXPENSE'   as const, category: 'Operating Expense'},
-  { code: '5300', name: 'Procurement Expense',      type: 'EXPENSE'   as const, category: 'Operating Expense'},
-  { code: '5900', name: 'Miscellaneous Expense',    type: 'EXPENSE'   as const, category: 'Operating Expense'},
-]
+// [P2-01] The chart now lives in packages/shared/constants/chartOfAccounts.ts (46 accounts: the 15 that always
+// existed, with the same names, plus the ones the plan adds). Seeding creates what is missing and never touches
+// a name, a group or a balance that exists.
+const DEFAULT_ACCOUNTS = CHART_OF_ACCOUNTS_V2
 
 export async function seedChartOfAccounts(): Promise<void> {
   await prisma.$transaction(
     DEFAULT_ACCOUNTS.map((a) =>
       prisma.chartOfAccount.upsert({
         where:  { code: a.code },
-        create: a,
+        create: {
+          code: a.code, name: a.name, type: a.type, category: a.category,
+          statementSection: a.statementSection, isSystem: a.isSystem,
+        },
         update: {},
       }),
     ),
@@ -258,6 +255,17 @@ export async function createJournalEntry(
   const missingCodes = codes.filter((c) => !accountMap.has(c))
   if (missingCodes.length > 0) {
     throw new Error(`Unknown account codes: ${missingCodes.join(', ')}`)
+  }
+
+  // [P2-01] A heading takes no postings (the database refuses it too: TRG-06). A switched-off account takes no new
+  // ones, except the reversal of an older posting. Rows without the flags (older test doubles) count as usable.
+  for (const a of accounts) {
+    if (a.isPostable === false) {
+      throw new LedgerError('ACCOUNT_NOT_POSTABLE', 422, `Account ${a.code} is a heading and cannot take postings.`)
+    }
+    if (a.isActive === false && !input.allowInactiveAccounts) {
+      throw new LedgerError('ACCOUNT_INACTIVE', 422, `Account ${a.code} is not active and cannot take new postings.`)
+    }
   }
 
   const entry = await db.journalEntry.create({
@@ -555,6 +563,7 @@ export async function voidEntry(
         actorUid,
         reversalOfId: entryId,
         entryKind:    'REVERSAL',
+        allowInactiveAccounts: true,
         sourceType:   original.sourceType ?? link?.sourceType,
         sourceId:     original.sourceId ?? link?.sourceId,
         financialTransactionId: link?.financialTransactionId,
@@ -602,13 +611,18 @@ export function paymentPostingPlan(opts: {
   studentName:  string
   amount:       number
   paymentRef:   string
+}, accounts: { cash: string; revenue: string } = {
+  // [P2-02] The caller resolves these from the posting map (ASSET.LEGACY_CASH, REVENUE.FEE.TUITION). They are passed in,
+  // not looked up here, so the ledger service stays free of settings and map reads. The defaults are the old codes.
+  cash:    defaultCodeFor('ASSET.LEGACY_CASH'),
+  revenue: defaultCodeFor('REVENUE.FEE.TUITION'),
 }): { reference: string; description: string; lines: JournalLineInput[] } {
   return {
     reference:   `PAY-${opts.invoiceId.slice(-8).toUpperCase()}`,
     description: `Fee payment — ${opts.studentName} (ref: ${opts.paymentRef})`,
     lines: [
-      { accountCode: '1000', debit: opts.amount, description: 'Cash received' },
-      { accountCode: '4000', credit: opts.amount, description: 'Tuition fee revenue' },
+      { accountCode: accounts.cash, debit: opts.amount, description: 'Cash received' },
+      { accountCode: accounts.revenue, credit: opts.amount, description: 'Tuition fee revenue' },
     ],
   }
 }

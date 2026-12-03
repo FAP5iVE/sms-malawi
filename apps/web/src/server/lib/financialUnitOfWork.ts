@@ -44,6 +44,10 @@ export type FinancialErrorCode =
   | 'NO_BUDGET'
   | 'GONE'
   | 'RETRYABLE'
+  // [P2] Setup rules: a duplicate code or payment account, a change a rule forbids, a key the map has no account for.
+  | 'DUPLICATE'
+  | 'ARCHIVE_BLOCKED'
+  | 'NOT_CONFIGURED'
 
 /** A money rule was broken. The message is written to be shown to the person; `code` is for the program. */
 export class FinancialError extends Error {
