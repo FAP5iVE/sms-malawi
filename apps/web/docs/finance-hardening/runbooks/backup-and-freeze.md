@@ -20,6 +20,8 @@ has not been confirmed for the school's account. Please confirm, and write the a
 
 Until 1 and 2 are answered, no migration from P1 onward and no historical repair (P9) should be applied to production.
 
+Answers of 2026-12-06: (1) yes, branches can be created; (2) the owner will state the retention window, **not yet given, so the line above still holds**; (3) **no separate export exists: set one up before go-live**; (4) only the owner authorises a restore; (5) confirmed: migrations are applied by the production build on merge to `main`.
+
 ## 2. Before every migration (P1 onward)
 
 Every phase adds migrations. All of them are **additive** (plan D-10): nothing is dropped, renamed or rewritten, so

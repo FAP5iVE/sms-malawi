@@ -810,6 +810,16 @@ With `finance.v2.accountsRegistry` **off** nothing about posting changes; the ne
 P3 (receivables), P4 (spending) and P5 (payroll) start from `main` after the owner merges this branch; the payment forms adopt the account picker there. Before merging P2-04 to P2-07: run the integration suite,
 the rolled-back trial of the four new migrations on a Neon branch (runbook §2f), set the two data keys, and **generate the first fiscal year before switching the registry flag on**.
 
+### Owner's answers to the open questions  (2026-12-06)
+All open questions were put to the owner and answered; `DECISIONS.md` Status columns are updated (wording unchanged).
+- Changes a default: **OQ-04 fiscal year starts in September.** On the first generation under Settings → Finance → Periods choose September (it cannot be changed afterwards).
+- Kept the default: OQ-01, 02, 03, 05, 06, 07, 08, 09, 10, 11, 12, 13, 16, 17, 18 and D-01b, D-15, D-16, D-23; OQ-14 and OQ-15 answered "no policy yet" (still open for an accountant's policy).
+- **I-61 to I-93 confirmed** as written. I-10 to I-60 were not part of this round and stay proposed.
+- I-89 (a posted opening balance cannot be reversed): left to a later phase. The five payments without a ledger entry and the one stuck in draft (P1-09): repaired in the P9 historical repair.
+- Runbook `backup-and-freeze.md` §1: (1) branches are available and the owner will state the point-in-time restore window, **not yet given**; (3) **no independent periodic export exists, one must be set up before go-live**;
+  (4) only the owner authorises a restore; (5) production migrations are applied by the production build on merge to `main`, as intended.
+- Still needed from the owner: the restore window (until it is known, no production migration).
+
 ### Earlier "Next in order" (end of P1)
 P1 is complete in code. What is left is on the owner: run the integration suite, the rolled-back trial of `20261130090000_financial_audit_log` (the only
 migration new since `main`; runbook §2d), the screen check above, then merge. P2 starts only on the owner's instruction.

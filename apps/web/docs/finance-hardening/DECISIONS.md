@@ -8,15 +8,15 @@ this file is corrected.
 Update the **Status** column (never the wording) when the owner or accountant answers, and add a line to
 `IMPLEMENTATION-LOG.md` saying what changed and when.
 
-Last reviewed: 2026-11-28 (P1-06 code done; I-07 to I-09 confirmed; I-10 to I-36 proposed).
+Last reviewed: 2026-12-06 (P2-07 code done; OQ-01 to OQ-18 answered; I-07 to I-09 and I-61 to I-93 confirmed; I-10 to I-60 still proposed).
 
 ## 1. Decisions (D-xx)
 
 | ID | Decision | Source (Part 1) | Status |
 |---|---|---|---|
 | D-01 | **Accrual architecture**: invoice-time receivables; revenue or deferred-income treatment. | User | Decided by the owner |
-| D-01a | **Transition method**: opening *cutover entries* at an accrual cutover date, rather than restating every historical entry. History before the cutover keeps its as-posted basis except verified corrections. | Planner / **OPEN** (accountant) | OPEN: needs owner or accountant before the affected phase |
-| D-01b | **Revenue recognition mode** is a setting: `TERM_START` (deferred until the term start date, default) or `ON_INVOICE`. | Planner / **OPEN** | OPEN: needs owner or accountant before the affected phase |
+| D-01a | **Transition method**: opening *cutover entries* at an accrual cutover date, rather than restating every historical entry. History before the cutover keeps its as-posted basis except verified corrections. | Planner / **OPEN** (accountant) | Decided by the owner 2026-12-06: cutover entries (OQ-02). |
+| D-01b | **Revenue recognition mode** is a setting: `TERM_START` (deferred until the term start date, default) or `ON_INVOICE`. | Planner / **OPEN** | Decided by the owner 2026-12-06: recognised at term start, the default. |
 | D-02 | **Employer-side statutory costs** (employer pension and other applicable items) recorded separately from employee deductions. | User | Decided by the owner |
 | D-03 | **Financial accounts are configurable**, not hardcoded: *Settings → Finance → Payment Accounts*. Cash, bank, Airtel Money, TNM Mpamba, POS and cheque-clearing only where actually used. | User | Decided by the owner |
 | D-04 | **Enforce the financial permission matrix.** Finance creates/processes; High Rank oversees/approves; Admin administers the system and users, with no unrestricted finance write. | User | Decided by the owner |
@@ -26,19 +26,19 @@ Last reviewed: 2026-11-28 (P1-06 code done; I-07 to I-09 confirmed; I-10 to I-36
 | D-08 | **Atomic posting is the rule**: the business write, register row, journal entry and balance update commit together. A durable `PENDING/FAILED` posting state plus a recovery queue exists for the cases that cannot be atomic (bulk/long jobs, legacy rows, timeouts). | Planner (satisfies A1-F3, A2-F1) | Planner decision, in force unless the owner objects |
 | D-09 | **Central `FinancialTransaction` register** connects domain records to journals; domain models stay. | Audit (adopted) | Adopted from the audits |
 | D-10 | **Additive schema only**; legacy columns stay and are documented. | Planner | Planner decision, in force unless the owner objects |
-| D-11 | **All finance arithmetic uses `Decimal`** (Prisma runtime), 2 decimal places; rounding **half-up**; allocations use the largest-remainder method. | Planner / **OPEN** (rounding rule, OQ-03) | OPEN: needs owner or accountant before the affected phase |
+| D-11 | **All finance arithmetic uses `Decimal`** (Prisma runtime), 2 decimal places; rounding **half-up**; allocations use the largest-remainder method. | Planner / **OPEN** (rounding rule, OQ-03) | Decided by the owner 2026-12-06: half-up at 2 dp confirmed (OQ-03). |
 | D-12 | **Journal immutability enforced in the database** (triggers) and balances = Σ posted lines; `ChartOfAccount.balance` remains as a cache verified nightly. | Planner | Planner decision, in force unless the owner objects |
 | D-13 | **Existing account codes never renumbered.** New accounts are added; posting rules use **AccountMapping keys**, not hardcoded codes. | Planner | Planner decision, in force unless the owner objects |
 | D-14 | **`1000 Cash / Bank` is kept as "Unallocated (legacy)".** Historical postings move to real accounts only through approved reclassification entries with evidence. | Planner | Planner decision, in force unless the owner objects |
-| D-15 | **One PO per requisition** initially, enforced; multi-PO needs explicit commitment allocation later. | Planner / **OPEN** (OQ-10) | OPEN: needs owner or accountant before the affected phase |
-| D-16 | **One active scholarship per student per academic year**; stacked awards require an explicit later feature. Validate against existing data first. | Planner / **OPEN** | OPEN: needs owner or accountant before the affected phase |
+| D-15 | **One PO per requisition** initially, enforced; multi-PO needs explicit commitment allocation later. | Planner / **OPEN** (OQ-10) | Decided by the owner 2026-12-06: one PO per requisition (OQ-10). |
+| D-16 | **One active scholarship per student per academic year**; stacked awards require an explicit later feature. Validate against existing data first. | Planner / **OPEN** | Decided by the owner 2026-12-06: one active scholarship per student per year. |
 | D-17 | **Approval ≠ payment** for expenses; payment is a separate record with account and evidence. A combined "Approve & record payment" UI action produces both records atomically. | Planner | Planner decision, in force unless the owner objects |
-| D-18 | **Dual control thresholds** are settings (e.g., second approval on expense payments, refunds, transfers above amounts). Manual journals, write-offs, period re-open and historical repair **always** require High Rank approval. | Planner / **OPEN** (amounts, OQ-05) | OPEN: needs owner or accountant before the affected phase |
-| D-19 | **Monthly financial periods** with a configurable fiscal-year start. | Planner / **OPEN** (OQ-04) | OPEN: needs owner or accountant before the affected phase |
-| D-20 | **Inventory valuation postings are deferred** until a costing policy exists; large variance write-offs may post to a loss account meanwhile. | Planner / **OPEN** | OPEN: needs owner or accountant before the affected phase |
-| D-21 | **Fixed-asset capitalisation and depreciation are included** but gated on an accountant-approved policy. | Planner / **OPEN** | OPEN: needs owner or accountant before the affected phase |
+| D-18 | **Dual control thresholds** are settings (e.g., second approval on expense payments, refunds, transfers above amounts). Manual journals, write-offs, period re-open and historical repair **always** require High Rank approval. | Planner / **OPEN** (amounts, OQ-05) | Decided by the owner 2026-12-06 (OQ-05): one approver at any amount; the thresholds stay settings, so a limit can be added later. |
+| D-19 | **Monthly financial periods** with a configurable fiscal-year start. | Planner / **OPEN** (OQ-04) | Decided by the owner 2026-12-06 (OQ-04): the fiscal year starts in **September**; monthly periods. |
+| D-20 | **Inventory valuation postings are deferred** until a costing policy exists; large variance write-offs may post to a loss account meanwhile. | Planner / **OPEN** | Owner 2026-12-06: no costing policy yet (OQ-15); valuation postings stay deferred. Still open for a policy. |
+| D-21 | **Fixed-asset capitalisation and depreciation are included** but gated on an accountant-approved policy. | Planner / **OPEN** | Owner 2026-12-06: no fixed-asset policy yet (OQ-14); stays gated. Still open for a policy. |
 | D-22 | **Refunds** only from an open `StudentCredit` or a reversed payment; always approved; paid from a registered account. | Planner | Planner decision, in force unless the owner objects |
-| D-23 | **Staff fine payroll deduction** is optional, **off by default**, needs written/recorded consent + HR approval + a cap; legality to be confirmed. | Planner / **OPEN** (OQ-12) | OPEN: needs owner or accountant before the affected phase |
+| D-23 | **Staff fine payroll deduction** is optional, **off by default**, needs written/recorded consent + HR approval + a cap; legality to be confirmed. | Planner / **OPEN** (OQ-12) | Decided by the owner 2026-12-06 (OQ-12): the feature stays off. |
 | D-24 | **Sponsor receivables are included** (SponsorCharge / SponsorPayment). | Audit (adopted) | Adopted from the audits |
 | D-25 | **Integration tests run against a real Postgres (Neon branch)**; concurrency tests are mandatory for every claim/posting path. | Planner | Planner decision, in force unless the owner objects |
 | D-26 | **Reports read the ledger or the register**; parallel module calculations are retired or reconciled. | Audit (adopted) | Adopted from the audits |
@@ -48,29 +48,29 @@ Last reviewed: 2026-11-28 (P1-06 code done; I-07 to I-09 confirmed; I-10 to I-36
 
 ## 2. Open questions (OQ-xx)
 
-None of the 18 has been answered yet. Until one is, the **default** in the last column applies and the
-named phase must not start without the owner knowing which default it is running on.
+All 18 were answered by the owner on 2026-12-06 (Status column). Every answer kept the default except OQ-04 (September, not January).
+OQ-14 and OQ-15 are answered "no policy yet" and stay open for an accountant's policy. The question wording is unchanged.
 
 | ID | Question | Needed before | Default if unanswered | Status |
 |---|---|---|---|---|
-| OQ-01 | Which providers/accounts exist today (banks, wallets, POS, cheque, cash offices)? | P2-04 | Registry starts empty; legacy `1000` remains. | OPEN (default applies) |
-| OQ-02 | Accrual transition: cutover entries (D-01a) or back-dated restatement? Cutover date? Have financial statements already been issued from the system? | P9-04 | Cutover entries at the start of the current term. | OPEN (default applies) |
-| OQ-03 | Rounding rule (half-up vs bankers) and whether tambala (cents) are ever collected. | P1-01 | Half-up, 2 dp. | OPEN (default applies). 2026-11-25: owner accepted half-up at 2 dp as the working default; still open for the accountant. It lives in one constant, `ROUNDING` in `src/lib/money.ts`. |
-| OQ-04 | Fiscal year start month; are terms the reporting periods? | P2-05 | Calendar year, monthly periods. | OPEN (default applies) |
-| OQ-05 | Approval thresholds (expense payment, refund, transfer, write-off, backdating days). | P4-03 | All payments above MWK 0 need a single approver; configurable. | OPEN (default applies) |
-| OQ-06 | Employer statutory items and their rules/rates; which remittance bodies. | P5-01 | Employer pension % setting only. | OPEN (default applies) |
-| OQ-07 | Is VAT/withholding tax charged on supplier invoices? | P4-06 | Not modelled; amount fields only. | OPEN (default applies) |
-| OQ-08 | Term start/end dates: where authoritative? | P3-01 | Use SystemSettings term dates if present **(verify)**. | OPEN (default applies) |
-| OQ-09 | Should loan interest be recognised when collected or accrued? | P5-06 | When collected. | OPEN (default applies) |
-| OQ-10 | Are split POs per requisition ever needed? | P4-05 | No (D-15). | OPEN (default applies) |
-| OQ-11 | Credit expiry/refund policy for student credit. | P3-07 | No expiry; refund by approval. | OPEN (default applies) |
-| OQ-12 | Is salary deduction for library fines lawful/acceptable at the school? | P5-08 | Feature stays off. | OPEN (default applies) |
-| OQ-13 | Cheque handling: when is a cheque "received" vs "cleared"; bounced-cheque fee? | P7-01 | Receive into cheque-clearing account; reclass on clearing. | OPEN (default applies) |
-| OQ-14 | Fixed-asset policy: capitalisation threshold, depreciation method/rates. | P8-05 | Not started. | OPEN (default applies) |
-| OQ-15 | Inventory costing method and which stores are valued. | P8-06 | Not started. | OPEN (default applies) |
-| OQ-16 | Record retention period for financial history and evidence files. | P8 | 7 years, no auto-purge. | OPEN (default applies) |
-| OQ-17 | Staff payment details for payroll disbursement (bank/wallet) — captured where? **(verify)** staff profile fields. | P5-04 | Disbursement records by batch/account, not per staff account. | OPEN (default applies) |
-| OQ-18 | Do student fines ever get added to the next invoice? | P6 | No (deferred). | OPEN (default applies) |
+| OQ-01 | Which providers/accounts exist today (banks, wallets, POS, cheque, cash offices)? | P2-04 | Registry starts empty; legacy `1000` remains. | ANSWERED 2026-12-06: Finance registers the accounts in the app; the registry starts empty, legacy 1000 stays (default kept) |
+| OQ-02 | Accrual transition: cutover entries (D-01a) or back-dated restatement? Cutover date? Have financial statements already been issued from the system? | P9-04 | Cutover entries at the start of the current term. | ANSWERED 2026-12-06: cutover entries at the start of the current term, history left as posted (default kept) |
+| OQ-03 | Rounding rule (half-up vs bankers) and whether tambala (cents) are ever collected. | P1-01 | Half-up, 2 dp. | ANSWERED 2026-12-06: half-up at 2 dp confirmed by the owner (default kept). Earlier note, 2026-11-25: owner accepted half-up at 2 dp as the working default; still open for the accountant. It lives in one constant, `ROUNDING` in `src/lib/money.ts`. |
+| OQ-04 | Fiscal year start month; are terms the reporting periods? | P2-05 | Calendar year, monthly periods. | ANSWERED 2026-12-06: fiscal year starts in **September** (not the default January); monthly periods (changes the default) |
+| OQ-05 | Approval thresholds (expense payment, refund, transfer, write-off, backdating days). | P4-03 | All payments above MWK 0 need a single approver; configurable. | ANSWERED 2026-12-06: one approver at any amount; thresholds stay settings (default kept) |
+| OQ-06 | Employer statutory items and their rules/rates; which remittance bodies. | P5-01 | Employer pension % setting only. | ANSWERED 2026-12-06: employer pension % only (default kept) |
+| OQ-07 | Is VAT/withholding tax charged on supplier invoices? | P4-06 | Not modelled; amount fields only. | ANSWERED 2026-12-06: VAT and withholding tax not modelled (default kept) |
+| OQ-08 | Term start/end dates: where authoritative? | P3-01 | Use SystemSettings term dates if present **(verify)**. | ANSWERED 2026-12-06: SystemSettings term dates are authoritative (default kept) |
+| OQ-09 | Should loan interest be recognised when collected or accrued? | P5-06 | When collected. | ANSWERED 2026-12-06: recognised when collected (default kept) |
+| OQ-10 | Are split POs per requisition ever needed? | P4-05 | No (D-15). | ANSWERED 2026-12-06: one PO per requisition (default kept) |
+| OQ-11 | Credit expiry/refund policy for student credit. | P3-07 | No expiry; refund by approval. | ANSWERED 2026-12-06: no expiry; a refund needs approval (default kept) |
+| OQ-12 | Is salary deduction for library fines lawful/acceptable at the school? | P5-08 | Feature stays off. | ANSWERED 2026-12-06: salary deduction for library fines stays off (default kept) |
+| OQ-13 | Cheque handling: when is a cheque "received" vs "cleared"; bounced-cheque fee? | P7-01 | Receive into cheque-clearing account; reclass on clearing. | ANSWERED 2026-12-06: received into a cheque-clearing account, reclassified when cleared; no bounced-cheque fee (default kept) |
+| OQ-14 | Fixed-asset policy: capitalisation threshold, depreciation method/rates. | P8-05 | Not started. | ANSWERED 2026-12-06: no policy yet; stays gated until an accountant approves one (still open for a policy) (default kept) |
+| OQ-15 | Inventory costing method and which stores are valued. | P8-06 | Not started. | ANSWERED 2026-12-06: no costing policy yet; valuation deferred (still open for a policy) (default kept) |
+| OQ-16 | Record retention period for financial history and evidence files. | P8 | 7 years, no auto-purge. | ANSWERED 2026-12-06: 7 years, no auto-purge (default kept) |
+| OQ-17 | Staff payment details for payroll disbursement (bank/wallet) — captured where? **(verify)** staff profile fields. | P5-04 | Disbursement records by batch/account, not per staff account. | ANSWERED 2026-12-06: disbursements recorded per batch and paying account; no per-staff bank fields (default kept) |
+| OQ-18 | Do student fines ever get added to the next invoice? | P6 | No (deferred). | ANSWERED 2026-12-06: no; student fines are not added to the next invoice (default kept) |
 
 ## 3. Implementer choices made inside the plan's gaps
 
@@ -177,7 +177,7 @@ Proposed, **not yet confirmed by the owner**. Each states the default taken so i
 
 ## 9. Implementer choices made in P2-01 to P2-03
 
-Proposed, **not yet confirmed by the owner**. Each states the default taken so it can be reversed.
+**Confirmed by the owner on 2026-12-06** ("Confirm all"). Each states the default taken so it can be reversed.
 
 | ID | Choice | Where it applies |
 |---|---|---|
@@ -197,7 +197,7 @@ Proposed, **not yet confirmed by the owner**. Each states the default taken so i
 
 ## 10. Implementer choices made in P2-04 to P2-07
 
-Proposed, **not yet confirmed by the owner**. Each states the default taken so it can be reversed.
+**Confirmed by the owner on 2026-12-06** ("Confirm all"). Each states the default taken so it can be reversed.
 
 | ID | Choice | Where it applies |
 |---|---|---|
