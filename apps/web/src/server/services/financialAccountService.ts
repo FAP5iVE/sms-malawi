@@ -23,7 +23,7 @@
  */
 
 import 'server-only'
-import { Prisma } from '@prisma/client'
+import { Prisma, type PaymentMethod } from '@prisma/client'
 import { isZero, money, type MoneyLike } from '@/lib/money'
 import { prisma } from '@/lib/prisma'
 import { FinancialError, runFinancialTransaction, type FinancialTx } from '@/server/lib/financialUnitOfWork'
@@ -553,7 +553,7 @@ export async function listSelectable(
       status: 'ACTIVE',
       currency: query.currency ?? 'MWK',
       allowedUses: { has: query.use },
-      ...(query.method ? { supportedMethods: { has: query.method } } : {}),
+      ...(query.method ? { supportedMethods: { has: query.method as PaymentMethod } } : {}),
     },
     select: {
       id: true, accountCode: true, displayName: true, category: true, providerName: true, accountNumberLast4: true,

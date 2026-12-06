@@ -73,12 +73,12 @@ describe.skipIf(!integrationEnabled())('payment accounts registry (P2-03)', () =
     const view = await accounts.createAccount(bank() as never, 'maker')
     expect(view).toMatchObject({ accountCode: 'FA-001', status: 'DRAFT', ledgerAccountCode: '1050', accountNumberMasked: '••••5678' })
 
-    const raw = await db.prisma.$queryRawUnsafe<Array<{ accountNumberEnc: string; accountNumberLast4: string }>>(
+    const [stored] = await db.prisma.$queryRawUnsafe<Array<{ accountNumberEnc: string; accountNumberLast4: string }>>(
       `SELECT "accountNumberEnc", "accountNumberLast4" FROM financial_accounts WHERE id = '${view.id}'`,
     )
-    expect(raw[0].accountNumberEnc).toMatch(/^v1:/)
-    expect(raw[0].accountNumberEnc).not.toContain('1002345678')
-    expect(raw[0].accountNumberLast4).toBe('5678')
+    expect(stored?.accountNumberEnc).toMatch(/^v1:/)
+    expect(stored?.accountNumberEnc).not.toContain('1002345678')
+    expect(stored?.accountNumberLast4).toBe('5678')
 
     const ledger = await db.prisma.chartOfAccount.findUniqueOrThrow({ where: { code: '1050' } })
     expect(ledger).toMatchObject({ type: 'ASSET', isPostable: true, isActive: true, name: 'FDH Collection' })
@@ -106,7 +106,7 @@ describe.skipIf(!integrationEnabled())('payment accounts registry (P2-03)', () =
   })
 
   it('the database itself refuses a duplicate fingerprint, a shared ledger account and a bad approver', async () => {
-    const [row] = await db.prisma.financialAccount.findMany({ where: { displayName: 'Correct' } })
+    const row = await db.prisma.financialAccount.findFirstOrThrow({ where: { displayName: 'Correct' } })
     await expect(db.prisma.$executeRawUnsafe(
       `INSERT INTO financial_accounts (id, category, "displayName", "ledgerAccountId", "createdByUid", "accountNumberEnc", "accountNumberLast4", "accountFingerprint")
        SELECT 'dup-fp', 'BANK', 'Dup', id, 'x', 'e', '0000', '${row.accountFingerprint}' FROM chart_of_accounts WHERE code = '1099'`,
@@ -125,7 +125,7 @@ describe.skipIf(!integrationEnabled())('payment accounts registry (P2-03)', () =
   })
 
   it('refuses an asset-less or heading ledger account, a code change, a deletion and a changed revision', async () => {
-    const [row] = await db.prisma.financialAccount.findMany({ where: { displayName: 'Correct' } })
+    const row = await db.prisma.financialAccount.findFirstOrThrow({ where: { displayName: 'Correct' } })
     const revenue = await db.prisma.chartOfAccount.findFirstOrThrow({ where: { type: 'REVENUE' } })
     await expect(db.prisma.$executeRawUnsafe(
       `UPDATE financial_accounts SET "ledgerAccountId" = '${revenue.id}' WHERE id = '${row.id}'`,
@@ -173,7 +173,7 @@ describe.skipIf(!integrationEnabled())('payment accounts registry (P2-03)', () =
   })
 
   it('moving the ledger link is refused once the ledger account has a line (TRG-10)', async () => {
-    const [row] = await db.prisma.financialAccount.findMany({ where: { displayName: 'Correct' } })
+    const row = await db.prisma.financialAccount.findFirstOrThrow({ where: { displayName: 'Correct' } })
     const spare = await db.prisma.chartOfAccount.create({
       data: { code: '1098', name: 'Spare asset', type: 'ASSET', statementSection: 'CURRENT_ASSET', category: 'Current Assets' },
     })
