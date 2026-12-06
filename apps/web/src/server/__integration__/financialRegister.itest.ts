@@ -36,7 +36,7 @@ vi.mock('@/server/services/receiptService', () => ({ generateReceipt: vi.fn(asyn
 vi.mock('@/server/services/algoliaService', () => ({ updateInvoice: vi.fn() }))
 vi.mock('@/server/services/studentService', () => ({ resolveStudentFromUid: vi.fn() }))
 vi.mock('@/server/services/notificationService', () => ({ getSchoolBranding: vi.fn(async () => ({})) }))
-vi.mock('@/server/services/invoiceNumberService', () => ({ withInvoiceNumber: vi.fn() }))
+vi.mock('@/server/services/invoiceNumberService', () => ({ nextInvoiceNumber: vi.fn() }))
 
 import { recordPayment } from '../services/feeService'
 import { recordAndPost, reverseAndPost, record, type RegisterEvent } from '../services/financialRegisterService'
@@ -106,7 +106,7 @@ describe.skipIf(!integrationEnabled())('financial register and idempotency (P1-0
 
   beforeEach(async () => {
     await db.prisma.$executeRawUnsafe(
-      'TRUNCATE TABLE "journal_lines", "journal_entries", "financial_transactions", "idempotency_records", "financial_evidence"',
+      'TRUNCATE TABLE "journal_lines", "journal_entries", "financial_transactions", "idempotency_records", "financial_evidence", "opening_balances", "financial_account_revisions", "financial_accounts"',
     )
     await db.prisma.chartOfAccount.updateMany({ data: { balance: 0 } })
   })

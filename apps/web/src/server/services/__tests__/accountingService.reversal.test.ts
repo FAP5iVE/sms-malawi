@@ -31,6 +31,8 @@ const h = vi.hoisted(() => {
 vi.mock('@/lib/prisma', () => ({ prisma: h.db }))
 vi.mock('@/lib/logger', () => ({ logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() } }))
 
+vi.mock('@/server/services/financialPeriodService', () => ({ resolvePeriodForPosting: vi.fn(async () => null) }))
+
 import * as accounting from '../accountingService'
 import { LedgerError } from '../accountingService'
 

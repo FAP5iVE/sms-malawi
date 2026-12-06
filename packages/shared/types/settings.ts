@@ -239,6 +239,9 @@ export const SETTING_KEYS = {
   // key value, so existing saved data keeps working; this just gives it a
   // typed accessor for receiptService.ts to actually read.
   RECEIPT_PREFIX:                 'receipt_prefix',
+  // [P2-05] Month (1-12) the fiscal year starts in (D-19, OQ-04). Changed only on the Periods screen, and only
+  // while no financial period has been generated.
+  FINANCE_FISCAL_YEAR_START_MONTH: 'finance.fiscalYearStartMonth',
 
   // ── Finance — v2 rollout flags (Finance Hardening Plan, D-28 / P0-03)
   // Every flag defaults to OFF so v1 behaviour is unchanged until a
@@ -446,6 +449,7 @@ export interface SettingValueMap {
   readonly [SETTING_KEYS.FINANCE_PAYE_BRACKETS]:     PayeBracket[]
   readonly [SETTING_KEYS.STAFF_LOAN_INTEREST_RATE]:  number // annual percentage
   readonly [SETTING_KEYS.RECEIPT_PREFIX]:            string
+  readonly [SETTING_KEYS.FINANCE_FISCAL_YEAR_START_MONTH]: number // 1–12
 
   // ── Finance — v2 rollout flags
   readonly [SETTING_KEYS.FINANCE_V2_LEDGER_ENGINE]:     boolean
@@ -906,6 +910,14 @@ export const SETTING_META: { readonly [K in SettingKey]: SettingMeta<K> } = {
     isPublic: false,
     description: 'Prefix prepended to every generated payment receipt number.',
     defaultValue: 'RCP',
+  },
+
+  [SETTING_KEYS.FINANCE_FISCAL_YEAR_START_MONTH]: {
+    key: SETTING_KEYS.FINANCE_FISCAL_YEAR_START_MONTH,
+    category: SETTING_CATEGORIES.FINANCE,
+    isPublic: false,
+    description: 'Month (1-12) the fiscal year starts in. Fixed once the first financial periods are generated.',
+    defaultValue: 1,
   },
 
   [SETTING_KEYS.FINANCE_V2_LEDGER_ENGINE]: {

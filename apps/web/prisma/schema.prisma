@@ -1113,6 +1113,7 @@ model ChartOfAccount {
   lines        JournalLine[]
   mappings     AccountMapping[]
   financialAccount FinancialAccount?  // [P2-03] at most one payment account per ledger account (UQ-20)
+  periodBalances AccountPeriodBalance[] // [P2-05]
 
   @@index([type, isActive])
   @@index([parentId])
@@ -1231,7 +1232,9 @@ model FinancialAccount {
   requiresReconciliation Boolean                  @default(true)
   status                 FinancialAccountStatus   @default(DRAFT)
   openingBalanceDate     DateTime?
-  openingEntryId         String?
+  openingEntryId         String?                  @unique  // [P2-06] the posted opening-balance entry
+  openingEntry           JournalEntry?            @relation("FinancialAccountOpeningEntry", fields: [openingEntryId], references: [id])
+  openingBalances        OpeningBalance[]
   createdByUid           String
   submittedByUid         String?
   submittedAt            DateTime?
@@ -1283,6 +1286,56 @@ enum JournalStatus {
   REVERSED
 }
 
+// [P2-05] Financial periods (D-19, SM-19). Closing arrives with the period close (P8-03).
+enum FinancialPeriodStatus {
+  OPEN
+  SOFT_CLOSED
+  CLOSED
+}
+
+// One calendar month. The database holds the month shape, fixes the dates and refuses posting into a CLOSED one
+// (migration 20261204000000_financial_periods).
+model FinancialPeriod {
+  id             String                @id @default(cuid())
+  startDate      DateTime              @unique @db.Date
+  endDate        DateTime              @db.Date
+  fiscalYear     Int                   // the calendar year the fiscal year starts in
+  status         FinancialPeriodStatus @default(OPEN)
+  closedByUid    String?
+  closedAt       DateTime?
+  reopenedByUid  String?
+  reopenedAt     DateTime?
+  reopenReason   String?
+  closeChecklist Json?
+  createdByUid   String
+  createdAt      DateTime              @default(now())
+  updatedAt      DateTime              @default(now()) @updatedAt
+
+  entries        JournalEntry[]
+  balances       AccountPeriodBalance[]
+
+  @@index([fiscalYear])
+  @@map("financial_periods")
+}
+
+// Balances of a ledger account over a period, written by the period close (P8-03).
+model AccountPeriodBalance {
+  id             String          @id @default(cuid())
+  accountId      String
+  account        ChartOfAccount  @relation(fields: [accountId], references: [id])
+  periodId       String
+  period         FinancialPeriod @relation(fields: [periodId], references: [id])
+  openingBalance Decimal         @default(0) @db.Decimal(14, 2)
+  debits         Decimal         @default(0) @db.Decimal(14, 2)
+  credits        Decimal         @default(0) @db.Decimal(14, 2)
+  closingBalance Decimal         @default(0) @db.Decimal(14, 2)
+  createdAt      DateTime        @default(now())
+
+  @@unique([accountId, periodId])
+  @@index([periodId])
+  @@map("account_period_balances")
+}
+
 enum JournalEntryKind {
   NORMAL
   REVERSAL
@@ -1302,6 +1355,7 @@ enum FinancialSourceType {
   EXPENSE_PAYMENT
   PAYROLL_RUN
   LIBRARY_FINE
+  OPENING_BALANCE // [P2-06]
 }
 
 enum PartyType {
@@ -1345,7 +1399,10 @@ model JournalEntry {
   financialTransactionId String?              @unique // the register row this entry was written for (UQ-03)
   financialTransaction   FinancialTransaction? @relation("EntryOfTransaction", fields: [financialTransactionId], references: [id], onDelete: Restrict)
   postedForTransaction   FinancialTransaction? @relation("TransactionJournal")
-  periodId               String?              // relation arrives with financial periods (P2-05)
+  periodId               String?              // [P2-05] set when posting, once periods exist
+  period                 FinancialPeriod?     @relation(fields: [periodId], references: [id])
+  openingOfAccount     FinancialAccount? @relation("FinancialAccountOpeningEntry") // [P2-06]
+  openingBalanceRequest OpeningBalance?  @relation("OpeningBalanceEntry")
 
   @@index([entryDate])
   @@index([isPosted])
@@ -1523,6 +1580,7 @@ model FinancialTransaction {
   lastError          String?
   nextRetryAt        DateTime?
   postedAt           DateTime?
+  openingBalanceRequest OpeningBalance? @relation("OpeningBalanceTransaction") // [P2-06]
 
   @@unique([sourceType, sourceId, eventKey])
   @@index([status, nextRetryAt])
@@ -1635,6 +1693,37 @@ model FinancialEvidence {
   @@index([ownerType, ownerId])
   @@index([supersededById])
   @@map("financial_evidence")
+}
+
+// [P2-06] A request to give a payment account its opening balance (PR-28). At most one per account is waiting or
+// approved (partial unique index in the migration). Evidence: financial_evidence, ownerType "OpeningBalance".
+enum OpeningBalanceStatus {
+  PENDING
+  APPROVED
+  REJECTED
+}
+
+model OpeningBalance {
+  id                     String                @id @default(cuid())
+  financialAccountId     String
+  financialAccount       FinancialAccount      @relation(fields: [financialAccountId], references: [id])
+  asOfDate               DateTime              @db.Date
+  amount                 Decimal               @db.Decimal(14, 2) // negative = overdrawn
+  note                   String?
+  status                 OpeningBalanceStatus  @default(PENDING)
+  preparedByUid          String
+  preparedAt             DateTime              @default(now())
+  decidedByUid           String?
+  decidedAt              DateTime?
+  decisionNote           String?
+  journalEntryId         String?               @unique
+  journalEntry           JournalEntry?         @relation("OpeningBalanceEntry", fields: [journalEntryId], references: [id])
+  financialTransactionId String?               @unique
+  financialTransaction   FinancialTransaction? @relation("OpeningBalanceTransaction", fields: [financialTransactionId], references: [id])
+
+  @@index([financialAccountId])
+  @@index([status])
+  @@map("opening_balances")
 }
 
 // [P1-05] Numbering counters (spec Part 3 §2.2). A number is taken inside the transaction that uses it, so a

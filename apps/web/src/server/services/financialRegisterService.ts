@@ -14,7 +14,7 @@
  */
 import 'server-only'
 import type {
-  FinancialDirection, FinancialSourceType, FinancialTransactionType, PartyType,
+  FinancialDirection, FinancialSourceType, FinancialTransactionType, JournalEntryKind, PartyType,
 } from '@prisma/client'
 import { createJournalEntry, postEntry, voidEntry, type JournalLineInput } from '@/server/services/accountingService'
 import { FinancialError, type FinancialTx, type IdempotencyContext } from '@/server/lib/financialUnitOfWork'
@@ -44,6 +44,8 @@ export interface PostingPlan {
   reference: string
   description: string
   lines: JournalLineInput[]
+  /** [P2-06] Left out for an ordinary entry; OPENING for an opening balance. */
+  entryKind?: JournalEntryKind
 }
 
 export interface RegisteredEntry {
@@ -136,6 +138,7 @@ export async function postRegistered(
       sourceType: event.sourceType,
       sourceId: event.sourceId,
       financialTransactionId: transactionId,
+      ...(plan.entryKind ? { entryKind: plan.entryKind } : {}),
     },
     tx,
   )

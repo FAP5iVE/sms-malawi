@@ -82,6 +82,8 @@ export const FILE_PREFIX = {
   ASSIGNMENT_FILE:  'assignment_file',
   ASSIGNMENT_IMAGE: 'assignment_image',
   FINANCIAL_REPORT: 'financial_report',
+  // [P2-06] Statements, cash counts and other proof kept with a finance record (financial_evidence).
+  FINANCE_EVIDENCE: 'finance_evidence',
   DIGITAL_RESOURCE: 'digital_resource',
   // Public landing-page assets, served from their public bucket URL (no proxy,
   // no role check). Never put anything sensitive under these prefixes.
@@ -146,6 +148,7 @@ const LOCATION: Record<FilePrefix, { bucket: BucketKey; folder: string }> = {
   receipt:               { bucket: 'finance',    folder: 'receipts' },
   expense_receipt:       { bucket: 'finance',    folder: 'expense-receipts' },
   financial_report:      { bucket: 'finance',    folder: 'financial-reports' },
+  finance_evidence:      { bucket: 'finance',    folder: 'evidence' },
   // hr
   staff_photo:           { bucket: 'hr',         folder: 'staff-photos' },
   payslip:               { bucket: 'hr',         folder: 'payslips' },
@@ -184,6 +187,7 @@ const READ_ROLES: Record<FilePrefix, string[]> = {
   assignment_file:  ['admin', 'high_rank', 'academic', 'exam_officer', 'student'],
   assignment_image: ['admin', 'high_rank', 'finance', 'library', 'lower_rank', 'academic', 'hr', 'exam_officer', 'student'],
   financial_report: ['admin', 'finance', 'high_rank'],
+  finance_evidence: ['admin', 'finance', 'high_rank'],
   digital_resource: ['admin', 'high_rank', 'finance', 'library', 'academic', 'hr', 'exam_officer', 'student'],
   // Public assets — every internal role may view them too; the public landing
   // page never goes through this map, it calls getPublicViewUrl() directly.
@@ -408,6 +412,8 @@ const UPLOAD_POLICY: Partial<Record<FilePrefix, UploadPolicy>> = {
   digital_resource:      mimePolicy(DOCUMENT_OR_IMAGE_MIMES, 100 * MB),
   // Received by the finance route through multer (see finances.ts), not by presigned upload.
   expense_receipt:       mimePolicy(DOCUMENT_OR_IMAGE_MIMES, 10 * MB, false),
+  // [P2-06] Received through multer too; kept under the host's 4.5 MB request cap.
+  finance_evidence:      mimePolicy(DOCUMENT_OR_IMAGE_MIMES, 4 * MB, false),
   assignment_image:      assignmentPolicy('IMAGE'),
   assignment_file:       assignmentPolicy('ATTACHMENT'),
   assignment_submission: assignmentPolicy('SUBMISSION'),

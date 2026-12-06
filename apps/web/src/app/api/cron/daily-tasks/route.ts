@@ -37,6 +37,7 @@ import { runPostingRecovery } from '@/server/services/postingRecoveryService'
 import { runIntegrityMonitor } from '@/server/services/integrityMonitorService'
 import { SETTING_KEYS } from '@shared/types/settings'
 import * as Sentry from '@sentry/nextjs'
+import { ensureUpcomingPeriods } from '@/server/services/financialPeriodService'
 
 export const runtime = 'nodejs'
 export const dynamic = 'force-dynamic'
@@ -76,6 +77,8 @@ export async function GET() {
         await settingsService.getMany([SETTING_KEYS.CURRENT_ACADEMIC_YEAR, SETTING_KEYS.CURRENT_TERM])
 
       return [
+        // [P2-05] Create the next fiscal year's periods before the last one ends. First, so later posting jobs have them.
+        await runTask('financial-periods', () => ensureUpcomingPeriods()),
         await runTask('fee-reminders', dailyFeeReminderJob),
         await runTask('overdue-library', overdueLibraryJob),
         await runTask('contract-alerts', contractExpiryJob),

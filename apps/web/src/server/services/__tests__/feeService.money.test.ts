@@ -59,7 +59,7 @@ vi.mock('@/server/services/accountMappingService', () => ({
     code: async (key: string) => (({ 'ASSET.LEGACY_CASH': '1000', 'REVENUE.FEE.TUITION': '4000' }) as Record<string, string>)[key],
   }),
 }))
-vi.mock('@/server/services/invoiceNumberService', () => ({ withInvoiceNumber: vi.fn() }))
+vi.mock('@/server/services/invoiceNumberService', () => ({ nextInvoiceNumber: vi.fn() }))
 vi.mock('@/server/services/analytics/financeLogic', () => ({ summariseInvoices: vi.fn() }))
 vi.mock('@/server/services/reporting/kpi', () => ({ daysBetween: vi.fn() }))
 

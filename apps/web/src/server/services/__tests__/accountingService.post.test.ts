@@ -31,6 +31,8 @@ const h = vi.hoisted(() => {
 })
 vi.mock('@/lib/prisma', () => ({ prisma: h.db }))
 vi.mock('@/lib/logger', () => ({ logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() } }))
+const period = vi.hoisted(() => ({ resolve: vi.fn() }))
+vi.mock('@/server/services/financialPeriodService', () => ({ resolvePeriodForPosting: period.resolve }))
 
 import * as accounting from '../accountingService'
 import { LedgerError } from '../accountingService'
@@ -50,6 +52,7 @@ beforeEach(() => {
   h.db.journalEntry.updateMany.mockImplementation(async () => { h.calls.push('claim'); return { count: 1 } })
   h.db.chartOfAccount.findMany.mockResolvedValue([{ id: 'a-1000', code: '1000' }, { id: 'a-4000', code: '4000' }])
   h.db.journalEntry.create.mockResolvedValue({ id: 'je1' })
+  period.resolve.mockResolvedValue(null)
 })
 
 describe('the claim (A1-F1, A2-F2)', () => {
@@ -199,5 +202,28 @@ describe('balance updates (deadlock-free, exact)', () => {
       (c: unknown[]) => { const a = c[0] as { where: { id: string }; data: { balance: { increment: Decimal } } }; return [a.where.id, String(a.data.balance.increment)] },
     ))
     expect(byId).toEqual({ 'a-1000': '-30', 'a-2000': '20', 'a-4000': '10', 'a-5000': '60' })
+  })
+})
+
+describe('the financial period (P2-05, D-19)', () => {
+  it('writes the period on the claim when the period service names one', async () => {
+    h.db.journalEntry.findUnique.mockResolvedValue(balanced())
+    period.resolve.mockResolvedValue('period-1')
+    await accounting.postEntry('je1', 'u1')
+    expect(h.db.journalEntry.updateMany.mock.calls[0]![0].data.periodId).toBe('period-1')
+  })
+
+  it('leaves the claim as it was when there is no period to record', async () => {
+    h.db.journalEntry.findUnique.mockResolvedValue(balanced())
+    await accounting.postEntry('je1', 'u1')
+    expect(h.db.journalEntry.updateMany.mock.calls[0]![0].data).not.toHaveProperty('periodId')
+  })
+
+  it('posts nothing when the period refuses the date', async () => {
+    h.db.journalEntry.findUnique.mockResolvedValue(balanced())
+    period.resolve.mockRejectedValue(new Error('closed'))
+    await expect(accounting.postEntry('je1', 'u1')).rejects.toThrow('closed')
+    expect(h.db.journalEntry.updateMany).not.toHaveBeenCalled()
+    expect(h.db.chartOfAccount.update).not.toHaveBeenCalled()
   })
 })

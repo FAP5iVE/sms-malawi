@@ -1,6 +1,6 @@
 # Finance hardening: carry-over guide
 
-For the chat that continues this work. Written 2026-11-28 by the chat that did P1-05 and P1-06; §1 updated 2026-12-02 after P1-13 (**P1 is complete in code**).
+For the chat that continues this work. Written 2026-11-28 by the chat that did P1-05 and P1-06; §1 updated 2026-12-06 after P2-07 (**P2 is complete in code**).
 P1-07 to P1-13 are done: where §2 and §8 speak of them, `IMPLEMENTATION-LOG.md` is the record. §0 and the text of §8 are history; the next work is P2,
 on the owner's instruction.
 Read it all before touching code. `IMPLEMENTATION-LOG.md` and `DECISIONS.md` are the detailed record; if this guide and the plan
@@ -14,19 +14,20 @@ Read it all before touching code. `IMPLEMENTATION-LOG.md` and `DECISIONS.md` are
 > Implement P1-10 to P1-13 with their test files, one task and one commit at a time, then test all of P1 thoroughly at the end.
 > Commit and push to that branch. Never push or merge to main. Use the connected Neon database only as the guide describes, and do not change production.
 
-## 1. Where things stand (2026-12-03)
+## 1. Where things stand (2026-12-06)
 
 | Item | State |
 |---|---|
-| `main` | `e2facf8` (P1 complete and merged). |
-| P2-01 to P2-03 | Branch `finance-hardening/p2-01-to-p2-03`, **one commit, not pushed, not merged.** New migrations `20261202090000_chart_of_accounts_v2`, `20261202100000_account_mappings`, `20261202110000_financial_accounts_registry`. |
-| Integration suite | **Never shown green for P1-02 onward, nor for P2.** Written, not run. |
-| Neon trial (rolled back) | Done for P1-05 only. P2 migrations were applied twice on a local Postgres 16 only. |
-| Screens in a browser | Not tried for P1-06 onward or for the P2 screens (chart, posting map). The log has check lists. |
-| Needed before using the registry | `FINANCE_DATA_KEY` (and `FINANCE_FINGERPRINT_KEY`) set in the host: `runbooks/finance-data-key.md`. |
-| Next | P2-04 registry screens, P2-05 payment forms use `/selectable`, then the rest of P2, only on the owner's instruction. |
+| `main` | `7153c84` (P1 and P2-01 to P2-03 merged). |
+| P2-04 to P2-07 | Branch `finance-hardening/p2-04-to-p2-07`, **one commit on top of `7153c84`, pushed, not merged.** New migrations `20261204000000_financial_periods`, `20261204010000_financial_source_opening_balance`, `20261204020000_opening_balances`, `20261204030000_invoice_number_counter`. Runbook `backup-and-freeze.md` §2f. |
+| Integration suite | **Never shown green for P1-02 onward, nor for P2.** Written, not run (includes `invoiceNumbering.itest.ts`). |
+| Neon trial (rolled back) | Done for P1-05 only. The P2 migrations were applied twice on a local Postgres 16 only. |
+| Screens in a browser | Not tried for P1-06 onward, nor for any P2 screen (chart, posting map, payment accounts, opening balance, periods). The log has check lists. |
+| Needed before using the registry | `FINANCE_DATA_KEY` and `FINANCE_FINGERPRINT_KEY` set in the host (`runbooks/finance-data-key.md`); **the current fiscal year generated** (Settings → Finance → Periods) before `finance.v2.accountsRegistry` is switched on (runbook §2f). |
+| Stable pieces for P3 to P5 | `financialAccountService` (incl. `listSelectable`), `createMappingResolver` (`accountMappingService`), the permission gates (`financialAccount.*`, `openingBalance.*`, `period.*`), `nextNumber(tx, key, scope)` in `invoiceNumberService` (keys `JE`, `TXN`, `FA`, `INV` are taken), `resolvePeriodForPosting` / `assertDateOpen` in `financialPeriodService`. Do not rename them. |
+| Next | P3 (receivables), P4 (spending), P5 (payroll), each from `main` once the owner merges this branch. The payment forms still use their current account; the picker `/finances/financial-accounts/selectable` is waiting for P3-03 and P4-03. |
 
-Next numbers: implementer decision **I-73**; migration folder timestamps after `20261202110000`.
+Next numbers: implementer decision **I-94**; migration folder timestamps after `20261204030000` (the owner allowed up to `20261209235959` for this round).
 
 ## 2. The owner's instructions (standing)
 

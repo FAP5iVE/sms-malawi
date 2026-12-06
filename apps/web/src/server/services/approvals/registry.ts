@@ -14,6 +14,7 @@ import type { ApprovalAdapter } from './types'
 import { pendingActionAdapter } from './pendingActionAdapter'
 import { leaveAdapter, loanAdapter } from './hrAdapters'
 import { expenseAdapter, payrollAdapter } from './financeAdapters'
+import { financialAccountAdapter, openingBalanceAdapter } from './registryAdapters'
 import { fineWaiverAdapter, bookRecommendationAdapter, digitalResourceAdapter } from './libraryAdapters'
 import { assetRequestAdapter, requisitionAdapter, purchaseOrderAdapter } from './assetProcurementAdapters'
 import { timetableSlotAdapter, examResultsAdapter } from './academicAdapters'
@@ -26,6 +27,8 @@ export const ADAPTERS: Readonly<Record<ApprovalSource, ApprovalAdapter>> = {
   loan: loanAdapter,
   expense: expenseAdapter,
   payroll: payrollAdapter,
+  financial_account: financialAccountAdapter,
+  opening_balance: openingBalanceAdapter,
   fine_waiver: fineWaiverAdapter,
   book_recommendation: bookRecommendationAdapter,
   digital_resource: digitalResourceAdapter,

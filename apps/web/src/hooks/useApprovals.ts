@@ -37,7 +37,8 @@ const MODULE_KEY_ROOTS = new Set([
   'hr', 'leave', 'loans', 'payroll', 'finances', 'finance', 'expenses', 'budgets',
   'library', 'assets', 'inventory', 'procurement', 'announcements', 'students',
   'classes', 'exams', 'timetable', 'applications', 'placements', 'pendingActions',
-  'pending-actions', 'notifications',
+  'pending-actions', 'notifications', 'financial-accounts', 'finance-ledger',
+  'opening-balances',
 ])
 
 function toSearch(params: ApprovalListParams): string {

@@ -48,6 +48,8 @@ export type FinancialErrorCode =
   | 'DUPLICATE'
   | 'ARCHIVE_BLOCKED'
   | 'NOT_CONFIGURED'
+  // [P2-05] The date is in a financial period that takes no new postings.
+  | 'PERIOD_CLOSED'
 
 /** A money rule was broken. The message is written to be shown to the person; `code` is for the program. */
 export class FinancialError extends Error {

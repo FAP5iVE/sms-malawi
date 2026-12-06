@@ -23,6 +23,7 @@ const h = vi.hoisted(() => {
     providers: new Map<string, Row>(),
     postings: 0,
     draftLines: 0,
+    pendingOpenings: 0,
     counter: 0,
   }
   return { state, journalLineCount: vi.fn(), createLedger: vi.fn(), recordFinancial: vi.fn(), tx: {} as Row }
@@ -73,7 +74,7 @@ function withLedger(row: Row | undefined, include?: unknown): Row | null {
 
 function installFakeDb() {
   state.accounts.clear(); state.chart.clear(); state.revisions.length = 0; state.audit.length = 0; state.providers.clear()
-  state.postings = 0; state.draftLines = 0; state.counter = 0
+  state.postings = 0; state.draftLines = 0; state.counter = 0; state.pendingOpenings = 0
 
   h.tx.$queryRaw = vi.fn().mockResolvedValue([{ held: 1 }])
   h.tx.financialAccount = {
@@ -125,6 +126,7 @@ function installFakeDb() {
   h.tx.journalLine = {
     count: vi.fn(async ({ where }: Row) => (where.journalEntry ? state.draftLines : state.postings)),
   }
+  h.tx.openingBalance = { count: vi.fn(async () => state.pendingOpenings) } // [P2-06]
   h.tx.staffProfile = {
     findUnique: vi.fn(async ({ where }: Row) => (where.uid ? { id: `staff-${where.uid}` } : { id: where.id })),
   }

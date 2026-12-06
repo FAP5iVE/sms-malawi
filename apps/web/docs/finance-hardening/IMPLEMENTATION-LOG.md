@@ -722,9 +722,93 @@ With `finance.v2.accountsRegistry` **off** (as now), nothing should look differe
 5. Registry API (no screen until P2-04): with the flag on and `FINANCE_DATA_KEY` set, create a bank account, submit it, approve it as someone else, and read
    `/api/finances/financial-accounts/selectable?use=RECEIVE_STUDENT_PAYMENTS`. The number shows as `••••1234`; only `/details` shows it in full.
 
+### P2-04 Payment Accounts UI  (2026-12-04)
+What was done: Settings → Finance → **Payment Accounts** (sub-navigation entry, `?view=accounts`). List grouped by Bank, Mobile money, Cash, Clearing with search and
+filters (kind, bank or operator, status), masked number, ledger account, status chip, ledger balance, "Last reconciled" (shows "Not yet", P7). Category-adaptive add and
+edit form (bank, mobile money, cash with custodian picker, clearing) with the duplicate pre-check as soon as a number is typed. Submit for approval; review (full diff of a
+draft or a pending change) with approve or send back; deactivate and activate with a reason; archive with the blockers listed in words; history with who and when;
+the masked number with an audited "Show number" (hides again after 30 seconds) for people with the details right; the opening-balance entry point. "Finance data key not set" is a plain message
+(`NOT_CONFIGURED`), not a crash. Drafts and pending changes also appear in the Approvals hub.
+Files: `components/settings/finance/PaymentAccounts{,Shared,Form,FormModel,Facts,Dialogs,Detail}.tsx` (new), `hooks/useFinancialAccounts.ts` (new),
+`components/settings/FinanceSettings.tsx`, `hooks/useApprovals.ts`, `server/services/approvals/{registry,registryAdapters}.ts` (adapter new), `packages/shared/constants/approvals.ts`,
+`financialAccountService.ts` (two view fields, `listTransactions`), `routes/financeAccounts.ts` (`GET /:id/transactions`, revision author names).
+Tests: `PaymentAccounts.test.tsx`, `registryAdapters.test.ts` (new).
+Decisions: I-73 to I-76.
+Remains: the picker `/selectable` is not yet used by the payment forms (P3-03, P4-03). Reconciliation status is a placeholder until P7.
+
+### P2-05 Financial periods  (2026-12-04)
+What was done: migration `20261204000000_financial_periods` (enum, `financial_periods`, `account_period_balances`, `journal_entries.periodId`, guard on periods, TRG-04).
+`financialPeriodService`: `resolvePeriodForPosting` (called by `accountingService.postEntry` for every posting), `assertDateOpen`, generation from the fiscal-year setting
+(`finance.fiscalYearStartMonth`, OQ-04), `getPeriodOverview`, `ensureUpcomingPeriods` (daily job). Routes `GET /finance-ledger/periods`, `POST /finance-ledger/periods/generate`;
+gates `period.view`, `period.generate`. Screen Settings → Finance → **Periods** (years, months with open or lock marks, generate with a confirmation, warning for uncovered months).
+**Flag:** the existing `finance.v2.accountsRegistry`; no new flag was added. Flag off: the resolver returns without reading anything and posting is exactly as today.
+Files: migration; `schema.prisma`; `financialPeriodService.ts` (new); `accountingService.ts`; `financialUnitOfWork.ts` (code `PERIOD_CLOSED`); `routes/financeLedger.ts`;
+`app/api/cron/daily-tasks/route.ts`; `hooks/useFinanceLedger.ts`; `FinancialPeriods.tsx` (new); `FinanceSettings.tsx`; `packages/shared` (permissions, settings types and schema, `GeneratePeriodsSchema`).
+Tests: `financialPeriodService.test.ts` (new); period cases in `accountingService.post.test.ts`; the five `accountingService*.test.ts` files mock the service.
+Decisions: I-77 to I-82.
+Remains: close, soft close and reopen, and filling `account_period_balances` (P8-03); closed dates disabled in date pickers (needs the close).
+
+### P2-06 Opening balances  (2026-12-04)
+What was done: migrations `20261204010000_financial_source_opening_balance` (enum value) and `20261204020000_opening_balances` (table with CHECKs: not zero, decided says who,
+approved is posted, not your own approval; one live request per account; guard trigger; unique and foreign key on `financial_accounts.openingEntryId`; guard making
+`openingEntryId` and `openingBalanceDate` immutable once set). `openingBalanceService`: prepare (evidence file, validations) and decide (approve posts PR-28 in one transaction,
+reject needs a reason). Routes `/finances/opening-balances` (GET, POST multipart, `:id/approve`, `:id/reject`) with idempotency keys that include the file hash. The Opening balance
+dialog in the account's detail (form with as-of date, amount, evidence; the request list with evidence links and the resulting journal entry number; approve or reject for
+someone other than the preparer). Pending requests appear in the Approvals hub. Archiving is refused while one waits; the opening date cannot be edited after posting.
+Files: two migrations; `schema.prisma`; `openingBalanceService.ts`, `routes/openingBalances.ts`, `hooks/useOpeningBalances.ts`, `PaymentAccountsOpeningBalance.tsx` (all new);
+`lib/api-app.ts`, `lib/storage.ts` (prefix `finance_evidence`), `financialRegisterService.ts` (`entryKind` on a posting plan), `financialAccountService.ts`, approvals source `opening_balance`,
+`PaymentAccounts.tsx`, `PaymentAccountsDetail.tsx`, `packages/shared/schemas/finance.ts`.
+Tests: `openingBalanceService.test.ts`, `PaymentAccountsOpeningBalance.test.tsx` (new); extended `registryAdapters`, `PaymentAccounts`, `financialAccountService` tests.
+Decisions: I-83 to I-90.
+Remains: reversing a posted opening balance (the database refuses it on purpose, I-89); a real upload to the storage bucket; the preparer's evidence is not visible in the Approvals hub (names only).
+
+### P2-07 Sequential numbering  (2026-12-05)
+What was done: migration `20261204030000_invoice_number_counter` (trigger on `invoices` that keeps the `INV` counter ahead of any number inserted, and a backfill).
+`invoiceNumberService.nextNumber(tx, key, scope)` (one atomic `INSERT ... ON CONFLICT DO UPDATE`, so the number lives and dies with the transaction) and
+`nextInvoiceNumber(tx, academicYear)`; `feeService.generateInvoice` takes its number inside the invoice transaction; the retry loop and `withInvoiceNumber` are gone.
+Files: migration; `invoiceNumberService.ts`; `feeService.ts`; tests `invoiceNumberService.test.ts` (new), `feeService.money.test.ts`, integration `invoiceNumbering.itest.ts` (new, **not run**);
+the integration TRUNCATE lists of `financeClaims`, `financialRegister`, `chartOfAccounts` and `accountingService` gained the new tables (the new foreign keys would have broken them).
+Decisions: I-91 to I-93.
+Remains: receipt numbers on the counter (P3-10); the other generators that still use `sequenceNumbers` (procurement, stocktake) are untouched.
+
+### P2-04 to P2-07 verification  (2026-12-06)
+- Unit suite (throwaway config, whole `apps/web`): baseline made before any change **32 failed, 2425 passed (2457)**; now **32 failed, 2489 passed (2521)**. The failing names are
+  **exactly the same 34 (13 files)**; none new, none gone. None of the baseline failure messages names a new route (they are the missing Prisma client, the parent role, jsdom and the
+  `PATCH /api/students/me/registration` finding).
+- Security documents: `endpoint-inventory.md` regenerated with the renderers in `test/security/docGen.ts` (665 to 672 endpoints; the 7 new ones and 5 new gates listed);
+  `role-resource-matrix.md` rendered identically. `securityDocs.test.ts` passes. The script `scripts/generate-security-docs.mts` is still missing from the checkout.
+- Postgres 16, a fresh database: all 45 migrations apply in order; the seven from P2-01 on apply a second time without error. A **full** second pass fails on 19 older migrations
+  (up to `20261123100000`, Prisma-generated, "already exists"); none from `20261126` onward fail. Each new rule was provoked and refused with its own message: month shape, unique
+  start, wrong or closed period (including the Blantyre midnight boundary), period dates fixed, closed period not deletable, zero or second live opening request, changed amount,
+  approval without a journal entry, own approval, delete, `openingEntryId` and date immutable, a bogus `openingEntryId`; and the counter: 20 sessions x 50 transactions (about a
+  quarter rolled back) gave 764 saved invoices numbered 1 to 764, none repeated, counter at 765; the trigger moves the counter past an inserted `INV-2032-0017`, and a lower or odd
+  number moves nothing; re-running the migration restores a deleted counter row.
+- eslint: 0 errors on the changed and new files under `apps/web` (after removing one unused import). The five changed `packages/shared` files are ignored by the web eslint
+  configuration, so they were not linted.
+- **Not run:** the integration suite (including `invoiceNumbering.itest.ts`), `prisma validate`, `format`, `generate` and `migrate diff` (engine blocked), a type check against the
+  generated client, the migrations on a Neon branch, any screen in a browser, a real upload to the storage bucket, a deployment with `FINANCE_DATA_KEY` set, a run with the
+  flag on in a preview.
+- Found by running it: the accounting tests failed to import after the period resolver was added (it pulls the Prisma runtime through the audit service), so those tests mock it;
+  a trigger test failed because the entry number is assigned by the database; the integration TRUNCATE lists broke on the new foreign keys; the endpoint inventory does not see routes
+  registered in a loop (the reject route is written as its own line).
+
+### Screen check list for the owner  (P2-04 to P2-07)
+With `finance.v2.accountsRegistry` **off** nothing about posting changes; the new screens can be read and the registry says it is not switched on. Use a preview with the flag on, `FINANCE_DATA_KEY` and `FINANCE_FINGERPRINT_KEY` set.
+1. Settings → Finance → **Periods**: no periods, a message and a button for the current fiscal year; pick the start month, generate it; twelve open months appear.
+   With the registry flag on, any posting dated outside the generated year is refused with "No financial period covers…" (try a payment or expense dated in an earlier year, if the form allows it).
+2. Settings → Finance → **Payment Accounts** as Finance: add a bank account (type a number already used: the duplicate warning appears), a mobile money, a cash (custodian) and a clearing account;
+   submit each. With the key unset the message says so and nothing crashes.
+3. As High Rank: Approvals inbox shows the drafts; approve one (the person who created or submitted it cannot); send another back and see it return to draft.
+4. Open an active account: details show the number masked; "Show number" works for High Rank and leaves an audit entry; history lists each step; try Archive on an account with a balance and read the blockers.
+5. Make a change to a bank number of an active account: it becomes a pending change that someone else approves.
+6. **Opening balance** on an active account as Finance: date, amount, a PDF; the account then shows "Waiting for approval". Try to approve it as the same person: not offered. Approve as High Rank:
+   the journal entry number is shown, the ledger balance equals the amount, the Opening balance button now only shows the record. A cash count works the same way; a negative amount is refused except for a bank account.
+7. Generate an invoice for a student; the number is the next one in the year. Generate two at once (two browsers): different, consecutive numbers.
+8. Check that `GET /api/finances/financial-accounts/selectable?use=RECEIVE_STUDENT_PAYMENTS` lists the approved accounts.
+
 ### Next in order
-P2-04 (registry screens) and P2-05 (payment forms use `/selectable`) follow on the owner's instruction. Before merging P2: run the integration suite, the rolled-back
-trial of the three new migrations on a Neon branch (runbook §2e), set `FINANCE_DATA_KEY` and `FINANCE_FINGERPRINT_KEY` in the host (runbook `finance-data-key.md`).
+P3 (receivables), P4 (spending) and P5 (payroll) start from `main` after the owner merges this branch; the payment forms adopt the account picker there. Before merging P2-04 to P2-07: run the integration suite,
+the rolled-back trial of the four new migrations on a Neon branch (runbook §2f), set the two data keys, and **generate the first fiscal year before switching the registry flag on**.
 
 ### Earlier "Next in order" (end of P1)
 P1 is complete in code. What is left is on the owner: run the integration suite, the rolled-back trial of `20261130090000_financial_audit_log` (the only

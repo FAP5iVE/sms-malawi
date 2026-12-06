@@ -258,6 +258,7 @@ export const SETTING_VALUE_SCHEMAS: { readonly [K in SettingKey]: z.ZodType } = 
   // ── Finance — v2 rollout flags (booleans) and the pending-proposal record
   [SETTING_KEYS.FINANCE_V2_LEDGER_ENGINE]:     z.boolean(),
   [SETTING_KEYS.FINANCE_V2_ACCOUNTS_REGISTRY]: z.boolean(),
+  [SETTING_KEYS.FINANCE_FISCAL_YEAR_START_MONTH]: z.number().int().min(1).max(12),
   [SETTING_KEYS.FINANCE_V2_RECEIVABLES]:       z.boolean(),
   [SETTING_KEYS.FINANCE_V2_EXPENSES]:          z.boolean(),
   [SETTING_KEYS.FINANCE_V2_PAYROLL]:           z.boolean(),

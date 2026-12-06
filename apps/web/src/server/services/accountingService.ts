@@ -37,6 +37,8 @@ import 'server-only'
 import type { Prisma, JournalEntryKind, FinancialSourceType, PartyType } from '@prisma/client'
 import { prisma }     from '@/lib/prisma'
 import { logger }     from '@/lib/logger'
+// [P2-05] Every posting resolves its financial period (off, and without periods, this changes nothing).
+import { resolvePeriodForPosting } from '@/server/services/financialPeriodService'
 // [P1-01] All arithmetic below uses the shared money utility (Decimal, half-up, 2 dp) instead of
 // JavaScript floats (plan X-11). Amounts still leave this module as numbers where they did before.
 import { add, sub, sum, round2, toNumber, eq, gt, lt, isZero, ZERO } from '@/lib/money'
@@ -350,10 +352,13 @@ export async function postEntry(
     }
     const ordered = [...deltaByAccount.entries()].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
 
+    // [P2-05] The period of the entry's date: refused here, before anything is claimed, when it takes no postings.
+    const periodId = await resolvePeriodForPosting(db, entry.entryDate)
+
     // 3. CLAIM: one conditional write; exactly one concurrent caller can change status DRAFT → POSTED.
     const claim = await db.journalEntry.updateMany({
       where: { id: entryId, status: 'DRAFT' },
-      data:  { status: 'POSTED', isPosted: true, postedAt: new Date(), postedByUid: actorUid },
+      data:  { status: 'POSTED', isPosted: true, postedAt: new Date(), postedByUid: actorUid, ...(periodId ? { periodId } : {}) },
     })
     if (claim.count !== 1) {
       throw new LedgerError('ALREADY_POSTED', 409, `Entry ${entryId} is already posted.`)

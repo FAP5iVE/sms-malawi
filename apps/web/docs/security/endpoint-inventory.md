@@ -8,9 +8,9 @@ Every server entry point, extracted from source by `test/security/endpointInvent
 
 | Measure | Count |
 |---|---:|
-| Express endpoints (mounted under `/api`) | 665 |
-| — mutations (non-GET) | 315 |
-| — with a role/permission gate | 576 (285 mutations) |
+| Express endpoints (mounted under `/api`) | 672 |
+| — mutations (non-GET) | 319 |
+| — with a role/permission gate | 583 (289 mutations) |
 | — signed-in only, with a declared policy | 64 |
 | — public (no identity) | 25 |
 | — declared `cron-or-admin` | 1 |
@@ -141,12 +141,17 @@ A student token passes `verifyAuth`; any mutation that is reachable without a ga
 | `mapping.decide` | admin, high_rank | high_rank | `finance.approveAccountMappings` |
 | `mapping.propose` | admin, finance | finance | `finance.manageAccountMappings` |
 | `mapping.view` | admin, high_rank, finance | high_rank, finance | `finance.viewLedger` |
+| `openingBalance.approve` | admin, high_rank | high_rank | `finance.approveOpeningBalance` |
+| `openingBalance.prepare` | admin, finance | finance | `finance.prepareOpeningBalance` |
+| `openingBalance.view` | admin, high_rank, finance | high_rank, finance | `finance.viewFinancialAccounts` |
 | `payment.record` | admin, finance | finance | `finance.recordPayment` |
 | `payroll.approve` | high_rank | high_rank | `finance.approvePayroll` |
 | `payroll.lock` | finance | finance | `finance.lockPayroll` |
 | `payroll.rollback` | finance | finance | `finance.rollbackPayroll` |
 | `payroll.run` | finance | finance | `finance.runPayroll` |
 | `payroll.view` | high_rank, finance, hr | high_rank, finance, hr | `finance.viewPayrollRuns` |
+| `period.generate` | admin, high_rank, finance | high_rank, finance | `finance.manageChartOfAccounts`, `finance.closePeriod` |
+| `period.view` | admin, high_rank, finance | high_rank, finance | `finance.viewLedger` |
 | `receipt.view` | admin, high_rank, finance, student | high_rank, finance, student (own) | `finance.viewPayments` |
 | `salaryStructure.manage` | high_rank, finance, hr | high_rank, finance, hr | `hr.manageSalaryStructure`, `finance.manageSalaryStructure` |
 | `scholarship.manage` | admin, finance | finance | `finance.manageScholarships` |
@@ -436,6 +441,7 @@ Columns: **Client IDs** = path params plus `body` / `query` when the handler rea
 | ● | POST | `/api/finances/financial-accounts/:id/pending-change/decision` | `requireFinancePermission(financialAccount.approve)` |  | :id, body |
 |  | GET | `/api/finances/financial-accounts/:id/revisions` | `requireFinancePermission(financialAccount.view)` |  | :id |
 | ● | POST | `/api/finances/financial-accounts/:id/submit` | `requireFinancePermission(financialAccount.manage)` |  | :id |
+|  | GET | `/api/finances/financial-accounts/:id/transactions` | `requireFinancePermission(financialAccount.view)` |  | :id |
 | ● | POST | `/api/finances/financial-accounts/check-duplicate` | `requireFinancePermission(financialAccount.manage)` |  | body |
 |  | GET | `/api/finances/financial-accounts/providers` | `requireFinancePermission(financialAccount.view)` |  | query |
 |  | GET | `/api/finances/financial-accounts/selectable` | `requireFinancePermission(financialAccount.select)` |  | query |
@@ -455,6 +461,8 @@ Columns: **Client IDs** = path params plus `body` / `query` when the handler rea
 |  | GET | `/api/finance-ledger/mappings/:key/history` | `requireFinancePermission(mapping.view)` |  | :key |
 | ● | POST | `/api/finance-ledger/mappings/proposals` | `requireFinancePermission(mapping.propose)` |  | body |
 | ● | POST | `/api/finance-ledger/mappings/proposals/:id/decision` | `requireFinancePermission(mapping.decide)` |  | :id, body |
+|  | GET | `/api/finance-ledger/periods` | `requireFinancePermission(period.view)` |  | — |
+| ● | POST | `/api/finance-ledger/periods/generate` | `requireFinancePermission(period.generate)` |  | body |
 
 ### finances
 
@@ -722,6 +730,15 @@ Columns: **Client IDs** = path params plus `body` / `query` when the handler rea
 | ● | POST | `/api/notifications/register-token` | signed-in user | own-data | body |
 |  | GET | `/api/notifications/token-status` | signed-in user | own-data | — |
 | ● | DELETE | `/api/notifications/unregister-token` | signed-in user | own-data | body |
+
+### openingBalances
+
+| M | Method | Path | Access | Declared policy | Client IDs |
+|:-:|---|---|---|---|---|
+|  | GET | `/api/finances/opening-balances` | `requireFinancePermission(openingBalance.view)` |  | query |
+| ● | POST | `/api/finances/opening-balances` | `requireFinancePermission(openingBalance.prepare)` |  | body |
+| ● | POST | `/api/finances/opening-balances/:id/approve` | `requireFinancePermission(openingBalance.approve)` |  | :id |
+| ● | POST | `/api/finances/opening-balances/:id/reject` | `requireFinancePermission(openingBalance.approve)` |  | :id |
 
 ### parent
 

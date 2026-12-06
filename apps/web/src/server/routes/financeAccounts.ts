@@ -16,6 +16,7 @@
  *   GET    /:id                    one account, masked
  *   GET    /:id/details            the full number (audited)
  *   GET    /:id/revisions          history
+ *   GET    /:id/transactions       latest posted lines of its ledger account  [P2-04]
  *   PATCH  /:id                    edit (sensitive details of a live account become a pending change)
  *   POST   /:id/submit             send a draft for approval
  *   POST   /:id/decision           approve or send back a submitted draft
@@ -30,6 +31,7 @@ import { requireFinancePermission } from '@/server/middleware/verifyPermission'
 import { sendError } from '@/server/lib/sendError'
 import * as service from '@/server/services/financialAccountService'
 import { assertRegistryOn } from '@/server/services/accountMappingService'
+import { lookupNames } from '@/server/services/approvals/helpers'
 import {
   CheckFinancialAccountDuplicateSchema,
   CreateFinancialAccountSchema,
@@ -106,9 +108,20 @@ financeAccountsRouter.get('/:id/details', verifyAuth, requireFinancePermission('
 
 financeAccountsRouter.get('/:id/revisions', verifyAuth, requireFinancePermission('financialAccount.view'), async (req, res) => {
   try {
-    return res.json(await service.listRevisions(String(req.params.id)))
+    const revisions = await service.listRevisions(String(req.params.id))
+    const names = await lookupNames(revisions.map((revision) => revision.changedByUid))
+    return res.json(revisions.map((revision) => ({ ...revision, changedByName: names.get(revision.changedByUid) ?? null })))
   } catch (err) {
     return sendError(res, err, tag('revisions'))
+  }
+})
+
+// [P2-04] The latest posted lines of the account's ledger account, for its detail panel.
+financeAccountsRouter.get('/:id/transactions', verifyAuth, requireFinancePermission('financialAccount.view'), async (req, res) => {
+  try {
+    return res.json(await service.listTransactions(String(req.params.id)))
+  } catch (err) {
+    return sendError(res, err, tag('transactions'))
   }
 })
 

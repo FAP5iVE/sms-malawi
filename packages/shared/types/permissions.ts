@@ -1813,6 +1813,13 @@ export const FINANCE_GATES = {
   'mapping.view':          { permissions: ['finance.viewLedger'], before: roles('admin', 'high_rank', 'finance') },
   'mapping.propose':       { permissions: ['finance.manageAccountMappings'], before: roles('admin', 'finance') },
   'mapping.decide':        { permissions: ['finance.approveAccountMappings'], before: roles('admin', 'high_rank') },
+  // [P2-05] Financial periods. Generating months changes what dates can be posted to.
+  'period.view':           { permissions: ['finance.viewLedger'], before: roles('admin', 'high_rank', 'finance') },
+  'period.generate':       { permissions: ['finance.manageChartOfAccounts', 'finance.closePeriod'], before: roles('admin', 'high_rank', 'finance') },
+  // [P2-06] Opening balances: Finance prepares, High Rank approves, never the same person (SoD-01).
+  'openingBalance.view':    { permissions: ['finance.viewFinancialAccounts'], before: roles('admin', 'high_rank', 'finance') },
+  'openingBalance.prepare': { permissions: ['finance.prepareOpeningBalance'], before: roles('admin', 'finance') },
+  'openingBalance.approve': { permissions: ['finance.approveOpeningBalance'], before: roles('admin', 'high_rank') },
   'financialAccount.view': { permissions: ['finance.viewFinancialAccounts'], before: roles('admin', 'high_rank', 'finance') },
   'financialAccount.viewDetails': { permissions: ['finance.viewFinancialAccountDetails'], before: roles('admin', 'high_rank', 'finance') },
   'financialAccount.manage':  { permissions: ['finance.manageFinancialAccounts'], before: roles('admin', 'finance') },

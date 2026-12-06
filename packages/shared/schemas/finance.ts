@@ -544,3 +544,44 @@ export type UpdateFinancialAccountInput = z.infer<typeof UpdateFinancialAccountS
 export type FinancialAccountCategory = z.infer<typeof FinancialAccountCategorySchema>
 export type FinancialAccountStatus = z.infer<typeof FinancialAccountStatusSchema>
 export type FinancialAccountUse = z.infer<typeof FinancialAccountUseSchema>
+
+// ─── [P2-05] Financial periods ───────────────────────────────────────────────
+
+export const GeneratePeriodsSchema = z.object({
+  /** The calendar year the fiscal year starts in. */
+  fiscalYear: z.number().int().min(2000).max(2100),
+  /** Only while no period exists. */
+  startMonth: z.number().int().min(1).max(12).optional(),
+})
+export type GeneratePeriodsInput = z.infer<typeof GeneratePeriodsSchema>
+
+// ─── OPENING BALANCES [P2-06] ───────────────────────────────
+
+/** An amount as typed: up to two decimals, negative for an overdrawn bank account, never zero. */
+export const OpeningBalanceAmountSchema = z
+  .string()
+  .trim()
+  .regex(/^-?\d{1,12}(\.\d{1,2})?$/, 'Enter the balance as a number with at most two decimals, without commas.')
+  .refine((value) => Number(value) !== 0, 'An account with nothing in it needs no opening balance.')
+
+/** The text fields of the multipart request; the evidence file travels beside them as `file`. */
+export const PrepareOpeningBalanceSchema = z.object({
+  financialAccountId: z.string().min(1),
+  asOfDate: z
+    .string()
+    .regex(/^\d{4}-\d{2}-\d{2}$/, 'Enter the date as YYYY-MM-DD.')
+    .refine((day) => {
+      const date = new Date(`${day}T00:00:00.000Z`)
+      return !Number.isNaN(date.getTime()) && date.toISOString().slice(0, 10) === day
+    }, 'That date does not exist.'),
+  amount: OpeningBalanceAmountSchema,
+  note: z.string().trim().max(500).optional(),
+})
+export type PrepareOpeningBalanceInput = z.infer<typeof PrepareOpeningBalanceSchema>
+
+export const OpeningBalanceDecisionSchema = z.object({
+  note: z.string().trim().max(500).optional(),
+})
+
+export const OpeningBalanceListQuerySchema = z.object({ accountId: z.string().min(1) })
+

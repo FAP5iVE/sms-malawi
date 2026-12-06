@@ -21,6 +21,8 @@ vi.mock('@/lib/prisma', () => ({
   },
 }))
 
+vi.mock('@/server/services/financialPeriodService', () => ({ resolvePeriodForPosting: vi.fn(async () => null) }))
+
 import { prisma } from '@/lib/prisma'
 import * as accounting from '../accountingService'
 

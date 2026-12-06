@@ -1,26 +1,43 @@
 // apps/web/src/server/services/invoiceNumberService.ts
 //
-// [CHANGE TYPE]: NEW FILE
-// [PURPOSE]: Sequential, human-readable Invoice.invoiceNumber generation
-//   (e.g. "INV-2026-0042"), used by feeService.generateInvoice(). Mirrors
-//   studentService.ts's nextRegistrationNo()/isUniqueConstraintError()
-//   pattern exactly: read the current max sequence for the prefix, then
-//   let the invoiceNumber @unique constraint (see schema.prisma) be the
-//   real source of truth under concurrency -- a P2002 on that column means
-//   two invoices raced for the same sequence, so the caller recomputes and
-//   retries rather than trusting the read.
-// [DEPENDS ON]: @shared/constants/malawi (generateInvoiceNumber -- pure
-//   formatter, see finance.ts's 2026-09-05 addition), studentService.ts's
-//   established retry pattern (not imported -- reproduced here, since
-//   isUniqueConstraintError is a small, file-local helper there too)
+// [CHANGE TYPE]: MODIFIED
+// [PLAN]: Finance Hardening Plan P2-07 (X-25, X-26).
+// [PURPOSE]: Numbers that never repeat and leave no gap.
+//   nextNumber(tx, key, scope)  the shared counter over "sequence_counters". It MUST be called with the transaction
+//                               that writes the numbered row: the counter row stays locked until that transaction ends,
+//                               so the next caller waits for it, and a rollback gives the number back.
+//   nextInvoiceNumber(tx, year) "INV-2026-0042", counted per opening year of the academic year.
+//   Before P2-07 the highest number was read and one added, and a unique-constraint clash was retried.
+//
+//   Keys 'JE', 'TXN' and 'FA' belong to database triggers and are refused here. Take the number as late in the
+//   transaction as the code allows: everyone else asking for the same (key, scope) waits from then on.
+// [DEPENDS ON]: @shared/constants/malawi (generateInvoiceNumber -- pure formatter);
+//   migration 20261204030000 (backfill and the trigger that keeps the INV counter ahead of any other writer)
 import 'server-only'
 
-import { Prisma } from '@prisma/client'
-import { prisma } from '@/lib/prisma'
-import { logger } from '@/lib/logger'
+import type { Prisma } from '@prisma/client'
 import { generateInvoiceNumber } from '@shared/constants/malawi'
 
-export const INVOICE_NUMBER_MAX_ATTEMPTS = 5
+export type CounterTx = Pick<Prisma.TransactionClient, '$queryRaw'>
+
+export const INVOICE_COUNTER_KEY = 'INV'
+
+const KEYS_OF_THE_DATABASE = new Set(['JE', 'TXN', 'FA'])
+
+/** The next number of (key, scope), starting at 1. */
+export async function nextNumber(tx: CounterTx, key: string, scope: string | number): Promise<number> {
+  const where = String(scope)
+  if (!key || !where) throw new Error('A counter needs a key and a scope.')
+  if (KEYS_OF_THE_DATABASE.has(key)) throw new Error(`The "${key}" counter is allocated by the database.`)
+  const rows = await tx.$queryRaw<Array<{ value: number | bigint }>>`
+    INSERT INTO "sequence_counters" AS c ("key", "scope", "nextValue")
+    VALUES (${key}, ${where}, 2)
+    ON CONFLICT ("key", "scope") DO UPDATE SET "nextValue" = c."nextValue" + 1
+    RETURNING c."nextValue" - 1 AS "value"`
+  const value = Number(rows[0]?.value)
+  if (!Number.isInteger(value) || value < 1) throw new Error(`The "${key}" counter returned no number.`)
+  return value
+}
 
 /** Academic years are stored as "2025/2026" — the invoice number uses the
  *  first (opening) year, matching how the migration backfilled existing
@@ -30,62 +47,7 @@ function openingYear(academicYear: string): number {
   return Number.isFinite(year) ? year : new Date().getFullYear()
 }
 
-export async function nextInvoiceNumber(academicYear: string): Promise<string> {
+export async function nextInvoiceNumber(tx: CounterTx, academicYear: string): Promise<string> {
   const year = openingYear(academicYear)
-  const prefix = `INV-${year}-`
-
-  const last = await prisma.invoice.findFirst({
-    where: { invoiceNumber: { startsWith: prefix } },
-    orderBy: { invoiceNumber: 'desc' },
-    select: { invoiceNumber: true },
-  })
-
-  const lastSeq = last ? parseInt(last.invoiceNumber.replace(prefix, ''), 10) : 0
-  const nextSeq = Number.isFinite(lastSeq) ? lastSeq + 1 : 1
-  return generateInvoiceNumber(year, nextSeq)
-}
-
-export function isUniqueConstraintError(err: unknown): boolean {
-  return err instanceof Prisma.PrismaClientKnownRequestError && err.code === 'P2002'
-}
-
-/** True only when the P2002 is specifically on the invoiceNumber unique
- *  constraint -- distinguishes "two requests raced for the same sequence
- *  number" (retryable, by computing a fresh one) from a genuine duplicate
- *  invoice on the (studentId, academicYear, term) constraint, which is a
- *  real conflict that a new invoice number can never fix and must
- *  propagate immediately instead of burning through retry attempts on. */
-function isInvoiceNumberCollision(err: unknown): boolean {
-  if (!isUniqueConstraintError(err)) return false
-  const target = (err as Prisma.PrismaClientKnownRequestError).meta?.target
-  const fields = Array.isArray(target) ? target : typeof target === 'string' ? [target] : []
-  return fields.some((f) => String(f).toLowerCase().includes('invoicenumber'))
-}
-
-/** Runs `createWithNumber` up to INVOICE_NUMBER_MAX_ATTEMPTS times, handing
- *  it a freshly-computed invoice number each attempt and retrying only on
- *  an invoiceNumber collision. Any other error -- including a genuine
- *  duplicate-invoice conflict -- propagates immediately on the first
- *  attempt, and the attempt ceiling itself also propagates. */
-export async function withInvoiceNumber<T>(
-  academicYear: string,
-  createWithNumber: (invoiceNumber: string) => Promise<T>
-): Promise<T> {
-  let lastErr: unknown
-  for (let attempt = 0; attempt < INVOICE_NUMBER_MAX_ATTEMPTS; attempt++) {
-    const invoiceNumber = await nextInvoiceNumber(academicYear)
-    try {
-      return await createWithNumber(invoiceNumber)
-    } catch (err) {
-      if (!isInvoiceNumberCollision(err)) throw err
-      lastErr = err
-      logger.warn(
-        { event: 'invoiceNumberService.collision', attempt: attempt + 1, invoiceNumber, academicYear },
-        '[invoiceNumberService] Invoice number collision — retrying'
-      )
-    }
-  }
-  throw lastErr instanceof Error
-    ? lastErr
-    : new Error('Failed to generate a unique invoice number after multiple attempts.')
+  return generateInvoiceNumber(year, await nextNumber(tx, INVOICE_COUNTER_KEY, year))
 }

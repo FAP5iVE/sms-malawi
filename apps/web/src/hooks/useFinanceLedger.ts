@@ -161,3 +161,39 @@ export const useDecideMapping = () =>
       method: 'POST',
       body: JSON.stringify({ decision: v.decision, ...(v.note ? { note: v.note } : {}) }),
     }))
+
+// ── Financial periods  [P2-05] ────────────────────────────────────────────────
+
+export interface FinancialPeriodRow {
+  id: string
+  startDate: string
+  endDate: string
+  fiscalYear: number
+  status: 'OPEN' | 'SOFT_CLOSED' | 'CLOSED'
+  closedAt: string | null
+}
+
+export interface PeriodOverview {
+  periods: FinancialPeriodRow[]
+  fiscalYearStartMonth: number
+  startMonthLocked: boolean
+  enforced: boolean
+  uncoveredMonths: string[]
+  generatable: number[]
+}
+
+export function useFinancialPeriods() {
+  return useQuery({
+    queryKey: ['finance-ledger', 'periods'],
+    queryFn: () => apiFetch<PeriodOverview>('/finance-ledger/periods'),
+  })
+}
+
+export function useGeneratePeriods() {
+  const qc = useQueryClient()
+  return useMutation({
+    mutationFn: (v: { fiscalYear: number; startMonth?: number }) =>
+      apiFetch<{ fiscalYear: number; created: number }>('/finance-ledger/periods/generate', { method: 'POST', body: JSON.stringify(v) }),
+    onSettled: () => void qc.invalidateQueries({ queryKey: ['finance-ledger', 'periods'] }),
+  })
+}

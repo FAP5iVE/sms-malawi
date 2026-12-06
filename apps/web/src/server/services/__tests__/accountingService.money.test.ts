@@ -25,6 +25,8 @@ const h = vi.hoisted(() => {
 vi.mock('@/lib/prisma', () => ({ prisma: h.prisma }))
 vi.mock('@/lib/logger', () => ({ logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() } }))
 
+vi.mock('@/server/services/financialPeriodService', () => ({ resolvePeriodForPosting: vi.fn(async () => null) }))
+
 import * as accounting from '../accountingService'
 
 const dec = (v: string | number) => new Decimal(v)

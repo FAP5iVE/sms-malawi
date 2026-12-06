@@ -2,10 +2,11 @@
  * apps/web/src/server/routes/financeLedger.ts
  *
  * [CHANGE TYPE]: NEW FILE
- * [PLAN]: Finance Hardening Plan P2-01 (chart of accounts) and P2-02 (posting map).
+ * [PLAN]: Finance Hardening Plan P2-01 (chart of accounts), P2-02 (posting map) and P2-05 (financial periods).
  * [PURPOSE]: The setup routes for the ledger: the chart of accounts and the posting map. Mounted at /finance-ledger.
  *   Reading is always open to the roles in FINANCE_GATES. Changing anything needs `finance.v2.accountsRegistry` to be
  *   on, so the old behaviour is untouched until the owner turns the registry on.
+ *   Generating periods is the exception: it is done BEFORE the flag is switched on, and changes nothing until then.
  * [WHY NEW]: finances.ts is already the size of three routers; these routes have their own gates, tests and flag.
  */
 import 'server-only'
@@ -15,12 +16,14 @@ import { requireFinancePermission } from '@/server/middleware/verifyPermission'
 import { sendError } from '@/server/lib/sendError'
 import * as chartService from '@/server/services/chartOfAccountsService'
 import * as mappingService from '@/server/services/accountMappingService'
+import * as periodService from '@/server/services/financialPeriodService'
 import { assertRegistryOn } from '@/server/services/accountMappingService'
 import {
   ChartAccountQuerySchema,
   ChartAccountReasonSchema,
   CreateChartAccountSchema,
   DecideAccountMappingSchema,
+  GeneratePeriodsSchema,
   ProposeAccountMappingSchema,
   UpdateChartAccountSchema,
 } from '@shared/schemas/finance'
@@ -138,5 +141,25 @@ financeLedgerRouter.post('/mappings/proposals/:id/decision', verifyAuth, require
     return res.json(await mappingService.decideMapping(String(req.params.id), parsed.data.decision, parsed.data.note, req.user!.uid))
   } catch (err) {
     return sendError(res, err, { tags: { module: 'financeLedger', route: 'mapping-decide' } })
+  }
+})
+
+// ── FINANCIAL PERIODS  [P2-05] ────────────────────────────────────────────────
+
+financeLedgerRouter.get('/periods', verifyAuth, requireFinancePermission('period.view'), async (_req, res) => {
+  try {
+    return res.json(await periodService.getPeriodOverview())
+  } catch (err) {
+    return sendError(res, err, { tags: { module: 'financeLedger', route: 'periods-list' } })
+  }
+})
+
+financeLedgerRouter.post('/periods/generate', verifyAuth, requireFinancePermission('period.generate'), async (req, res) => {
+  const parsed = GeneratePeriodsSchema.safeParse(req.body)
+  if (!parsed.success) return res.status(400).json({ errors: parsed.error.flatten() })
+  try {
+    return res.status(201).json(await periodService.generatePeriods(parsed.data, req.user!.uid))
+  } catch (err) {
+    return sendError(res, err, { tags: { module: 'financeLedger', route: 'periods-generate' } })
   }
 })

@@ -86,7 +86,11 @@ export interface FinancialAccountView {
   requiresReconciliation: boolean
   status: FinancialAccountStatus
   openingBalanceDate: Date | null
+  /** [P2-06] The posted opening-balance entry, or null while the account has none. */
+  openingEntryId: string | null
   createdByUid: string
+  /** [P2-04] Who sent the draft for approval, so a screen can say why they cannot approve it. */
+  submittedByUid: string | null
   submittedAt: Date | null
   approvedByUid: string | null
   approvedAt: Date | null
@@ -157,6 +161,7 @@ interface AccountRow {
   requiresReconciliation: boolean
   status: FinancialAccountStatus
   openingBalanceDate: Date | null
+  openingEntryId: string | null
   createdByUid: string
   submittedByUid: string | null
   submittedAt: Date | null
@@ -284,7 +289,9 @@ function toView(row: AccountRow): FinancialAccountView {
     requiresReconciliation: row.requiresReconciliation,
     status: row.status,
     openingBalanceDate: row.openingBalanceDate,
+    openingEntryId: row.openingEntryId ?? null,
     createdByUid: row.createdByUid,
+    submittedByUid: row.submittedByUid ?? null,
     submittedAt: row.submittedAt,
     approvedByUid: row.approvedByUid,
     approvedAt: row.approvedAt,
@@ -470,6 +477,8 @@ export async function archiveBlockers(tx: FinancialTx, row: AccountRow): Promise
   const drafts = await tx.journalLine.count({ where: { accountId: row.ledgerAccountId, journalEntry: { status: 'DRAFT' } } })
   if (drafts > 0) blockers.push(`${drafts} draft journal ${drafts === 1 ? 'entry touches' : 'entries touch'} the ledger account. Post or discard ${drafts === 1 ? 'it' : 'them'} first.`)
   if (row.pendingChange) blockers.push('A change to this account is waiting for approval. Approve or reject it first.')
+  const opening = await tx.openingBalance.count({ where: { financialAccountId: row.id, status: 'PENDING' } })
+  if (opening > 0) blockers.push('An opening balance for this account is waiting for approval. Approve or reject it first.')
   const settlesInto = await tx.financialAccount.findMany({
     where: { settlementAccountId: row.id, status: { not: 'ARCHIVED' } },
     select: { accountCode: true, displayName: true },
@@ -586,6 +595,40 @@ export async function checkDuplicate(
     duplicate: true,
     account: { id: other.id, accountCode: other.accountCode, displayName: other.displayName, status: other.status as FinancialAccountStatus, accountNumberMasked: maskAccountNumber(other.accountNumberLast4) },
   }
+}
+
+export interface AccountTransactionView {
+  journalEntryId: string
+  entryNumber: string
+  entryDate: Date
+  reference: string
+  description: string
+  /** Money into the account (a debit on its asset ledger account), as text with two decimals. */
+  moneyIn: string
+  moneyOut: string
+}
+
+const TRANSACTIONS_SHOWN = 25
+
+/** [P2-04] The latest posted lines on the account's ledger account, newest first. Drafts are not money yet. */
+export async function listTransactions(id: string): Promise<AccountTransactionView[]> {
+  const account = await prisma.financialAccount.findUnique({ where: { id }, select: { ledgerAccountId: true } })
+  if (!account) throw new FinancialError('NOT_FOUND', 404, 'Payment account not found.')
+  const lines = await prisma.journalLine.findMany({
+    where: { accountId: account.ledgerAccountId, journalEntry: { isPosted: true } },
+    include: { journalEntry: { select: { id: true, entryNumber: true, entryDate: true, reference: true, description: true } } },
+    orderBy: [{ journalEntry: { entryDate: 'desc' } }, { journalEntry: { entryNumber: 'desc' } }, { lineNumber: 'asc' }],
+    take: TRANSACTIONS_SHOWN,
+  })
+  return lines.map((line) => ({
+    journalEntryId: line.journalEntry.id,
+    entryNumber: line.journalEntry.entryNumber,
+    entryDate: line.journalEntry.entryDate,
+    reference: line.journalEntry.reference,
+    description: line.journalEntry.description,
+    moneyIn: money(line.debit).toFixed(2),
+    moneyOut: money(line.credit).toFixed(2),
+  }))
 }
 
 /** The full account number. Written to the audit log every time it is shown. */
@@ -749,7 +792,13 @@ async function planEdit(tx: FinancialTx, row: AccountRow, patch: UpdateFinancial
   if (patch.expectedFeeRule !== undefined) simple('expectedFeeRule', patch.expectedFeeRule)
   if (patch.openingBalanceDate !== undefined) {
     const next = patch.openingBalanceDate
-    if ((next?.getTime() ?? null) !== (row.openingBalanceDate?.getTime() ?? null)) put('openingBalanceDate', row.openingBalanceDate, next, false)
+    if ((next?.getTime() ?? null) !== (row.openingBalanceDate?.getTime() ?? null)) {
+      // [P2-06] Once the opening balance is posted, its date is part of the ledger.
+      if (row.openingEntryId) {
+        throw new FinancialError('STATE_CONFLICT', 409, 'The opening balance has been posted, so its date cannot be changed.')
+      }
+      put('openingBalanceDate', row.openingBalanceDate, next, false)
+    }
   }
   if (patch.custodianStaffId !== undefined && patch.custodianStaffId !== row.custodianStaffId) {
     await assertCustodian(tx, patch.custodianStaffId)

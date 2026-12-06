@@ -6,6 +6,7 @@
  */
 
 import { useState, useEffect } from 'react'
+import { useSearchParams } from 'next/navigation'
 import { StatusText } from '@/components/shared/StatusText'
 import { Loader2, Save, Plus, X } from 'lucide-react'
 import { apiFetch }            from '@/lib/api-client'
@@ -14,6 +15,8 @@ import { useFinanceAccess }    from '@/hooks/usePermissions'
 import { FeatureRollout }      from '@/components/settings/finance/FeatureRollout'
 import { ChartOfAccounts }     from '@/components/settings/finance/ChartOfAccounts'
 import { PostingMap }          from '@/components/settings/finance/PostingMap'
+import { PaymentAccounts }     from '@/components/settings/finance/PaymentAccounts'
+import { FinancialPeriods }    from '@/components/settings/finance/FinancialPeriods'
 import type { PayeBracket }    from '@shared/types/settings'
 
 const inputCls = 'w-full min-h-[44px] border border-base rounded-xl px-3 py-2.5 text-sm bg-page text-body focus:outline-none focus:ring-2 focus:ring-brand-teal/25'
@@ -250,7 +253,7 @@ function FinanceGeneralSettings() {
   )
 }
 
-type FinanceSection = 'general' | 'chart' | 'postingMap' | 'rollout'
+type FinanceSection = 'general' | 'accounts' | 'chart' | 'postingMap' | 'periods' | 'rollout'
 
 /**
  * Settings → Finance. Gains an internal sub-navigation (Finance Hardening
@@ -258,9 +261,12 @@ type FinanceSection = 'general' | 'chart' | 'postingMap' | 'rollout'
  * adds its own entry when its screen ships.
  *   General          — admin, finance (its API is admin/finance only). [P1-10] Under
  *                      finance.v2.permissions Admin reads it and only Finance saves.
+ *   Payment Accounts  — [P2-04] admin, high_rank and finance read; Finance changes, High Rank approves.
  *   Chart of Accounts — [P2-01] admin, high_rank and finance read; Finance changes it.
  *   Posting Map      — [P2-02] same readers; Finance proposes, High Rank approves (never the proposer).
+ *   Periods           — [P2-05] monthly financial periods by fiscal year.
  *   Feature rollout  — admin (read-only), finance (proposes), high_rank (approves)
+ * `?view=<section>` opens that section first (the Approvals inbox links here).
  */
 export function FinanceSettings() {
   const role = useAuthStore((s) => s.role)
@@ -271,21 +277,25 @@ export function FinanceSettings() {
   const finance = useFinanceAccess()
   const showChart = finance.can('chart.view')
   const showMap = finance.can('mapping.view') // [P2-02]
+  const showAccounts = finance.can('financialAccount.view') // [P2-04]
+  const showPeriods = finance.can('period.view') // [P2-05]
+  const view = useSearchParams()?.get('view')
   const sections: { id: FinanceSection; label: string }[] = [
     ...(showGeneral ? [{ id: 'general' as const, label: 'General' }] : []),
+    ...(showAccounts ? [{ id: 'accounts' as const, label: 'Payment Accounts' }] : []),
     ...(showChart ? [{ id: 'chart' as const, label: 'Chart of Accounts' }] : []),
     ...(showMap ? [{ id: 'postingMap' as const, label: 'Posting Map' }] : []),
+    ...(showPeriods ? [{ id: 'periods' as const, label: 'Periods' }] : []),
     { id: 'rollout' as const, label: 'Feature rollout' },
   ]
   const [picked, setPicked] = useState<FinanceSection | null>(null)
-  const active: FinanceSection = picked && sections.some((s) => s.id === picked)
-    ? picked
-    : (sections[0]?.id ?? 'rollout')
+  const wanted = picked ?? view
+  const active: FinanceSection = sections.find((s) => s.id === wanted)?.id ?? sections[0]?.id ?? 'rollout'
 
   return (
     <div className="space-y-6">
       {sections.length > 1 && (
-        <div role="tablist" aria-label="Finance settings" className="flex gap-2 border-b border-base">
+        <div role="tablist" aria-label="Finance settings" className="flex gap-2 border-b border-base overflow-x-auto">
           {sections.map((s) => (
             <button
               key={s.id}
@@ -293,7 +303,7 @@ export function FinanceSettings() {
               role="tab"
               aria-selected={active === s.id}
               onClick={() => setPicked(s.id)}
-              className={`min-h-[44px] px-4 text-sm font-heading font-semibold border-b-2 -mb-px transition-colors ${
+              className={`min-h-[44px] whitespace-nowrap px-4 text-sm font-heading font-semibold border-b-2 -mb-px transition-colors ${
                 active === s.id ? 'border-brand-teal text-brand-navy' : 'border-transparent text-muted hover:text-body'
               }`}
             >
@@ -302,7 +312,12 @@ export function FinanceSettings() {
           ))}
         </div>
       )}
-      {active === 'general' ? <FinanceGeneralSettings /> : active === 'chart' ? <ChartOfAccounts /> : active === 'postingMap' ? <PostingMap /> : <FeatureRollout />}
+      {active === 'general' && <FinanceGeneralSettings />}
+      {active === 'accounts' && <PaymentAccounts />}
+      {active === 'chart' && <ChartOfAccounts />}
+      {active === 'postingMap' && <PostingMap />}
+      {active === 'periods' && <FinancialPeriods />}
+      {active === 'rollout' && <FeatureRollout />}
     </div>
   )
 }

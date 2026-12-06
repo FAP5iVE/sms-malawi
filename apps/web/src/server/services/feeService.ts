@@ -41,6 +41,8 @@
 //   - generateInvoice() now assigns a real, sequential, human-readable
 //     Invoice.invoiceNumber via invoiceNumberService.withInvoiceNumber()
 //     instead of the bare cuid id being the only identifier.
+//     [P2-07] The number now comes from the sequence counter (nextInvoiceNumber,
+//     inside the invoice's own transaction); withInvoiceNumber() is gone.
 //   - addInvoiceLineItem() (new) — append one more fee type to an
 //     EXISTING invoice (the "+ Add a line" case), recomputing the
 //     invoice's subtotal/totalAmount/balance/status in one transaction.
@@ -81,7 +83,7 @@ import { getSchoolBranding } from '@/server/services/notificationService'
 import * as settingsService from '@/server/services/settingsService'
 import * as auditService from '@/server/services/auditService'
 import { SETTING_KEYS } from '@shared/types/settings'
-import { withInvoiceNumber } from '@/server/services/invoiceNumberService'
+import { nextInvoiceNumber } from '@/server/services/invoiceNumberService'
 // [P1-01] Exact Decimal money arithmetic (half-up, 2 dp) replaces the float `Math.round(n * 100) / 100`
 // that was repeated through this file (plan X-11, X-15).
 import {
@@ -331,45 +333,47 @@ export async function generateInvoice(
   const dueDate = new Date()
   dueDate.setDate(dueDate.getDate() + 30) // net-30, not user-configurable per invoice
 
-  const invoice = await withInvoiceNumber(data.academicYear, (invoiceNumber) =>
-    prisma.$transaction(async (tx) => {
-      const created = await tx.invoice.create({
-        data: {
-          invoiceNumber,
-          studentId: data.studentId,
-          academicYear: data.academicYear,
-          term: data.term,
-          subtotal,
-          discount,
-          latePenalty: 0,
-          totalAmount,
-          paidAmount: 0,
-          balance: totalAmount,
-          status: totalAmount <= 0 ? 'PAID' : 'UNPAID',
-          dueDate,
-          scholarshipId: scholarship?.id ?? null,
-          lineItems: { create: lineItemsData },
-        },
-        include: { lineItems: true, student: { select: { firstName: true, lastName: true, registrationNo: true, class: { select: { name: true } } } } },
+  // [P2-07] The number comes from the counter inside this transaction: if anything below fails, it is given back.
+  const invoice = await prisma.$transaction(async (tx) => {
+    for (const c of creditApplications) {
+      await tx.studentCredit.update({
+        where: { id: c.id },
+        data: { amount: c.remaining, lastAppliedAt: new Date() },
       })
-      for (const c of creditApplications) {
-        await tx.studentCredit.update({
-          where: { id: c.id },
-          data: { amount: c.remaining, lastAppliedAt: new Date() },
-        })
-      }
-      await auditService.recordFinancial(tx, {
-        action: 'finance.invoice_generated', entityType: 'Invoice', entityId: created.id, actorUid, actorRole,
-        after: {
-          invoiceNumber, studentId: data.studentId, academicYear: data.academicYear, term: data.term,
-          subtotal, discount, totalAmount, scholarshipId: scholarship?.id ?? null, creditApplied,
-          creditsLeft: creditApplications.map((c) => ({ creditId: c.id, remaining: c.remaining })),
-          feeStructureIds: data.feeStructureIds,
-        },
-      })
-      return created
+    }
+    // Taken late: every other invoice of the same year waits from here until this one is saved.
+    const invoiceNumber = await nextInvoiceNumber(tx, data.academicYear)
+    const created = await tx.invoice.create({
+      data: {
+        invoiceNumber,
+        studentId: data.studentId,
+        academicYear: data.academicYear,
+        term: data.term,
+        subtotal,
+        discount,
+        latePenalty: 0,
+        totalAmount,
+        paidAmount: 0,
+        balance: totalAmount,
+        status: totalAmount <= 0 ? 'PAID' : 'UNPAID',
+        dueDate,
+        scholarshipId: scholarship?.id ?? null,
+        lineItems: { create: lineItemsData },
+      },
+      include: { lineItems: true, student: { select: { firstName: true, lastName: true, registrationNo: true, class: { select: { name: true } } } } },
     })
-  )
+    await auditService.recordFinancial(tx, {
+      action: 'finance.invoice_generated', entityType: 'Invoice', entityId: created.id, actorUid, actorRole,
+      after: {
+        invoiceNumber, studentId: data.studentId, academicYear: data.academicYear, term: data.term,
+        subtotal, discount, totalAmount, scholarshipId: scholarship?.id ?? null, creditApplied,
+        creditsLeft: creditApplications.map((c) => ({ creditId: c.id, remaining: c.remaining })),
+        feeStructureIds: data.feeStructureIds,
+      },
+    })
+    return created
+    // Bulk generation and a busy fees desk queue on the counter, so allow for the wait.
+  }, { maxWait: 10_000, timeout: 20_000 })
 
   logger.info({
     event: 'invoice.generated', invoiceId: invoice.id, studentId: data.studentId,

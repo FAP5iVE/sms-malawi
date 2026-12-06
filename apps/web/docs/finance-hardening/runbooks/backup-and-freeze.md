@@ -134,6 +134,41 @@ After the merge:
 - If the build failed on a migration, fix the cause, run `prisma migrate resolve --rolled-back <folder>` against production (`DIRECT_URL`) and redeploy.
   The previous code keeps working against the new schema.
 
+## 2f. Merging P2-04 to P2-07 (`20261204000000_financial_periods`, `20261204010000_financial_source_opening_balance`, `20261204020000_opening_balances`, `20261204030000_invoice_number_counter`)
+
+Order matters; they run in the folder order. All four are additive and safe to run twice.
+
+Before the merge:
+1. The integration suite has passed on the test branch, including `invoiceNumbering.itest.ts` (written, never run), and the rolled-back trial (§2) has been done on a
+   branch of production data.
+2. M05 creates `financial_periods`, `account_period_balances` and two triggers (a period's dates never change and one that is not OPEN cannot be deleted; a journal entry going
+   from draft to posted must carry the period that holds its date, and not a CLOSED one). It touches no existing row. The previous code ignores it and keeps posting.
+3. `20261204010000` only adds a value to an enum. It has to be its own migration; do not merge it into the next one.
+4. `20261204020000` adds `opening_balances` and, on `financial_accounts`, a unique index, a foreign key and a guard: `openingEntryId` and `openingBalanceDate`
+   cannot change once set. A restore or test reset that deletes journal entries must also clear `opening_balances` and `financial_accounts` (the integration
+   TRUNCATE lists already do).
+5. `20261204030000` adds an AFTER INSERT trigger on `invoices` and backfills `sequence_counters` for key `INV` from the invoice numbers that exist
+   (format `INV-YYYY-n`). Check afterwards that for every year the counter is greater than the highest number issued that year.
+6. Nothing in this merge changes posting while `finance.v2.accountsRegistry` is off. Invoice numbering uses the counter at once (it is not behind a flag);
+   the number format is unchanged.
+
+Switching `finance.v2.accountsRegistry` on (a separate step, not part of the merge):
+- **Generate the current fiscal year first** (Settings → Finance → Periods; choose the start month on the first generation, it cannot be changed afterwards).
+  With the flag on, a posting to a date that no period covers is refused. Generate the next year when the screen warns about uncovered months; the daily job
+  also does it 60 days before the last period ends. The setting is cached: allow a minute after generating before testing.
+- Set `FINANCE_DATA_KEY` and `FINANCE_FINGERPRINT_KEY` (see 2e and `finance-data-key.md`) before Finance registers accounts.
+- Opening-balance evidence goes to the **finance** bucket, folder `evidence` (new prefix `finance_evidence`). Check the bucket exists and the application's
+  storage credentials can write there. Nothing was uploaded to a real bucket in testing.
+
+After the merge:
+- `_prisma_migrations` shows all four with `finished_at` set.
+- `SELECT count(*) FROM financial_periods` is 0 and `opening_balances` is empty until Finance acts.
+- `SELECT "key", "scope", "nextValue" FROM sequence_counters WHERE "key" = 'INV'` has one row per invoice year.
+- Generate one invoice: its number is the next one in that year, with no gap.
+- If the build failed on a migration: fix the cause, `prisma migrate resolve --rolled-back <folder>` against production (`DIRECT_URL`), redeploy. The previous code
+  keeps working against the new schema, except that an invoice created by the old code does not move the counter by itself (the trigger does, for numbers
+  in the `INV-YYYY-n` format).
+
 ## 3. Rolling a migration back
 
 Because migrations are additive, the first response to a problem is **to switch the module's flag off**
