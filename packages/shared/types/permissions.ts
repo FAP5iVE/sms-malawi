@@ -1850,6 +1850,22 @@ export const FINANCE_GATES = {
   'fineWaiver.list':       { permissions: ['finance.viewLibraryFines'], before: anyOf('library.waiveFine', 'finance.waiveFine') },
   'fineWaiver.requestForOthers': { permissions: ['library.requestFineWaiver'], before: anyOf('library.waiveFine', 'finance.waiveFine') },
   'fineWaiver.decide':     { permissions: ['finance.approveFineWaiver'], before: anyOf('library.waiveFine', 'finance.waiveFine') },
+  // [P5] Payroll payments, statutory remittances and staff loans. Same permissions as before; a void of a run that was
+  // already submitted is limited further inside the service.
+  'payroll.void':                unchanged('finance.runPayroll'),
+  'payroll.disburse':            unchanged('finance.disbursePayroll'),
+  'payroll.confirmDisbursement': unchanged('finance.confirmDisbursement'),
+  'statutory.view':              unchanged('finance.viewPayrollRuns'),
+  'statutory.pay':               unchanged('finance.manageStatutory'),
+  'loan.writeOff':               unchanged('finance.writeOffLoan'),
+  // Library fines taken from salary (P5-08, off): Finance records the consent, HR approves it.
+  // HR's approval permission is the one HR already uses for staff money approvals (Admin does not hold it).
+  'fineDeduction.view':          { permissions: ['finance.receiveLibraryFine', 'hr.approveLoan'], before: anyOf('finance.receiveLibraryFine', 'hr.approveLoan') },
+  'fineDeduction.record':        unchanged('finance.receiveLibraryFine'),
+  'fineDeduction.approve':       unchanged('hr.approveLoan'),
+  'fineDeduction.revoke':        { permissions: ['finance.receiveLibraryFine', 'hr.approveLoan'], before: anyOf('finance.receiveLibraryFine', 'hr.approveLoan') },
+  // A rollback is asked for by Finance and decided by High Rank. `payroll.rollback` (existing) stays the request.
+  'payroll.rollbackDecide':      { permissions: ['finance.rollbackPayroll', 'finance.approveRollback'], before: anyOf('finance.rollbackPayroll') },
 } as const satisfies Record<string, FinanceGateRule>
 
 export type FinanceGate = keyof typeof FINANCE_GATES

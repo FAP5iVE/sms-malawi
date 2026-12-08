@@ -23,6 +23,8 @@ import { format } from 'date-fns'
 import { Building2, Users, ArrowUpRight, Check, Loader2, AlertCircle } from 'lucide-react'
 import type { ApiExpense, ApiStaffLoan } from '@shared/types/api'
 import { statusWord } from '@/lib/hills/statusWord'
+import { LoanMoneyActions } from '@/components/hr/LoanMoneyActions' // [P5-06]
+import { useLoanMoneyMode } from '@/hooks/usePayrollPayments' // [P5-06]
 
 export function DebtsLoansTab() {
   const { data, isLoading, isError } = useDebts()
@@ -30,6 +32,10 @@ export function DebtsLoansTab() {
   const { can } = usePermissions()
   // [P1-10] Under finance.v2.permissions paying belongs to Finance, not to the approver.
   const canMarkPaid = useFinanceAccess().offers('expense.markPaid', can('finance.approveExpense'))
+  // [P5-06] With loans keeping money records: record repayments, write off, and see the statement here.
+  const moneyMode = useLoanMoneyMode().data?.moneyRecords === true
+  const canRepayLoan = can('finance.recordLoanRepayment')
+  const canDisburseLoan = can('finance.disburseLoan')
 
   const vendorDebts   = (data?.vendorDebts   ?? []) as ApiExpense[]
   const staffLoans    = (data?.staffLoans    ?? []) as ApiStaffLoan[]
@@ -151,9 +157,12 @@ export function DebtsLoansTab() {
                     {formatMWK(l.monthlyDeduction)}/mo deduction · {statusWord(l.status)}
                   </p>
                 </div>
-                <p className="text-sm font-semibold text-tone-amber shrink-0">
-                  {formatMWK(l.balance)} remaining
-                </p>
+                <div className="flex items-center gap-3 flex-wrap justify-end">
+                  <p className="text-sm font-semibold text-tone-amber shrink-0">
+                    {formatMWK(l.balance)} remaining
+                  </p>
+                  {moneyMode && <LoanMoneyActions loan={l} canDisburse={canDisburseLoan} canRepay={canRepayLoan} />}
+                </div>
               </div>
             ))}
           </div>

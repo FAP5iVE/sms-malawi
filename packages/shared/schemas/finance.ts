@@ -585,3 +585,95 @@ export const OpeningBalanceDecisionSchema = z.object({
 
 export const OpeningBalanceListQuerySchema = z.object({ accountId: z.string().min(1) })
 
+// ─────────────────────────────────────────────────────────────────────────────
+// [P5] Payroll payments, statutory remittances and staff loans
+// ─────────────────────────────────────────────────────────────────────────────
+
+/** An amount in kwacha with at most 2 decimal places, more than zero. Kept as text so no float touches it. */
+export const P5AmountSchema = z
+  .string()
+  .trim()
+  .regex(/^\d{1,10}(\.\d{1,2})?$/, 'Enter an amount with at most 2 decimal places.')
+  .refine((value) => Number(value) > 0, 'The amount must be more than zero.')
+
+const P5DaySchema = z
+  .string()
+  .regex(/^\d{4}-\d{2}-\d{2}$/, 'Enter the date as YYYY-MM-DD.')
+  .refine((day) => {
+    const date = new Date(`${day}T00:00:00.000Z`)
+    return !Number.isNaN(date.getTime()) && date.toISOString().slice(0, 10) === day
+  }, 'That date does not exist.')
+
+export const PayrollVoidSchema = z.object({ reason: z.string().trim().min(1, 'A reason is required.').max(500) })
+
+/** Multipart fields: `payslipIds` arrives as a JSON array in text, or is left out for every unpaid payslip. */
+export const CreatePayrollDisbursementSchema = z.object({
+  financialAccountId: z.string().min(1),
+  method: PaymentMethodSchema,
+  reference: z.string().trim().min(1, 'Enter the bank or mobile-money reference.').max(120),
+  note: z.string().trim().max(500).optional(),
+  payslipIds: z
+    .string()
+    .optional()
+    .transform((text, ctx) => {
+      if (!text) return undefined
+      try {
+        const parsed: unknown = JSON.parse(text)
+        if (Array.isArray(parsed) && parsed.every((x) => typeof x === 'string' && x.length > 0) && parsed.length <= 500) return parsed as string[]
+      } catch { /* falls through to the issue below */ }
+      ctx.addIssue({ code: 'custom', message: 'Choose the payslips from the list.' })
+      return z.NEVER
+    }),
+})
+
+export const ConfirmPayrollDisbursementSchema = z.object({
+  items: z
+    .array(z.object({
+      paymentId: z.string().min(1),
+      status: z.enum(['PAID', 'FAILED']),
+      reference: z.string().trim().max(120).optional(),
+    }))
+    .min(1).max(500),
+})
+
+export const ReturnPayslipPaymentSchema = z.object({ reason: z.string().trim().min(1, 'A reason is required.').max(500) })
+
+export const PayStatutoryRemittanceSchema = z.object({
+  amount: P5AmountSchema,
+  financialAccountId: z.string().min(1),
+  method: PaymentMethodSchema,
+  reference: z.string().trim().min(1, 'Enter the bank or mobile-money reference.').max(120),
+  paidAt: P5DaySchema.optional(),
+})
+
+export const StatutoryRemittanceListQuerySchema = z.object({
+  status: z.enum(['DUE', 'PARTIAL', 'PAID', 'OVERDUE', 'CANCELLED']).optional(),
+  kind: z.enum(['PAYE', 'PENSION_EMPLOYEE', 'PENSION_EMPLOYER', 'OTHER']).optional(),
+  year: z.coerce.number().int().min(2000).max(2100).optional(),
+})
+
+export const DisburseStaffLoanSchema = z.object({
+  financialAccountId: z.string().min(1),
+  method: PaymentMethodSchema,
+  reference: z.string().trim().min(1, 'Enter the bank or mobile-money reference.').max(120),
+  paidAt: P5DaySchema.optional(),
+})
+
+export const RecordStaffLoanRepaymentSchema = DisburseStaffLoanSchema.extend({ amount: P5AmountSchema })
+
+export const WriteOffStaffLoanSchema = z.object({ reason: z.string().trim().min(1, 'A reason is required.').max(500) })
+
+export const EmployerCostsSchema = z.object({
+  employerPensionPercent: z.number().min(0).max(100),
+})
+
+export const RecordFineDeductionConsentSchema = z.object({
+  fineId: z.string().min(1),
+  maxAmount: P5AmountSchema,
+  consentedAt: P5DaySchema,
+})
+
+export const FineDeductionConsentListQuerySchema = z.object({
+  status: z.enum(['REQUESTED', 'APPROVED', 'REVOKED', 'USED']).optional(),
+})
+

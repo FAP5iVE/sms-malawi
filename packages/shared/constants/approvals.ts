@@ -88,6 +88,7 @@ export const APPROVAL_SOURCES = [
   'application',
   'placement_claim',
   'announcement',
+  'payroll_rollback', // [P5-03]
 ] as const
 export type ApprovalSource = (typeof APPROVAL_SOURCES)[number]
 
@@ -213,6 +214,22 @@ export const APPROVAL_SOURCE_META: Record<ApprovalSource, ApprovalSourceMeta> = 
     blockSelfReview: true,
     href: '/finances',
     approveHint: 'An approved run can then be locked and paid by Finance.',
+  },
+  // [P5-03] A request to roll back a locked payroll run. Approving undoes the posting, the loan repayments and the due rows.
+  payroll_rollback: {
+    source: 'payroll_rollback',
+    module: 'finance',
+    typeLabel: 'Payroll rollback',
+    approve: { anyPermission: ['finance.approveRollback'], financeGate: 'payroll.rollbackDecide' },
+    reject:  { anyPermission: ['finance.approveRollback'], financeGate: 'payroll.rollbackDecide' },
+    approveLabel: 'Approve rollback',
+    rejectLabel: 'Reject',
+    returnLabel: 'Return',
+    reasonRequired: true,
+    requesterCanCancel: false,
+    blockSelfReview: true,
+    href: '/finances',
+    approveHint: 'Approving reverses the payroll entry, the loan repayments taken from salary and the tax and pension amounts due. It is refused once any salary or tax has been paid.',
   },
   // [P2-04] A submitted payment-account draft, or a change to a live account's bank details waiting for approval.
   financial_account: {

@@ -227,6 +227,9 @@ export const SETTING_KEYS = {
   // ── Finance — payroll
   FINANCE_PAYROLL_RUN_DAY:        'finance_payroll_run_day',
   FINANCE_PENSION_PERCENT:        'finance_pension_percent',
+  FINANCE_EMPLOYER_PENSION_PERCENT: 'finance_employer_pension_percent', // [P5-01] OQ-06: the only employer cost modelled
+  LIBRARY_FINES_STAFF_PAYROLL_DEDUCTION_ENABLED: 'library_fines_staff_payroll_deduction_enabled', // [P5-08] OFF (OQ-12, D-23)
+  LIBRARY_FINES_MAX_DEDUCTION_PERCENT_OF_NET: 'library_fines_max_deduction_percent_of_net',             // [P5-08]
   FINANCE_PAYE_BRACKETS:          'finance_paye_brackets',
   // [PRODUCTION FIX 2026-07-28] No interest rate concept existed anywhere
   // in the loan system at all — staff loans were effectively interest-free
@@ -446,6 +449,9 @@ export interface SettingValueMap {
   // ── Finance — payroll
   readonly [SETTING_KEYS.FINANCE_PAYROLL_RUN_DAY]:   number        // 1–28
   readonly [SETTING_KEYS.FINANCE_PENSION_PERCENT]:   number        // percentage
+  readonly [SETTING_KEYS.FINANCE_EMPLOYER_PENSION_PERCENT]: number // [P5-01] percentage of gross
+  readonly [SETTING_KEYS.LIBRARY_FINES_STAFF_PAYROLL_DEDUCTION_ENABLED]: boolean // [P5-08]
+  readonly [SETTING_KEYS.LIBRARY_FINES_MAX_DEDUCTION_PERCENT_OF_NET]: number     // [P5-08] percentage of net pay
   readonly [SETTING_KEYS.FINANCE_PAYE_BRACKETS]:     PayeBracket[]
   readonly [SETTING_KEYS.STAFF_LOAN_INTEREST_RATE]:  number // annual percentage
   readonly [SETTING_KEYS.RECEIPT_PREFIX]:            string
@@ -889,6 +895,30 @@ export const SETTING_META: { readonly [K in SettingKey]: SettingMeta<K> } = {
     isPublic: false,
     description: 'Employee pension contribution as a percentage of gross salary.',
     defaultValue: 5,
+  },
+  // [P5-01] The employer's pension contribution, as a percentage of each staff member's gross pay. It is booked as an
+  // employer cost and owed to the pension body. Default 0: nothing is booked until Finance sets the rate (OQ-06).
+  [SETTING_KEYS.FINANCE_EMPLOYER_PENSION_PERCENT]: {
+    key: SETTING_KEYS.FINANCE_EMPLOYER_PENSION_PERCENT,
+    category: SETTING_CATEGORIES.FINANCE,
+    isPublic: false,
+    description: 'Employer pension contribution as a percentage of gross salary. 0 = none booked.',
+    defaultValue: 0,
+  },
+  // [P5-08] Salary deduction for library fines (D-23). The owner decided it stays OFF (OQ-12); nothing reads it while off.
+  [SETTING_KEYS.LIBRARY_FINES_STAFF_PAYROLL_DEDUCTION_ENABLED]: {
+    key: SETTING_KEYS.LIBRARY_FINES_STAFF_PAYROLL_DEDUCTION_ENABLED,
+    category: SETTING_CATEGORIES.FINANCE,
+    isPublic: false,
+    description: 'Allow a staff member\'s library fine to be taken from their salary, with their recorded consent and HR approval. Off.',
+    defaultValue: false,
+  },
+  [SETTING_KEYS.LIBRARY_FINES_MAX_DEDUCTION_PERCENT_OF_NET]: {
+    key: SETTING_KEYS.LIBRARY_FINES_MAX_DEDUCTION_PERCENT_OF_NET,
+    category: SETTING_CATEGORIES.FINANCE,
+    isPublic: false,
+    description: 'The most that library fines may take from one month\'s net pay, as a percentage of it.',
+    defaultValue: 10,
   },
   [SETTING_KEYS.FINANCE_PAYE_BRACKETS]: {
     key: SETTING_KEYS.FINANCE_PAYE_BRACKETS,

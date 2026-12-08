@@ -627,6 +627,18 @@ export interface ApiPayrollRun {
   approvedByUid?: string
   approvedAt?: string
   completedAt?: string
+  /** [P5-02] Which version of the month this run is (a voided run is followed by a new version). */
+  version?: number
+  /** [P5-03] An open rollback request, and how the last one ended. */
+  rollbackRequestedByUid?: string | null
+  rollbackRequestedAt?: string | null
+  rollbackRequestReason?: string | null
+  rollbackDecision?: 'APPROVED' | 'REJECTED' | null
+  rollbackDecidedAt?: string | null
+  /** [P5-01] Employer pension, a stored component total (text). */
+  totalPensionEmployer?: number | string
+  /** [P5-07] Loans repaid through this run (a stored component total, text). */
+  totalLoanDeduction?: number | string
   payslips?: ApiPayslip[]
   /** Present on GET /payroll (payrollService.getPayrollHistory), absent on workflow-action responses. */
   _count?: { payslips: number }
@@ -701,6 +713,10 @@ export interface ApiPayslip {
   loanDeduction: number
   /** Pay withheld for half-paid or unpaid leave that month. grossSalary is already net of it. */
   leaveDeduction?: number
+  /** [P5] Employer pension, fine taken from salary, and the stored PDF key (null until the PDF is made). Decimal columns arrive as text. */
+  employerPension?: number | string
+  fineDeduction?: number | string
+  payslipKey?: string | null
   netSalary: number
   payslipUrl?: string // signed URL from R2
   /** Present on GET /payroll/my-payslips (payrollService.getStaffPayslips's

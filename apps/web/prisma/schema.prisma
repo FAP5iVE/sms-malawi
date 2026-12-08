@@ -863,8 +863,37 @@ model PayrollRun {
   completedAt    DateTime?
   createdAt      DateTime        @default(now())
   payslips       Payslip[]
+  // [P5-02] Versions: a wrong run is VOIDED (kept) and a new version of the month can be run. UQ-18 is the pair of
+  // indexes in migration 20261230010000: unique (month, year, version) here, and a partial unique (month, year) for
+  // runs that are not VOIDED or FAILED, which Prisma cannot declare.
+  version              Int       @default(1)
+  lockedAt             DateTime?
+  lockedByUid          String?
+  rollbackCount        Int       @default(0)
+  voidedAt             DateTime?
+  voidedByUid          String?
+  voidReason           String?
+  // [P5-01] One total per component: sums of the rounded payslip values (X-40).
+  totalPaye            Decimal   @default(0) @db.Decimal(12, 2)
+  totalPensionEmployee Decimal   @default(0) @db.Decimal(12, 2)
+  totalPensionEmployer Decimal   @default(0) @db.Decimal(12, 2)
+  totalLoanDeduction   Decimal   @default(0) @db.Decimal(12, 2)
+  totalOtherDeductions Decimal   @default(0) @db.Decimal(12, 2)
+  totalLeaveDeduction  Decimal   @default(0) @db.Decimal(12, 2)
+  totalEmployerOther   Decimal   @default(0) @db.Decimal(12, 2)
+  totalFineDeduction   Decimal   @default(0) @db.Decimal(12, 2)
+  disbursements        PayrollDisbursement[]
+  remittances          StatutoryRemittance[]
+  loanRepayments       StaffLoanRepayment[]
+  // [P5-03] A rollback is requested by Finance and approved by High Rank (migration 20261230040000).
+  rollbackRequestedByUid String?
+  rollbackRequestedAt    DateTime?
+  rollbackRequestReason  String?
+  rollbackDecidedByUid   String?
+  rollbackDecidedAt      DateTime?
+  rollbackDecision       String?   // APPROVED | REJECTED
 
-  @@unique([month, year])
+  @@unique([month, year, version])
   @@map("payroll_runs")
 }
 
@@ -875,6 +904,7 @@ enum PayrollStatus {
   LOCKED
   COMPLETED
   FAILED
+  VOIDED // [P5-02]
   }
 
 model Payslip {
@@ -893,9 +923,25 @@ model Payslip {
   netSalary     Decimal    @db.Decimal(12, 2)
   payslipKey    String?    // R2 object key for PDF payslip
   createdAt     DateTime   @default(now())
+  // [P5-01] The foreign keys to staff_profiles (staffId) and staff_loan_repayments (loanRepaymentId) are in the
+  // migration; the schema declares no relation to those shared models, to leave them untouched.
+  staffId            String?
+  employerPension    Decimal @default(0) @db.Decimal(12, 2)
+  employerOther      Decimal @default(0) @db.Decimal(12, 2)
+  otherDeduction     Decimal @default(0) @db.Decimal(12, 2)
+  fineDeduction      Decimal @default(0) @db.Decimal(12, 2)
+  roundingAdjustment Decimal @default(0) @db.Decimal(12, 2)
+  /// 1 = the old calculation, 2 = the P5 calculation. CHK-11 (the net-pay equation) is enforced for 2 only.
+  calcVersion        Int     @default(1) @db.SmallInt
+  loanRepaymentId    String?
+  payments           PayslipPayment[]
+  loanRepayments     StaffLoanRepayment[]
 
+  @@unique([payrollRunId, staffUid])
   @@index([staffUid])
   @@index([payrollRunId])
+  @@index([staffId])
+  @@index([loanRepaymentId])
   @@map("payslips")
 }
 
@@ -1356,6 +1402,7 @@ enum FinancialSourceType {
   PAYROLL_RUN
   LIBRARY_FINE
   OPENING_BALANCE // [P2-06]
+  STAFF_LOAN // [P5-06]
 }
 
 enum PartyType {
@@ -2259,6 +2306,13 @@ model StaffLoan {
   disbursedAt     DateTime?
   // [P1-08] Who released the money (X-38).
   disbursedByUid  String?
+  // [P5-06] The interest that was added to the balance when the loan was requested (recognised as income when it is
+  // collected, OQ-09). Repayments are rows of staff_loan_repayments; balance and totalRepaid stay as a cache (INV-11).
+  interestAmount  Decimal      @default(0) @db.Decimal(12,2)
+  settledAt       DateTime?
+  version         Int          @default(0)
+  disbursement    StaffLoanDisbursement?
+  repayments      StaffLoanRepayment[]
   createdAt       DateTime     @default(now())
   updatedAt       DateTime     @updatedAt
 
@@ -4114,3 +4168,218 @@ model GuardianAccessLog {
   @@index([createdAt])
   @@map("guardian_access_logs")
 }
+
+// ═══════════════════════════════════════════════════════════════════════════════════════════════════
+// [P5] Payroll, statutory remittances and staff loans (migrations 20261230000000 to 20261230020000).
+// Relations to FinancialAccount, FinancialTransaction and StaffProfile are in the SQL only (foreign keys), so that the
+// shared models are not edited by this phase.
+// ═══════════════════════════════════════════════════════════════════════════════════════════════════
+
+enum PayrollDisbursementStatus {
+  PENDING
+  PARTIAL
+  DISBURSED
+  FAILED
+}
+
+enum PayslipPaymentStatus {
+  PENDING
+  PAID
+  FAILED
+  RETURNED
+}
+
+enum StatutoryRemittanceKind {
+  PAYE
+  PENSION_EMPLOYEE
+  PENSION_EMPLOYER
+  OTHER
+}
+
+enum StatutoryRemittanceStatus {
+  DUE
+  PARTIAL
+  PAID
+  OVERDUE
+  CANCELLED
+}
+
+enum StaffLoanRepaymentSource {
+  PAYROLL
+  MANUAL
+  SETTLEMENT
+  WRITE_OFF
+}
+
+/// One batch of salary payments for a LOCKED run (P5-04). Evidence: financial_evidence, ownerType "PayrollDisbursement".
+model PayrollDisbursement {
+  id                 String                    @id @default(cuid())
+  disbursementNumber String                    @unique
+  payrollRunId       String
+  payrollRun         PayrollRun                @relation(fields: [payrollRunId], references: [id])
+  financialAccountId String
+  method             PaymentMethod
+  reference          String
+  totalAmount        Decimal                   @db.Decimal(14, 2)
+  status             PayrollDisbursementStatus @default(PENDING)
+  note               String?
+  createdByUid       String
+  createdAt          DateTime                  @default(now())
+  confirmedByUid     String?
+  disbursedAt        DateTime?
+  version            Int                       @default(0)
+  payments           PayslipPayment[]
+
+  @@index([payrollRunId])
+  @@index([financialAccountId])
+  @@map("payroll_disbursements")
+}
+
+model PayslipPayment {
+  id                     String               @id @default(cuid())
+  disbursementId         String
+  disbursement           PayrollDisbursement  @relation(fields: [disbursementId], references: [id])
+  payslipId              String
+  payslip                Payslip              @relation(fields: [payslipId], references: [id])
+  amount                 Decimal              @db.Decimal(12, 2)
+  status                 PayslipPaymentStatus @default(PENDING)
+  reference              String?
+  paidAt                 DateTime?
+  confirmedByUid         String?
+  financialTransactionId String?
+  createdAt              DateTime             @default(now())
+
+  @@unique([disbursementId, payslipId])
+  @@index([payslipId])
+  @@index([disbursementId])
+  @@map("payslip_payments")
+}
+
+/// What is due to a tax or pension body for one run (P5-05). Created when the run is locked.
+model StatutoryRemittance {
+  id                 String                    @id @default(cuid())
+  remittanceNumber   String                    @unique
+  payrollRunId       String
+  payrollRun         PayrollRun                @relation(fields: [payrollRunId], references: [id])
+  kind               StatutoryRemittanceKind
+  periodMonth        Int
+  periodYear         Int
+  payeeName          String
+  amountDue          Decimal                   @db.Decimal(14, 2)
+  amountPaid         Decimal                   @default(0) @db.Decimal(14, 2)
+  dueDate            DateTime                  @db.Date
+  status             StatutoryRemittanceStatus @default(DUE)
+  financialAccountId String?
+  reference          String?
+  paidAt             DateTime?
+  cancelledAt        DateTime?
+  cancelReason       String?
+  createdAt          DateTime                  @default(now())
+  version            Int                       @default(0)
+  payments           StatutoryRemittancePayment[]
+
+  @@index([status, dueDate])
+  @@index([payrollRunId])
+  @@map("statutory_remittances")
+}
+
+/// One payment against a due row. Never changed or deleted. Evidence: ownerType "StatutoryRemittancePayment".
+model StatutoryRemittancePayment {
+  id                     String              @id @default(cuid())
+  remittanceId           String
+  remittance             StatutoryRemittance @relation(fields: [remittanceId], references: [id])
+  amount                 Decimal             @db.Decimal(14, 2)
+  financialAccountId     String
+  method                 PaymentMethod
+  reference              String
+  paidAt                 DateTime
+  paidByUid              String
+  financialTransactionId String              @unique
+  createdAt              DateTime            @default(now())
+
+  @@index([remittanceId])
+  @@map("statutory_remittance_payments")
+}
+
+/// How a staff loan was paid out (P5-06): at most one per loan. Evidence: ownerType "StaffLoanDisbursement".
+model StaffLoanDisbursement {
+  id                     String        @id @default(cuid())
+  loanId                 String        @unique
+  loan                   StaffLoan     @relation(fields: [loanId], references: [id])
+  amount                 Decimal       @db.Decimal(12, 2)
+  method                 PaymentMethod
+  financialAccountId     String
+  reference              String
+  paidAt                 DateTime
+  paidByUid              String
+  financialTransactionId String        @unique
+  createdAt              DateTime      @default(now())
+
+  @@index([financialAccountId])
+  @@map("staff_loan_disbursements")
+}
+
+/// One repayment of a staff loan. UQ-17: a payslip makes one live repayment per loan (partial unique index in the migration).
+model StaffLoanRepayment {
+  id                     String                   @id @default(cuid())
+  loanId                 String
+  loan                   StaffLoan                @relation(fields: [loanId], references: [id])
+  amount                 Decimal                  @db.Decimal(12, 2)
+  principalPortion       Decimal                  @db.Decimal(12, 2)
+  interestPortion        Decimal                  @db.Decimal(12, 2)
+  source                 StaffLoanRepaymentSource
+  payslipId              String?
+  payslip                Payslip?                 @relation(fields: [payslipId], references: [id])
+  payrollRunId           String?
+  payrollRun             PayrollRun?              @relation(fields: [payrollRunId], references: [id])
+  financialAccountId     String?
+  method                 PaymentMethod?
+  reference              String?
+  recordedByUid          String
+  repaidAt               DateTime
+  balanceAfter           Decimal                  @db.Decimal(12, 2)
+  financialTransactionId String?
+  reversedAt             DateTime?
+  reversedByUid          String?
+  reversalReason         String?
+  createdAt              DateTime                 @default(now())
+
+  @@index([loanId])
+  @@index([payslipId])
+  @@index([payrollRunId])
+  @@map("staff_loan_repayments")
+}
+
+// [P5-08] Consent to take a library fine from salary (D-23, OQ-12: the channel stays off). Migration 20261230030000.
+enum FineDeductionConsentStatus {
+  REQUESTED
+  APPROVED
+  REVOKED
+  USED
+}
+
+/// "fineId" names a library_fines row; the foreign key is not declared (the library fines model is reworked by P3).
+model FineDeductionConsent {
+  id                 String                     @id @default(cuid())
+  fineId             String
+  staffId            String
+  consentedAt        DateTime
+  consentEvidenceKey String
+  maxAmount          Decimal                    @db.Decimal(10, 2)
+  status             FineDeductionConsentStatus @default(REQUESTED)
+  recordedByUid      String
+  approvedByHrUid    String?
+  approvedAt         DateTime?
+  revokedAt          DateTime?
+  // Set when a locked payroll run takes the fine from salary (migration 20261230050000); cleared by a rollback.
+  appliedPayrollRunId String?
+  appliedPayslipId    String?
+  appliedAt           DateTime?
+  createdAt          DateTime                   @default(now())
+
+  @@index([staffId])
+  @@index([fineId])
+  @@index([appliedPayrollRunId])
+  @@map("fine_deduction_consents")
+}
+

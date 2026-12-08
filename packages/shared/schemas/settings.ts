@@ -274,6 +274,12 @@ export const SETTING_VALUE_SCHEMAS: { readonly [K in SettingKey]: z.ZodType } = 
     dayOfMonthSchema,
   [SETTING_KEYS.FINANCE_PENSION_PERCENT]:
     percentSchema('Pension percent'),
+  [SETTING_KEYS.FINANCE_EMPLOYER_PENSION_PERCENT]:
+    percentSchema('Employer pension percent'), // [P5-01]
+  [SETTING_KEYS.LIBRARY_FINES_STAFF_PAYROLL_DEDUCTION_ENABLED]:
+    z.boolean(), // [P5-08]
+  [SETTING_KEYS.LIBRARY_FINES_MAX_DEDUCTION_PERCENT_OF_NET]:
+    percentSchema('Fine deduction cap'), // [P5-08]
   [SETTING_KEYS.FINANCE_PAYE_BRACKETS]:
     payeBracketsSchema,
   [SETTING_KEYS.STAFF_LOAN_INTEREST_RATE]:

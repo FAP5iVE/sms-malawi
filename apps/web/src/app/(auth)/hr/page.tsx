@@ -109,6 +109,8 @@ import { statusWord, statusTone } from '@/lib/hills/statusWord'
 import { StatusText }       from '@/components/shared/StatusText'
 import { formatDate }       from '@/lib/reportFormat'
 import { PayrollWorkspace } from '@/components/finances/payroll/PayrollWorkspace'
+import { LoanMoneyActions } from '@/components/hr/LoanMoneyActions' // [P5-06]
+import { useLoanMoneyMode } from '@/hooks/usePayrollPayments' // [P5-06]
 import type { ApiStaffProfile, ApiLeaveRequest, ApiContractAlert, ApiStaffLoan } from '@shared/types/api'
 import { Modal } from '@/components/shared/Modal'
 
@@ -937,6 +939,8 @@ function LoansTab({
   const approveLoan    = useApproveLoan()
   const disburseLoan   = useDisburseLoan()
   const recordRepayment = useRecordLoanRepayment()
+  // [P5-06] With loans keeping real money records, disbursing and repaying use the forms in LoanMoneyActions.
+  const moneyMode = useLoanMoneyMode().data?.moneyRecords === true
 
   function submitRequest() {
     if (!amount || !monthlyDeduction || reason.trim().length < 10) return
@@ -1158,7 +1162,8 @@ function LoansTab({
                           Approve
                         </button>
                       )}
-                      {loan.status === 'APPROVED' && canDisburse && (
+                      {moneyMode && <LoanMoneyActions loan={loan} canDisburse={canDisburse} canRepay={canRepay} />}
+                      {!moneyMode && loan.status === 'APPROVED' && canDisburse && (
                         <button
                           type="button"
                           onClick={() => disburseLoan.mutate(loan.id)}
@@ -1168,7 +1173,7 @@ function LoansTab({
                           Disburse
                         </button>
                       )}
-                      {(loan.status === 'DISBURSED' || loan.status === 'REPAYING') && canRepay && (
+                      {!moneyMode && (loan.status === 'DISBURSED' || loan.status === 'REPAYING') && canRepay && (
                         <button
                           type="button"
                           onClick={() => setRepayTargetId(loan.id)}

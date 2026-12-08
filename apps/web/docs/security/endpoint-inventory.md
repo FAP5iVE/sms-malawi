@@ -8,9 +8,9 @@ Every server entry point, extracted from source by `test/security/endpointInvent
 
 | Measure | Count |
 |---|---:|
-| Express endpoints (mounted under `/api`) | 672 |
-| — mutations (non-GET) | 319 |
-| — with a role/permission gate | 583 (289 mutations) |
+| Express endpoints (mounted under `/api`) | 695 |
+| — mutations (non-GET) | 334 |
+| — with a role/permission gate | 606 (304 mutations) |
 | — signed-in only, with a declared policy | 64 |
 | — public (no identity) | 25 |
 | — declared `cron-or-admin` | 1 |
@@ -114,6 +114,10 @@ A student token passes `verifyAuth`; any mutation that is reachable without a ga
 | `financialAccount.select` | admin, high_rank, finance | high_rank, finance | `finance.recordPayment`, `finance.recordExpensePayment`, `finance.viewFinancialAccounts` |
 | `financialAccount.view` | admin, high_rank, finance | high_rank, finance | `finance.viewFinancialAccounts` |
 | `financialAccount.viewDetails` | admin, high_rank, finance | high_rank, finance | `finance.viewFinancialAccountDetails` |
+| `fineDeduction.approve` | high_rank, hr | high_rank, hr | `hr.approveLoan` |
+| `fineDeduction.record` | finance | finance | `finance.receiveLibraryFine` |
+| `fineDeduction.revoke` | high_rank, finance, hr | high_rank, finance, hr | `finance.receiveLibraryFine`, `hr.approveLoan` |
+| `fineDeduction.view` | high_rank, finance, hr | high_rank, finance, hr | `finance.receiveLibraryFine`, `hr.approveLoan` |
 | `fineWaiver.decide` | library | high_rank | `finance.approveFineWaiver` |
 | `fineWaiver.list` | library | high_rank, finance, library | `finance.viewLibraryFines` |
 | `fineWaiver.requestForOthers` | library | library | `library.requestFineWaiver` |
@@ -138,6 +142,7 @@ A student token passes `verifyAuth`; any mutation that is reachable without a ga
 | `loan.disburse` | admin, finance | finance | `finance.disburseLoan` |
 | `loan.list` | admin, high_rank, finance, hr | high_rank, finance, hr | `hr.approveLoan`, `finance.disburseLoan`, `finance.recordLoanRepayment` |
 | `loan.recordRepayment` | admin, finance, hr | finance | `finance.recordLoanRepayment` |
+| `loan.writeOff` | high_rank | high_rank | `finance.writeOffLoan` |
 | `mapping.decide` | admin, high_rank | high_rank | `finance.approveAccountMappings` |
 | `mapping.propose` | admin, finance | finance | `finance.manageAccountMappings` |
 | `mapping.view` | admin, high_rank, finance | high_rank, finance | `finance.viewLedger` |
@@ -146,16 +151,22 @@ A student token passes `verifyAuth`; any mutation that is reachable without a ga
 | `openingBalance.view` | admin, high_rank, finance | high_rank, finance | `finance.viewFinancialAccounts` |
 | `payment.record` | admin, finance | finance | `finance.recordPayment` |
 | `payroll.approve` | high_rank | high_rank | `finance.approvePayroll` |
+| `payroll.confirmDisbursement` | high_rank, finance | high_rank, finance | `finance.confirmDisbursement` |
+| `payroll.disburse` | finance | finance | `finance.disbursePayroll` |
 | `payroll.lock` | finance | finance | `finance.lockPayroll` |
 | `payroll.rollback` | finance | finance | `finance.rollbackPayroll` |
+| `payroll.rollbackDecide` | finance | high_rank, finance | `finance.rollbackPayroll`, `finance.approveRollback` |
 | `payroll.run` | finance | finance | `finance.runPayroll` |
 | `payroll.view` | high_rank, finance, hr | high_rank, finance, hr | `finance.viewPayrollRuns` |
+| `payroll.void` | finance | finance | `finance.runPayroll` |
 | `period.generate` | admin, high_rank, finance | high_rank, finance | `finance.manageChartOfAccounts`, `finance.closePeriod` |
 | `period.view` | admin, high_rank, finance | high_rank, finance | `finance.viewLedger` |
 | `receipt.view` | admin, high_rank, finance, student | high_rank, finance, student (own) | `finance.viewPayments` |
 | `salaryStructure.manage` | high_rank, finance, hr | high_rank, finance, hr | `hr.manageSalaryStructure`, `finance.manageSalaryStructure` |
 | `scholarship.manage` | admin, finance | finance | `finance.manageScholarships` |
 | `scholarship.view` | admin, high_rank, finance | high_rank, finance | `finance.viewScholarships` |
+| `statutory.pay` | finance | finance | `finance.manageStatutory` |
+| `statutory.view` | high_rank, finance, hr | high_rank, finance, hr | `finance.viewPayrollRuns` |
 | `summary.view` | admin, high_rank, finance | admin, high_rank, finance | `finance.viewSummary` |
 
 ## Express endpoints
@@ -613,9 +624,15 @@ Columns: **Client IDs** = path params plus `body` / `query` when the handler rea
 |  | GET | `/api/hr/loans` | `requireFinancePermission(loan.list)` |  | query |
 | ● | PATCH | `/api/hr/loans/:id/approve` | `requireFinancePermission(loan.decide)` |  | :id |
 | ● | PATCH | `/api/hr/loans/:id/disburse` | `requireFinancePermission(loan.disburse)` |  | :id |
+| ● | POST | `/api/hr/loans/:id/disbursement` | `requireFinancePermission(loan.disburse)` |  | :id, body |
 | ● | PATCH | `/api/hr/loans/:id/reject` | `requireFinancePermission(loan.decide)` |  | :id, body |
 | ● | PATCH | `/api/hr/loans/:id/repay` | `requireFinancePermission(loan.recordRepayment)` |  | :id, body |
+| ● | POST | `/api/hr/loans/:id/repayments` | `requireFinancePermission(loan.recordRepayment)` |  | :id, body |
+|  | GET | `/api/hr/loans/:id/statement` | `requireFinancePermission(loan.list)` |  | :id |
+|  | GET | `/api/hr/loans/:id/statement-pdf` | `requireFinancePermission(loan.list)` |  | :id |
+| ● | POST | `/api/hr/loans/:id/write-off` | `requireFinancePermission(loan.writeOff)` |  | :id, body |
 |  | GET | `/api/hr/loans/mine` | signed-in user | own-data | — |
+|  | GET | `/api/hr/loans/money-mode` | `requireFinancePermission(loan.list)` |  | — |
 | ● | POST | `/api/hr/loans/request` | signed-in user | own-data | body |
 |  | GET | `/api/hr/me/details` | `requirePermission(hr.editOwnLimitedFields)` |  | — |
 | ● | PATCH | `/api/hr/me/details` | `requirePermission(hr.editOwnLimitedFields)` |  | body |
@@ -758,17 +775,34 @@ Columns: **Client IDs** = path params plus `body` / `query` when the handler rea
 |:-:|---|---|---|---|---|
 |  | GET | `/api/payroll` | `requireFinancePermission(payroll.view)` |  | query |
 |  | GET | `/api/payroll/:id` | `requireFinancePermission(payroll.view)` |  | :id |
+| ● | POST | `/api/payroll/disbursements/:id/confirm` | `requireFinancePermission(payroll.confirmDisbursement)` |  | :id, body |
+|  | GET | `/api/payroll/employer-costs` | `requireFinancePermission(payroll.view)` |  | — |
+| ● | PATCH | `/api/payroll/employer-costs` | `requireFinancePermission(financeConfig.manage)` |  | body |
+|  | GET | `/api/payroll/fine-deductions` | `requireFinancePermission(fineDeduction.view)` |  | query |
+| ● | POST | `/api/payroll/fine-deductions` | `requireFinancePermission(fineDeduction.record)` |  | body |
+| ● | POST | `/api/payroll/fine-deductions/:id/approve` | `requireFinancePermission(fineDeduction.approve)` |  | :id |
+| ● | POST | `/api/payroll/fine-deductions/:id/revoke` | `requireFinancePermission(fineDeduction.revoke)` |  | :id |
 |  | GET | `/api/payroll/my-payslips` | signed-in user | own-data | — |
 |  | GET | `/api/payroll/my-salary` | signed-in user | own-data | — |
+| ● | POST | `/api/payroll/payments/:id/return` | `requireFinancePermission(payroll.confirmDisbursement)` |  | :id, body |
 |  | GET | `/api/payroll/payslips/:id/download` | signed-in user | object-checked | :id |
+|  | GET | `/api/payroll/remittances` | `requireFinancePermission(statutory.view)` |  | query |
+| ● | POST | `/api/payroll/remittances/:id/pay` | `requireFinancePermission(statutory.pay)` |  | :id, body |
 | ● | POST | `/api/payroll/run` | `requireFinancePermission(payroll.run)` |  | body |
 |  | GET | `/api/payroll/run-window` | `requireFinancePermission(payroll.view)` |  | query |
 | ● | POST | `/api/payroll/runs/:id/approve` | `requireFinancePermission(payroll.approve)` |  | :id |
+| ● | POST | `/api/payroll/runs/:id/disbursements` | `requireFinancePermission(payroll.disburse)` |  | :id, body |
 | ● | POST | `/api/payroll/runs/:id/discard` | `requireFinancePermission(payroll.run)` |  | :id |
 | ● | POST | `/api/payroll/runs/:id/lock` | `requireFinancePermission(payroll.lock)` |  | :id |
+|  | GET | `/api/payroll/runs/:id/lock-preview` | `requireFinancePermission(payroll.view)` |  | :id |
+|  | GET | `/api/payroll/runs/:id/payout` | `requireFinancePermission(payroll.view)` |  | :id |
+| ● | POST | `/api/payroll/runs/:id/payslip-pdfs` | `requireFinancePermission(payroll.run)` |  | :id |
 | ● | POST | `/api/payroll/runs/:id/return` | `requireFinancePermission(payroll.approve)` |  | :id, body |
-| ● | POST | `/api/payroll/runs/:id/rollback` | `requireFinancePermission(payroll.rollback)` |  | :id, body |
+| ● | POST | `/api/payroll/runs/:id/rollback` | `requireFinancePermission(payroll.rollbackDecide)` |  | :id, body |
+| ● | POST | `/api/payroll/runs/:id/rollback-reject` | `requireFinancePermission(payroll.rollbackDecide)` |  | :id, body |
+| ● | POST | `/api/payroll/runs/:id/rollback-request` | `requireFinancePermission(payroll.rollback)` |  | :id, body |
 | ● | POST | `/api/payroll/runs/:id/submit-for-approval` | `requireFinancePermission(payroll.run)` |  | :id |
+| ● | POST | `/api/payroll/runs/:id/void` | `requireFinancePermission(payroll.void)` |  | :id, body |
 
 ### pendingActions
 

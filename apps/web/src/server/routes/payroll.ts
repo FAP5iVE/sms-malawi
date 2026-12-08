@@ -73,6 +73,20 @@ import { getSignedViewUrl, canReadFile } from '@/lib/storage'
 import { prisma } from '@/lib/prisma'
 import { sendError } from '@/server/lib/sendError'
 import { financialIdempotency, replayAwareStatus } from '@/server/lib/financialUnitOfWork'
+import { evidenceFile, bodyWithFileHash } from '@/server/lib/evidenceFileUpload'
+import * as payrollDisbursementService from '@/server/services/payrollDisbursementService'
+import * as payrollLockService from '@/server/services/payrollLockService'
+import * as fineDeductionService from '@/server/services/fineDeductionService'
+import { storeEvidence } from '@/server/services/payrollSupport'
+import * as statutoryRemittanceService from '@/server/services/statutoryRemittanceService'
+import * as settingsService from '@/server/services/settingsService'
+import * as auditService from '@/server/services/auditService'
+import { SETTING_KEYS } from '@shared/types/settings'
+import {
+  ConfirmPayrollDisbursementSchema, CreatePayrollDisbursementSchema, EmployerCostsSchema, PayrollVoidSchema,
+  PayStatutoryRemittanceSchema, ReturnPayslipPaymentSchema, StatutoryRemittanceListQuerySchema,
+  FineDeductionConsentListQuerySchema, RecordFineDeductionConsentSchema,
+} from '@shared/schemas/finance'
 
 export const payrollRouter = Router()
 
@@ -277,7 +291,7 @@ payrollRouter.post(
 payrollRouter.post(
   '/runs/:id/rollback',
   verifyAuth,
-  requireFinancePermission('payroll.rollback'),
+  requireFinancePermission('payroll.rollbackDecide'),
   idempotent(),
   async (req, res) => {
     const reason = typeof req.body?.reason === 'string' ? req.body.reason.trim().slice(0, 500) : ''
@@ -328,6 +342,246 @@ payrollRouter.post(
 // payslips/:id/download all have 2+ path segments and are unaffected either
 // way, but ordering after them keeps the file's routes readable top-to-
 // bottom by specificity).
+// ── [P5] VOID, SALARY PAYMENTS, STATUTORY REMITTANCES, EMPLOYER COSTS ───────────────────────────────────────────
+// Registered before GET /:id so that the literal paths below are not read as a run id.
+const p5Tags = (route: string) => ({ tags: { module: 'payroll', route } })
+
+// POST /payroll/runs/:id/void — a wrong run is kept and marked VOIDED; the month can then be run again (P5-02).
+payrollRouter.post('/runs/:id/void', verifyAuth, requireFinancePermission('payroll.void'), idempotent(), async (req, res) => {
+  const parsed = PayrollVoidSchema.safeParse(req.body ?? {})
+  if (!parsed.success) return res.status(400).json({ errors: parsed.error.flatten() })
+  try {
+    const idempotency = await financialIdempotency(req, 'payroll.void')
+    const run = await payrollApprovalService.voidRun(String(req.params.id), parsed.data.reason, req.user!.uid, req.user!.role, { idempotency })
+    return res.status(replayAwareStatus(res, idempotency)).json(run)
+  } catch (err: unknown) {
+    return sendError(res, err, p5Tags('void'))
+  }
+})
+
+// POST /payroll/runs/:id/rollback-request — Finance asks for a locked run to be rolled back (P5-03).
+payrollRouter.post('/runs/:id/rollback-request', verifyAuth, requireFinancePermission('payroll.rollback'), idempotent(), async (req, res) => {
+  const parsed = PayrollVoidSchema.safeParse(req.body ?? {})
+  if (!parsed.success) return res.status(400).json({ errors: parsed.error.flatten() })
+  try {
+    const idempotency = await financialIdempotency(req, 'payroll.rollbackRequest')
+    const run = await payrollApprovalService.requestRollback(String(req.params.id), parsed.data.reason, req.user!.uid, req.user!.role, { idempotency })
+    return res.status(replayAwareStatus(res, idempotency)).json(run)
+  } catch (err: unknown) {
+    return sendError(res, err, p5Tags('rollbackRequest'))
+  }
+})
+
+// POST /payroll/runs/:id/rollback-reject — High Rank closes an open request without rolling back (P5-03).
+payrollRouter.post('/runs/:id/rollback-reject', verifyAuth, requireFinancePermission('payroll.rollbackDecide'), idempotent(), async (req, res) => {
+  const parsed = PayrollVoidSchema.safeParse(req.body ?? {})
+  if (!parsed.success) return res.status(400).json({ errors: parsed.error.flatten() })
+  try {
+    const idempotency = await financialIdempotency(req, 'payroll.rollbackReject')
+    const run = await payrollApprovalService.rejectRollback(String(req.params.id), parsed.data.reason, req.user!.uid, req.user!.role, { idempotency })
+    return res.status(replayAwareStatus(res, idempotency)).json(run)
+  } catch (err: unknown) {
+    return sendError(res, err, p5Tags('rollbackReject'))
+  }
+})
+
+// GET /payroll/runs/:id/lock-preview — the journal lines locking would post, before anything is posted (P5-03).
+payrollRouter.get('/runs/:id/lock-preview', verifyAuth, requireFinancePermission('payroll.view'), async (req, res) => {
+  try {
+    return res.json(await payrollLockService.previewLock(String(req.params.id)))
+  } catch (err: unknown) {
+    return sendError(res, err, p5Tags('lockPreview'))
+  }
+})
+
+// POST /payroll/runs/:id/payslip-pdfs — make the payslip PDFs that are still missing, one at a time (X-42).
+payrollRouter.post('/runs/:id/payslip-pdfs', verifyAuth, requireFinancePermission('payroll.run'), async (req, res) => {
+  try {
+    const missing = await prisma.payslip.findMany({
+      where: { payrollRunId: String(req.params.id), payslipKey: null }, select: { id: true }, orderBy: { id: 'asc' },
+    })
+    let made = 0
+    let failed = 0
+    for (const p of missing) {
+      try { await payrollService.ensurePayslipPdf(p.id); made += 1 } catch { failed += 1 }
+    }
+    return res.json({ made, failed })
+  } catch (err: unknown) {
+    return sendError(res, err, p5Tags('payslipPdfs'))
+  }
+})
+
+// GET /payroll/runs/:id/payout — net pay of the run: paid, waiting, still to pay, with each payslip's balance (P5-04).
+payrollRouter.get('/runs/:id/payout', verifyAuth, requireFinancePermission('payroll.view'), async (req, res) => {
+  try {
+    const runId = String(req.params.id)
+    const [summary, payslips, disbursements] = await Promise.all([
+      payrollDisbursementService.runPayoutSummary(runId),
+      payrollDisbursementService.outstandingByPayslip(prisma, runId),
+      payrollDisbursementService.listForRun(runId),
+    ])
+    return res.json({ summary, payslips, disbursements })
+  } catch (err: unknown) {
+    return sendError(res, err, p5Tags('payout'))
+  }
+})
+
+// POST /payroll/runs/:id/disbursements — one batch of salary payments (multipart; the bank or mobile-money file is `file`).
+payrollRouter.post('/runs/:id/disbursements', verifyAuth, requireFinancePermission('payroll.disburse'), rateLimit('upload-ticket'), evidenceFile, async (req, res) => {
+  const parsed = CreatePayrollDisbursementSchema.safeParse(req.body)
+  if (!parsed.success) return res.status(400).json({ errors: parsed.error.flatten() })
+  if (!req.file) return res.status(400).json({ error: 'Attach the bank or mobile-money file for this batch.' })
+  try {
+    const idempotency = await financialIdempotency(
+      { headers: req.headers, params: { id: String(req.params.id) }, body: bodyWithFileHash(req.body, req.file) }, 'payroll.disburse',
+    )
+    const row = await payrollDisbursementService.createDisbursement(
+      String(req.params.id), parsed.data, req.file, req.user!.uid, req.user!.role, idempotency,
+    )
+    return res.status(replayAwareStatus(res, idempotency, 201)).json(row)
+  } catch (err: unknown) {
+    return sendError(res, err, p5Tags('disburse'))
+  }
+})
+
+// POST /payroll/disbursements/:id/confirm — say which payments were PAID or FAILED; the paid ones are posted.
+payrollRouter.post('/disbursements/:id/confirm', verifyAuth, requireFinancePermission('payroll.confirmDisbursement'), idempotent(), async (req, res) => {
+  const parsed = ConfirmPayrollDisbursementSchema.safeParse(req.body)
+  if (!parsed.success) return res.status(400).json({ errors: parsed.error.flatten() })
+  try {
+    const idempotency = await financialIdempotency(req, 'payroll.confirmDisbursement')
+    const row = await payrollDisbursementService.confirmDisbursement(
+      String(req.params.id), parsed.data.items, req.user!.uid, req.user!.role, idempotency,
+    )
+    return res.status(replayAwareStatus(res, idempotency)).json(row)
+  } catch (err: unknown) {
+    return sendError(res, err, p5Tags('confirm'))
+  }
+})
+
+// POST /payroll/payments/:id/return — a paid salary that came back.
+payrollRouter.post('/payments/:id/return', verifyAuth, requireFinancePermission('payroll.confirmDisbursement'), idempotent(), async (req, res) => {
+  const parsed = ReturnPayslipPaymentSchema.safeParse(req.body ?? {})
+  if (!parsed.success) return res.status(400).json({ errors: parsed.error.flatten() })
+  try {
+    const idempotency = await financialIdempotency(req, 'payroll.returnPayment')
+    const row = await payrollDisbursementService.returnPayment(
+      String(req.params.id), parsed.data.reason, req.user!.uid, req.user!.role, idempotency,
+    )
+    return res.status(replayAwareStatus(res, idempotency)).json(row)
+  } catch (err: unknown) {
+    return sendError(res, err, p5Tags('returnPayment'))
+  }
+})
+
+// GET /payroll/remittances — what is due to the tax and pension bodies.
+payrollRouter.get('/remittances', verifyAuth, requireFinancePermission('statutory.view'), async (req, res) => {
+  const parsed = StatutoryRemittanceListQuerySchema.safeParse(req.query)
+  if (!parsed.success) return res.status(400).json({ errors: parsed.error.flatten() })
+  try {
+    await statutoryRemittanceService.markOverdue()
+    return res.json(await statutoryRemittanceService.list(parsed.data))
+  } catch (err: unknown) {
+    return sendError(res, err, p5Tags('remittances'))
+  }
+})
+
+// POST /payroll/remittances/:id/pay — one payment against a due row (multipart; the receipt or bank slip is `file`).
+payrollRouter.post('/remittances/:id/pay', verifyAuth, requireFinancePermission('statutory.pay'), rateLimit('upload-ticket'), evidenceFile, async (req, res) => {
+  const parsed = PayStatutoryRemittanceSchema.safeParse(req.body)
+  if (!parsed.success) return res.status(400).json({ errors: parsed.error.flatten() })
+  if (!req.file) return res.status(400).json({ error: 'Attach the receipt or bank slip for this payment.' })
+  try {
+    const idempotency = await financialIdempotency(
+      { headers: req.headers, params: { id: String(req.params.id) }, body: bodyWithFileHash(req.body, req.file) }, 'payroll.remittancePay',
+    )
+    const { paidAt, ...rest } = parsed.data
+    const row = await statutoryRemittanceService.pay(
+      String(req.params.id), { ...rest, ...(paidAt ? { paidAt: new Date(`${paidAt}T12:00:00.000Z`) } : {}) },
+      req.file, req.user!.uid, req.user!.role, idempotency,
+    )
+    return res.status(replayAwareStatus(res, idempotency, 201)).json(row)
+  } catch (err: unknown) {
+    return sendError(res, err, p5Tags('remittancePay'))
+  }
+})
+
+// ── [P5-08] Library fines taken from salary (OFF; every write below refuses while the channel is off) ───────────
+payrollRouter.get('/fine-deductions', verifyAuth, requireFinancePermission('fineDeduction.view'), async (req, res) => {
+  const parsed = FineDeductionConsentListQuerySchema.safeParse(req.query)
+  if (!parsed.success) return res.status(400).json({ errors: parsed.error.flatten() })
+  try {
+    return res.json({ active: await fineDeductionService.isActive(), consents: await fineDeductionService.listConsents(parsed.data) })
+  } catch (err: unknown) {
+    return sendError(res, err, p5Tags('fineDeductions'))
+  }
+})
+
+// Multipart: fineId, maxAmount, consentedAt and the signed consent in `file`.
+payrollRouter.post('/fine-deductions', verifyAuth, requireFinancePermission('fineDeduction.record'), rateLimit('upload-ticket'), evidenceFile, async (req, res) => {
+  const parsed = RecordFineDeductionConsentSchema.safeParse(req.body)
+  if (!parsed.success) return res.status(400).json({ errors: parsed.error.flatten() })
+  if (!req.file) return res.status(400).json({ error: 'Attach the signed consent.' })
+  try {
+    await fineDeductionService.assertActive()
+    const stored = await storeEvidence(req.file)
+    const row = await fineDeductionService.recordConsent(
+      { fineId: parsed.data.fineId, maxAmount: parsed.data.maxAmount, consentedAt: new Date(`${parsed.data.consentedAt}T12:00:00.000Z`), consentEvidenceKey: stored.fileId },
+      req.user!.uid,
+    )
+    return res.status(201).json(row)
+  } catch (err: unknown) {
+    return sendError(res, err, p5Tags('fineDeductionRecord'))
+  }
+})
+
+payrollRouter.post('/fine-deductions/:id/approve', verifyAuth, requireFinancePermission('fineDeduction.approve'), async (req, res) => {
+  try {
+    return res.json(await fineDeductionService.approveConsent(String(req.params.id), req.user!.uid))
+  } catch (err: unknown) {
+    return sendError(res, err, p5Tags('fineDeductionApprove'))
+  }
+})
+
+payrollRouter.post('/fine-deductions/:id/revoke', verifyAuth, requireFinancePermission('fineDeduction.revoke'), async (req, res) => {
+  try {
+    await fineDeductionService.revokeConsent(String(req.params.id))
+    return res.json({ ok: true })
+  } catch (err: unknown) {
+    return sendError(res, err, p5Tags('fineDeductionRevoke'))
+  }
+})
+
+// GET/PATCH /payroll/employer-costs — the employer pension percentage (the only employer cost modelled, OQ-06).
+payrollRouter.get('/employer-costs', verifyAuth, requireFinancePermission('payroll.view'), async (_req, res) => {
+  try {
+    const employerPensionPercent = await settingsService.get(SETTING_KEYS.FINANCE_EMPLOYER_PENSION_PERCENT)
+    return res.json({ employerPensionPercent })
+  } catch (err: unknown) {
+    return sendError(res, err, p5Tags('employerCosts'))
+  }
+})
+
+payrollRouter.patch('/employer-costs', verifyAuth, requireFinancePermission('financeConfig.manage'), async (req, res) => {
+  const parsed = EmployerCostsSchema.safeParse(req.body)
+  if (!parsed.success) return res.status(400).json({ errors: parsed.error.flatten() })
+  try {
+    const before = await settingsService.get(SETTING_KEYS.FINANCE_EMPLOYER_PENSION_PERCENT)
+    await prisma.$transaction(async (tx) => {
+      await settingsService.set(SETTING_KEYS.FINANCE_EMPLOYER_PENSION_PERCENT, parsed.data.employerPensionPercent, req.user!.uid, tx)
+      await auditService.recordFinancial(tx, {
+        action: 'finance.settings_updated', entityType: 'SystemSettings', entityId: 'finance.employerCosts',
+        actorUid: req.user!.uid, actorRole: req.user!.role,
+        before: { employerPensionPercent: before }, after: { employerPensionPercent: parsed.data.employerPensionPercent },
+      })
+    })
+    await settingsService.invalidate(SETTING_KEYS.FINANCE_EMPLOYER_PENSION_PERCENT)
+    return res.json({ employerPensionPercent: parsed.data.employerPensionPercent })
+  } catch (err: unknown) {
+    return sendError(res, err, p5Tags('employerCostsUpdate'))
+  }
+})
+
 payrollRouter.get('/:id', verifyAuth, requireFinancePermission('payroll.view'), async (req, res) => {
   try {
     const run = await payrollService.getPayrollRunDetail(String(req.params.id))

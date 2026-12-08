@@ -29,7 +29,7 @@
  */
 
 import { useState } from 'react'
-import { ClipboardList, Users, Wallet, TrendingUp, Settings } from 'lucide-react'
+import { ClipboardList, Users, Wallet, TrendingUp, Settings, Landmark } from 'lucide-react'
 import { ModuleTabs, type TabItem } from '@/components/shared/ModuleTabs'
 import { usePermissions, useFinanceAccess } from '@/hooks/usePermissions'
 import { PayrollRunsTab } from './PayrollRunsTab'
@@ -37,8 +37,10 @@ import { SalaryStructureTab } from './SalaryStructureTab'
 import { MyPayTab } from './MyPayTab'
 import { PayrollInsightsTab } from './PayrollInsightsTab'
 import { PayrollSettingsTab } from './PayrollSettingsTab'
+import { RemittancesTab } from './RemittancesTab' // [P5-05]
+import { FineDeductionsTab } from './FineDeductionsTab' // [P5-08]
 
-export type PayrollWorkspaceTab = 'runs' | 'structure' | 'mypay' | 'insights' | 'settings'
+export type PayrollWorkspaceTab = 'runs' | 'structure' | 'mypay' | 'insights' | 'settings' | 'remittances' | 'fines'
 
 interface PayrollWorkspaceProps {
   /** Which sub-tab opens first. Falls back to the first tab this caller's
@@ -59,12 +61,16 @@ export function PayrollWorkspace({ defaultTab }: PayrollWorkspaceProps) {
   const canInsights = can('report.viewPayrollSummary')
   const canSettings = can('settings.managePayrollConfig')
   const canViewAnyPayslips = can('hr.viewAnyPayslips')
+  const canRemittances = can('finance.manageStatutory') // [P5-05]
+  const canFineDeductions = can('finance.receiveLibraryFine') || can('hr.approveLoan') // [P5-08]
 
   const tabs = [
     canRuns ? { id: 'runs' as const, label: 'Payroll runs and approvals', icon: ClipboardList } : null,
     canStructure ? { id: 'structure' as const, label: 'Salary structure and allowances', icon: Users } : null,
     canMyPay ? { id: 'mypay' as const, label: 'My pay (Self-Service)', icon: Wallet } : null,
     canInsights ? { id: 'insights' as const, label: 'Financial trends', icon: TrendingUp } : null,
+    canRemittances ? { id: 'remittances' as const, label: 'Tax and pension payments', icon: Landmark } : null, // [P5-05]
+    canFineDeductions ? { id: 'fines' as const, label: 'Fines from salary', icon: Wallet } : null, // [P5-08]
     canSettings ? { id: 'settings' as const, label: 'PAYE and Pension Settings', icon: Settings } : null,
   ].filter((t): t is NonNullable<typeof t> => t !== null) as TabItem<PayrollWorkspaceTab>[]
 
@@ -99,6 +105,8 @@ export function PayrollWorkspace({ defaultTab }: PayrollWorkspaceProps) {
       {shownTab === 'structure' && canStructure && <SalaryStructureTab />}
       {shownTab === 'mypay' && canMyPay && <MyPayTab canViewAnyPayslips={canViewAnyPayslips} />}
       {shownTab === 'insights' && canInsights && <PayrollInsightsTab />}
+      {shownTab === 'remittances' && canRemittances && <RemittancesTab />}
+      {shownTab === 'fines' && canFineDeductions && <FineDeductionsTab />}
       {shownTab === 'settings' && canSettings && <PayrollSettingsTab />}
     </div>
   )

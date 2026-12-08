@@ -16,7 +16,7 @@
  * [DEPENDS ON]: S/types/api.ts's ApiPayrollRun.status (payrollApprovalService.ts's PayrollStatus enum)
  */
 
-export type PayrollStatus = 'PROCESSING' | 'COMPLETED' | 'PENDING_APPROVAL' | 'APPROVED' | 'LOCKED' | 'FAILED'
+export type PayrollStatus = 'PROCESSING' | 'COMPLETED' | 'PENDING_APPROVAL' | 'APPROVED' | 'LOCKED' | 'FAILED' | 'VOIDED'
 
 export const WORKFLOW_STEPS = [
   { key: 'COMPLETED',         step: 1, label: 'Calculated',      sublabel: 'Salaries & taxes computed' },
@@ -61,6 +61,7 @@ const STATUS_META: Record<PayrollStatus, StatusMeta> = {
   APPROVED:         { badge: 'Approved by Head',    textClassName: 'text-brand-teal',  step: 3 },
   LOCKED:           { badge: 'Locked & Posted',     textClassName: 'text-brand-teal',  step: 4 },
   FAILED:           { badge: 'Failed',              textClassName: 'text-brand-coral', step: null },
+  VOIDED:           { badge: 'Voided',              textClassName: 'text-muted',       step: null }, // [P5-02]
 }
 
 export function getStatusMeta(status: string): StatusMeta {

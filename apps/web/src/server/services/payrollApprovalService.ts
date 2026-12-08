@@ -80,6 +80,8 @@ import {
 // [P1-03] Exact deductions: the journal now balances to the cent with no tolerance.
 import { sub, gt, lt, isZero, toNumber, ZERO } from '@/lib/money'
 import { createMappingResolver } from '@/server/services/accountMappingService'
+import * as payrollLock from '@/server/services/payrollLockService'
+import { hasPermission } from '@shared/types/permissions'
 import type { UserRole } from '@shared/types/roles'
 import type { PayrollRun, PayrollStatus, Prisma } from '@prisma/client'
 
@@ -281,12 +283,26 @@ export async function lock(
       assertSegregation('SoD-06', await resolvePerson(tx, actorUid), await resolvePerson(tx, run.approvedByUid),
         'You approved this payroll run, so another authorised user must lock it.')
     }
-    await claimRun(tx, runId, { status: 'APPROVED' }, { status: 'LOCKED' })
+    // [P5-03] Payroll needs two finance people: whoever submitted the run does not lock it either (SoD-06; the owner
+    // called this rule "SoD-08", see DECISIONS-P5 I-300).
+    if (segregate && run.submittedByUid) {
+      assertSegregation('SoD-06', await resolvePerson(tx, actorUid), await resolvePerson(tx, run.submittedByUid),
+        'You submitted this payroll run, so another finance user must lock it.')
+    }
+    await claimRun(tx, runId, { status: 'APPROVED' }, { status: 'LOCKED', lockedAt: new Date(), lockedByUid: actorUid })
     let registerId: string | undefined
 
     // [P1-05] A journal line cannot be zero or negative (CHK-01): a zero amount gets no line, negative net pay (staff
     // owe more than they earned) is the same amount DEBITED to 2100, and a run with nothing to pay books no entry.
-    if (hasNothingToBook(run)) {
+    // [P5-03] A run made by the P5 calculation is booked per component and its loans are repaid in the same
+    // transaction; `lockV2` answers null for any other run, which is booked as before.
+    const v2 = hasNothingToBook(run)
+      ? null
+      : await payrollLock.lockV2(tx, run, { actorUid, actorRole, idempotency: options.idempotency }, journalReference(run.month, run.year))
+    if (v2) {
+      entryId = v2.journalEntryId
+      registerId = v2.registerId
+    } else if (hasNothingToBook(run)) {
       logger.warn({ event: 'payroll.lock_nothing_to_book', runId })
     } else {
       const grossPayroll = toNumber(run.totalGross)
@@ -430,10 +446,29 @@ export async function rollback(
   actorRole:  UserRole,
   options:    { idempotency?: IdempotencyContext } = {},
 ): Promise<PayrollRun> {
+  // [P5-03] With the permission rules on, a rollback is requested by Finance and carried out by High Rank (SoD-06):
+  // this function is then the approval, and needs an open request from someone else. Off, Finance rolls back directly.
+  const twoStep = await settingsService.isFinanceV2('permissions')
   const updated = await runFinancialTransaction({ actorUid, idempotency: options.idempotency }, async (tx) => {
     const run = await lockRun(tx, runId)
     assertStatus(run, 'LOCKED', 'roll back')
-    await claimRun(tx, runId, { status: 'LOCKED' }, { status: 'PENDING_APPROVAL' })
+    if (twoStep) {
+      if (!hasPermission(actorRole, 'finance.approveRollback')) {
+        throw new FinancialError('FORBIDDEN', 403, 'A payroll rollback is approved by someone who may approve rollbacks.')
+      }
+      if (!run.rollbackRequestedAt || run.rollbackDecidedAt || !run.rollbackRequestedByUid) {
+        throw new FinancialError('STATE_CONFLICT', 409, 'Finance must request this rollback first.')
+      }
+      assertSegregation('SoD-06', await resolvePerson(tx, actorUid), await resolvePerson(tx, run.rollbackRequestedByUid),
+        'You requested this rollback, so another person must approve it.')
+    }
+    // [P5-03] Only before any salary or statutory payment; then the loans and remittance rows are undone with the entry.
+    await payrollLock.assertNothingPaid(tx, runId)
+    await claimRun(tx, runId, { status: 'LOCKED' }, {
+      status: 'PENDING_APPROVAL', rollbackCount: { increment: 1 },
+      ...(twoStep ? { rollbackDecision: 'APPROVED', rollbackDecidedAt: new Date(), rollbackDecidedByUid: actorUid } : {}),
+    })
+    await payrollLock.undoV2(tx, runId, reason, actorUid)
     // [P1-05] A run with nothing to book posted no entry, so there is none to look for (an older entry with the same
     // reference belongs to an earlier lock of this month).
     let reversalId: string | undefined
@@ -463,4 +498,114 @@ export async function rollback(
     logger.info({ event: 'payroll.rolled_back', runId, reason, actorUid })
   }
   return updated
+}
+
+/**
+ * [P5-02] Void a wrong run (A2-§5; SM-09). The run and its payslips are kept; the month is free for a new version.
+ * A run that has not been submitted (COMPLETED) is voided by whoever may run payroll. One that is waiting for approval
+ * or already approved is voided only by someone who may approve payroll. A LOCKED run is rolled back first.
+ */
+export async function voidRun(
+  runId:      string,
+  reason:     string,
+  actorUid:   string,
+  actorRole:  UserRole,
+  options:    { idempotency?: IdempotencyContext } = {},
+): Promise<PayrollRun> {
+  const updated = await runFinancialTransaction({ actorUid, idempotency: options.idempotency }, async (tx) => {
+    const run = await lockRun(tx, runId)
+    if (run.status === 'LOCKED') {
+      throw new FinancialError('STATE_CONFLICT', 409, 'A locked payroll run must be rolled back before it can be voided.')
+    }
+    if (run.status !== 'COMPLETED' && run.status !== 'PENDING_APPROVAL' && run.status !== 'APPROVED') {
+      throw new FinancialError('STATE_CONFLICT', 409, `A payroll run that is ${run.status} cannot be voided.`, { status: run.status })
+    }
+    if (run.status !== 'COMPLETED' && !hasPermission(actorRole, 'finance.approvePayroll')) {
+      throw new FinancialError('FORBIDDEN', 403, 'Only someone who may approve payroll can void a run that was already submitted.')
+    }
+    await claimRun(tx, runId, { status: run.status }, {
+      status: 'VOIDED', voidedAt: new Date(), voidedByUid: actorUid, voidReason: reason,
+    })
+    const saved = await findRun(tx, runId)
+    await auditService.recordFinancial(tx, {
+      action: 'payroll.void', entityType: 'PayrollRun', entityId: runId, actorUid, actorRole, reason,
+      before: { status: run.status, version: run.version }, after: { status: 'VOIDED' },
+    })
+    return saved
+  })
+  if (!options.idempotency?.replayed) {
+    await auditService.logAfterCommit({
+      action: 'payroll.void', entityType: 'PayrollRun', entityId: runId, actorUid, actorRole,
+      metadata: { after: { status: 'VOIDED', reason } },
+    })
+    logger.info({ event: 'payroll.voided', runId, actorUid })
+  }
+  return updated
+}
+
+/**
+ * [P5-03] Finance asks for a locked run to be rolled back (A1-OP-15). Refused once money has gone out. The request waits in
+ * the Approvals hub for someone else who may approve rollbacks; `rollback` carries it out and `rejectRollback` closes it.
+ */
+export async function requestRollback(
+  runId:     string,
+  reason:    string,
+  actorUid:  string,
+  actorRole: UserRole,
+  options:   { idempotency?: IdempotencyContext } = {},
+): Promise<PayrollRun> {
+  const updated = await runFinancialTransaction({ actorUid, idempotency: options.idempotency }, async (tx) => {
+    const run = await lockRun(tx, runId)
+    assertStatus(run, 'LOCKED', 'request a rollback of')
+    if (run.rollbackRequestedAt && !run.rollbackDecidedAt) {
+      throw new FinancialError('STATE_CONFLICT', 409, 'A rollback of this run was already requested and is waiting for approval.')
+    }
+    await payrollLock.assertNothingPaid(tx, runId)
+    await tx.payrollRun.update({
+      where: { id: runId },
+      data: {
+        rollbackRequestedByUid: actorUid, rollbackRequestedAt: new Date(), rollbackRequestReason: reason,
+        rollbackDecidedByUid: null, rollbackDecidedAt: null, rollbackDecision: null,
+      },
+    })
+    const saved = await findRun(tx, runId)
+    await auditService.recordFinancial(tx, {
+      action: 'payroll.rollback_requested', entityType: 'PayrollRun', entityId: runId, actorUid, actorRole, reason,
+      before: { status: 'LOCKED' }, after: { status: 'LOCKED', rollbackRequested: true },
+    })
+    return saved
+  })
+  if (!options.idempotency?.replayed) logger.info({ event: 'payroll.rollback_requested', runId, actorUid })
+  return updated
+}
+
+/** Close an open rollback request without rolling back. The requester cannot reject their own request in the hub. */
+export async function rejectRollback(
+  runId:     string,
+  reason:    string,
+  actorUid:  string,
+  actorRole: UserRole,
+  options:   { idempotency?: IdempotencyContext } = {},
+): Promise<PayrollRun> {
+  return runFinancialTransaction({ actorUid, idempotency: options.idempotency }, async (tx) => {
+    const run = await lockRun(tx, runId)
+    if (!hasPermission(actorRole, 'finance.approveRollback')) {
+      throw new FinancialError('FORBIDDEN', 403, 'A payroll rollback request is decided by someone who may approve rollbacks.')
+    }
+    if (run.status !== 'LOCKED' || !run.rollbackRequestedAt || run.rollbackDecidedAt || !run.rollbackRequestedByUid) {
+      throw new FinancialError('STATE_CONFLICT', 409, 'There is no open rollback request on this run.')
+    }
+    assertSegregation('SoD-06', await resolvePerson(tx, actorUid), await resolvePerson(tx, run.rollbackRequestedByUid),
+      'You requested this rollback, so another person must decide it.')
+    await tx.payrollRun.update({
+      where: { id: runId },
+      data: { rollbackDecision: 'REJECTED', rollbackDecidedAt: new Date(), rollbackDecidedByUid: actorUid },
+    })
+    const saved = await findRun(tx, runId)
+    await auditService.recordFinancial(tx, {
+      action: 'payroll.rollback_rejected', entityType: 'PayrollRun', entityId: runId, actorUid, actorRole, reason,
+      before: { rollbackRequested: true }, after: { rollbackDecision: 'REJECTED' },
+    })
+    return saved
+  })
 }

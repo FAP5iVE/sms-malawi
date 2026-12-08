@@ -63,7 +63,11 @@ import * as hrService from '@/server/services/hrService'
 import { getSignedViewUrl, createDirectUploadTicket, FILE_PREFIX } from '@/lib/storage'
 import { sendError } from '@/server/lib/sendError'
 import { idempotent } from '@/server/middleware/idempotency'
-import { financialIdempotency, replayAwareStatus } from '@/server/lib/financialUnitOfWork'
+import { FinancialError, financialIdempotency, replayAwareStatus } from '@/server/lib/financialUnitOfWork'
+import { evidenceFile, bodyWithFileHash } from '@/server/lib/evidenceFileUpload'
+import * as staffLoanService from '@/server/services/staffLoanService'
+import * as settingsService from '@/server/services/settingsService'
+import { DisburseStaffLoanSchema, RecordStaffLoanRepaymentSchema, WriteOffStaffLoanSchema } from '@shared/schemas/finance'
 import { prisma } from '@/lib/prisma'
 
 export const hrRouter = Router()
@@ -535,6 +539,11 @@ hrRouter.patch('/loans/:id/reject', verifyAuth, requireFinancePermission('loan.d
 hrRouter.patch('/loans/:id/disburse', verifyAuth, requireFinancePermission('loan.disburse'), idempotent(),
   async (req, res) => {
     try {
+      // [P5-06] With finance.v2.loans on, money is released through POST /loans/:id/disbursement, which records the
+      // paying account, method, reference and evidence.
+      if (await settingsService.isFinanceV2('loans')) {
+        throw new FinancialError('GONE', 410, 'Loans are now paid out with the payment account and a reference. Use the disburse form on the loan.')
+      }
       const idempotency = await financialIdempotency(req, 'hr.loan_disburse')
       const loan = await hrService.disburseLoan(String(req.params.id), req.user!.uid,
         { actorRole: req.user!.role, idempotency })
@@ -549,12 +558,104 @@ hrRouter.patch('/loans/:id/repay', verifyAuth, requireFinancePermission('loan.re
     const { amount } = req.body as { amount: number }
     if (!amount || amount <= 0) return res.status(400).json({ error: 'Valid amount required.' })
     try {
+      // [P5-06] With finance.v2.loans on, a repayment is recorded with POST /loans/:id/repayments (account, reference, evidence).
+      if (await settingsService.isFinanceV2('loans')) {
+        throw new FinancialError('GONE', 410, 'Repayments are now recorded with the payment account and a reference. Use the repayment form on the loan.')
+      }
       const idempotency = await financialIdempotency(req, 'hr.loan_repay')
       const loan = await hrService.recordLoanRepayment(String(req.params.id), amount,
         { actorUid: req.user!.uid, actorRole: req.user!.role, idempotency })
       return res.status(replayAwareStatus(res, idempotency)).json(loan)
     } catch (err) {
       return sendError(res, err, { tags: { module: 'hr', route: 'loan-repay' } })
+    }
+  })
+
+// ── [P5-06/P5-07] STAFF LOANS WITH REAL MONEY RECORDS (finance.v2.loans) ──────────────────────────────────────
+const loanTags = (route: string) => ({ tags: { module: 'hr', route } })
+
+// The statement as a PDF (P5-07). Returned as base64 inside JSON so the signed-in app can open it like a payslip.
+hrRouter.get('/loans/:id/statement-pdf', verifyAuth, requireFinancePermission('loan.list'), async (req, res) => {
+  try {
+    const { buildLoanStatementPdf } = await import('@/server/services/loanStatementPdf')
+    const { buffer, filename } = await buildLoanStatementPdf(String(req.params.id))
+    return res.json({ filename, base64: buffer.toString('base64') })
+  } catch (err) {
+    return sendError(res, err, loanTags('loan-statement-pdf'))
+  }
+})
+
+// Which flow the loan screens should show: with this true, money is released and received through the new forms.
+hrRouter.get('/loans/money-mode', verifyAuth, requireFinancePermission('loan.list'), async (_req, res) => {
+  try {
+    const [loans, payroll, registry] = await Promise.all([
+      settingsService.isFinanceV2('loans'), settingsService.isFinanceV2('payroll'), settingsService.isFinanceV2('accountsRegistry'),
+    ])
+    return res.json({ moneyRecords: loans && payroll && registry })
+  } catch (err) {
+    return sendError(res, err, loanTags('loan-money-mode'))
+  }
+})
+
+hrRouter.get('/loans/:id/statement', verifyAuth, requireFinancePermission('loan.list'), async (req, res) => {
+  try {
+    return res.json(await staffLoanService.statement(String(req.params.id)))
+  } catch (err) {
+    return sendError(res, err, loanTags('loan-statement'))
+  }
+})
+
+// Multipart: financialAccountId, method, reference, paidAt?, and the evidence in `file`.
+hrRouter.post('/loans/:id/disbursement', verifyAuth, requireFinancePermission('loan.disburse'), rateLimit('upload-ticket'), evidenceFile,
+  async (req, res) => {
+    const parsed = DisburseStaffLoanSchema.safeParse(req.body)
+    if (!parsed.success) return res.status(400).json({ errors: parsed.error.flatten() })
+    if (!req.file) return res.status(400).json({ error: 'Attach the bank slip or mobile-money message that shows the payment.' })
+    try {
+      const idempotency = await financialIdempotency(
+        { headers: req.headers, params: { id: String(req.params.id) }, body: bodyWithFileHash(req.body, req.file) }, 'hr.loan_disbursement',
+      )
+      const { paidAt, ...rest } = parsed.data
+      const loan = await staffLoanService.disburse(
+        String(req.params.id), { ...rest, ...(paidAt ? { paidAt: new Date(`${paidAt}T12:00:00.000Z`) } : {}) },
+        req.file, req.user!.uid, req.user!.role, idempotency,
+      )
+      return res.status(replayAwareStatus(res, idempotency, 201)).json(loan)
+    } catch (err) {
+      return sendError(res, err, loanTags('loan-disbursement'))
+    }
+  })
+
+hrRouter.post('/loans/:id/repayments', verifyAuth, requireFinancePermission('loan.recordRepayment'), rateLimit('upload-ticket'), evidenceFile,
+  async (req, res) => {
+    const parsed = RecordStaffLoanRepaymentSchema.safeParse(req.body)
+    if (!parsed.success) return res.status(400).json({ errors: parsed.error.flatten() })
+    if (!req.file) return res.status(400).json({ error: 'Attach the receipt, bank slip or mobile-money message for this repayment.' })
+    try {
+      const idempotency = await financialIdempotency(
+        { headers: req.headers, params: { id: String(req.params.id) }, body: bodyWithFileHash(req.body, req.file) }, 'hr.loan_repayment',
+      )
+      const { paidAt, amount, ...rest } = parsed.data
+      const loan = await staffLoanService.recordRepayment(
+        String(req.params.id), amount, { ...rest, ...(paidAt ? { paidAt: new Date(`${paidAt}T12:00:00.000Z`) } : {}) },
+        req.file, req.user!.uid, req.user!.role, idempotency,
+      )
+      return res.status(replayAwareStatus(res, idempotency, 201)).json(loan)
+    } catch (err) {
+      return sendError(res, err, loanTags('loan-repayment'))
+    }
+  })
+
+hrRouter.post('/loans/:id/write-off', verifyAuth, requireFinancePermission('loan.writeOff'), idempotent(),
+  async (req, res) => {
+    const parsed = WriteOffStaffLoanSchema.safeParse(req.body ?? {})
+    if (!parsed.success) return res.status(400).json({ errors: parsed.error.flatten() })
+    try {
+      const idempotency = await financialIdempotency(req, 'hr.loan_write_off')
+      const loan = await staffLoanService.writeOff(String(req.params.id), parsed.data.reason, req.user!.uid, req.user!.role, idempotency)
+      return res.status(replayAwareStatus(res, idempotency)).json(loan)
+    } catch (err) {
+      return sendError(res, err, loanTags('loan-write-off'))
     }
   })
 

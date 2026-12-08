@@ -19,7 +19,11 @@ const read = (p: string) => fs.readFileSync(path.join(webRoot, p), 'utf8').repla
 const MIGRATION_DIR = 'prisma/migrations/20261104120000_guardian_portal'
 const schemaAll = read('prisma/schema.prisma')
 const sql = read(`${MIGRATION_DIR}/migration.sql`)
-const schema = schemaAll.slice(schemaAll.indexOf('// GUARDIAN PORTAL'))
+// The guardian block runs from its marker to the next phase block ("// [P5] ...", added at the end of the file by
+// each finance-hardening phase), or to the end of the file.
+const guardianStart = schemaAll.indexOf('// GUARDIAN PORTAL')
+const nextPhaseBlock = schemaAll.slice(guardianStart).search(/^\/\/ \[P\d+(-\d+)?\]/m)
+const schema = schemaAll.slice(guardianStart, nextPhaseBlock === -1 ? undefined : guardianStart + nextPhaseBlock)
 
 // ── schema parsing ───────────────────────────────────────────────────────────
 interface Field { name: string; type: string; list: boolean; optional: boolean; attrs: string }

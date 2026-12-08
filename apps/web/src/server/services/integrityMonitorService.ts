@@ -15,6 +15,8 @@
  *
  * Money records with NO entry at all are listed by the posting-recovery job (P1-07), not here.
  * INV-03…05 and INV-09 onwards are added by later phases.
+ * [P5] INV-10 (payroll run totals), INV-20 (salary payments), INV-26 (remittance rows) and INV-11 (staff loan balances) are
+ *   the last five rules in the list.
  *
  * The checker REPORTS. It changes no financial record and decides no correct figure: repairs are plan P9.
  * One unresolved item per problem (the fingerprint); an item a person ACCEPTED is not listed again; an item whose
@@ -193,7 +195,7 @@ export const INTEGRITY_RULES: readonly IntegrityRule[] = [
                'gross', r."totalGross"::text) AS "detail"
       FROM "payroll_runs" r
       JOIN net ON net."ref" = 'PAY-' || r."year"::text || '-' || lpad(r."month"::text, 2, '0')
-      WHERE r."status" <> 'LOCKED' AND net."originals" - net."reversals" >= 1
+      WHERE r."status" NOT IN ('LOCKED', 'VOIDED', 'FAILED') AND net."originals" - net."reversals" >= 1
       ORDER BY r."id" LIMIT ${ROWS}`,
   },
   {
@@ -278,6 +280,113 @@ export const INTEGRITY_RULES: readonly IntegrityRule[] = [
              jsonb_build_object('accountCode', "code", 'stored', "balance"::text, 'fromLines', "fromLines"::text,
                'difference', ("balance" - "fromLines")::text) AS "detail"
       FROM checked WHERE "balance" <> "fromLines"
+      ORDER BY "id" LIMIT ${ROWS}`,
+  },
+  // ── [P5] Payroll, salary payments, statutory remittances and staff loans ─────────────────────────────────────────
+  {
+    // INV-10: a run made by the P5 calculation says what its payslips say, component by component.
+    id: 'INV-10.run-totals', kind: 'INVARIANT_VIOLATION', severity: 'ERROR', sourceType: 'PAYROLL_RUN',
+    description: 'A payroll run\'s totals are not the sums of its payslips',
+    query: () => Prisma.sql`
+      WITH sums AS (
+        SELECT p."payrollRunId" AS "runId", SUM(p."grossSalary") AS "gross", SUM(p."netSalary") AS "net", SUM(p."paye") AS "paye",
+               SUM(p."pension") AS "pension", SUM(p."employerPension") AS "employerPension",
+               SUM(p."loanDeduction") AS "loan", SUM(p."leaveDeduction") AS "leave"
+        FROM "payslips" p GROUP BY p."payrollRunId" HAVING bool_and(p."calcVersion" >= 2)
+      )
+      SELECT r."id" AS "sourceId",
+             jsonb_build_object('status', r."status"::text,
+               'totalGross', r."totalGross"::text, 'payslipGross', s."gross"::text,
+               'totalNet', r."totalNet"::text, 'payslipNet', s."net"::text,
+               'totalPaye', r."totalPaye"::text, 'payslipPaye', s."paye"::text,
+               'totalPensionEmployee', r."totalPensionEmployee"::text, 'payslipPension', s."pension"::text,
+               'totalPensionEmployer', r."totalPensionEmployer"::text, 'payslipEmployerPension', s."employerPension"::text,
+               'totalLoanDeduction', r."totalLoanDeduction"::text, 'payslipLoan', s."loan"::text) AS "detail"
+      FROM "payroll_runs" r JOIN sums s ON s."runId" = r."id"
+      WHERE r."status" NOT IN ('VOIDED', 'FAILED')
+        AND (r."totalGross" <> s."gross" OR r."totalNet" <> s."net" OR r."totalPaye" <> s."paye"
+             OR r."totalPensionEmployee" <> s."pension" OR r."totalPensionEmployer" <> s."employerPension"
+             OR r."totalLoanDeduction" <> s."loan" OR r."totalLeaveDeduction" <> s."leave")
+      ORDER BY r."id" LIMIT ${ROWS}`,
+  },
+  {
+    // INV-20: salaries are paid at most once. Paid or waiting payments never exceed the net pay, and only a locked run is paid.
+    id: 'INV-20.salaries', kind: 'INVARIANT_VIOLATION', severity: 'ERROR', sourceType: 'PAYROLL_RUN',
+    description: 'Salary payments of a payroll run are more than its net pay, or the run is not locked',
+    query: () => Prisma.sql`
+      WITH per AS (
+        SELECT p."payrollRunId" AS "runId", p."netSalary" AS "net",
+               COALESCE((SELECT SUM(pp."amount") FROM "payslip_payments" pp
+                         WHERE pp."payslipId" = p."id" AND pp."status" IN ('PENDING', 'PAID')), 0) AS "live"
+        FROM "payslips" p
+      ), tot AS (
+        SELECT "runId", SUM("net") AS "net", SUM("live") AS "live" FROM per GROUP BY "runId"
+      )
+      SELECT r."id" AS "sourceId",
+             jsonb_build_object('status', r."status"::text, 'netPay', t."net"::text, 'paidOrWaiting', t."live"::text) AS "detail"
+      FROM "payroll_runs" r JOIN tot t ON t."runId" = r."id"
+      WHERE t."live" > t."net" OR (r."status" <> 'LOCKED' AND t."live" > 0)
+      ORDER BY r."id" LIMIT ${ROWS}`,
+  },
+  {
+    // INV-26 (rows): a due row's paid amount is the sum of its payments.
+    id: 'INV-26.remittance-paid', kind: 'INVARIANT_VIOLATION', severity: 'ERROR', sourceType: 'STATUTORY_REMITTANCE',
+    description: 'A statutory remittance\'s paid amount is not the sum of its payments',
+    query: () => Prisma.sql`
+      SELECT r."id" AS "sourceId",
+             jsonb_build_object('remittanceNumber', r."remittanceNumber", 'amountPaid', r."amountPaid"::text,
+               'payments', COALESCE(x."paid", 0)::text, 'status', r."status"::text) AS "detail"
+      FROM "statutory_remittances" r
+      LEFT JOIN (SELECT "remittanceId", SUM("amount") AS "paid" FROM "statutory_remittance_payments" GROUP BY 1) x
+        ON x."remittanceId" = r."id"
+      WHERE r."amountPaid" <> COALESCE(x."paid", 0)
+      ORDER BY r."id" LIMIT ${ROWS}`,
+  },
+  {
+    // INV-26 (runs): a locked run has one due row per body for exactly what it withheld and what the employer owes.
+    id: 'INV-26.remittance-due', kind: 'INVARIANT_VIOLATION', severity: 'ERROR', sourceType: 'PAYROLL_RUN',
+    description: 'A locked payroll run\'s statutory amounts due do not match what its payslips withheld',
+    query: () => Prisma.sql`
+      WITH ok AS (
+        SELECT r."id" FROM "payroll_runs" r JOIN "payslips" p ON p."payrollRunId" = r."id"
+        WHERE r."status" = 'LOCKED' GROUP BY r."id" HAVING bool_and(p."calcVersion" >= 2)
+      ), expected AS (
+        SELECT p."payrollRunId" AS "runId", 'PAYE' AS "kind", SUM(p."paye") AS "amount" FROM "payslips" p JOIN ok ON ok."id" = p."payrollRunId" GROUP BY 1
+        UNION ALL SELECT p."payrollRunId", 'PENSION_EMPLOYEE', SUM(p."pension") FROM "payslips" p JOIN ok ON ok."id" = p."payrollRunId" GROUP BY 1
+        UNION ALL SELECT p."payrollRunId", 'PENSION_EMPLOYER', SUM(p."employerPension") FROM "payslips" p JOIN ok ON ok."id" = p."payrollRunId" GROUP BY 1
+        UNION ALL SELECT p."payrollRunId", 'OTHER', SUM(p."employerOther") FROM "payslips" p JOIN ok ON ok."id" = p."payrollRunId" GROUP BY 1
+      ), actual AS (
+        SELECT "payrollRunId" AS "runId", "kind"::text AS "kind", SUM("amountDue") AS "amount"
+        FROM "statutory_remittances" WHERE "status" <> 'CANCELLED' GROUP BY 1, 2
+      )
+      SELECT e."runId" || ':' || e."kind" AS "sourceId",
+             jsonb_build_object('runId', e."runId", 'kind', e."kind", 'expected', e."amount"::text,
+               'due', COALESCE(a."amount", 0)::text) AS "detail"
+      FROM expected e LEFT JOIN actual a ON a."runId" = e."runId" AND a."kind" = e."kind"
+      WHERE e."amount" <> COALESCE(a."amount", 0)
+      ORDER BY 1 LIMIT ${ROWS}`,
+  },
+  {
+    // INV-11: a staff loan's balance is what it owes less what live repayments cleared. Only loans that the P5 code
+    // has touched (a disbursement record, or a repayment other than the carried-over one) are read.
+    id: 'INV-11.loan-balance', kind: 'LEDGER_CACHE_MISMATCH', severity: 'ERROR', sourceType: 'STAFF_LOAN',
+    description: 'A staff loan\'s balance is not what its repayments say it should be',
+    query: () => Prisma.sql`
+      WITH rep AS (
+        SELECT "loanId", SUM("principalPortion") AS "principal", SUM("interestPortion") AS "interest"
+        FROM "staff_loan_repayments" WHERE "reversedAt" IS NULL GROUP BY 1
+      ), checked AS (
+        SELECT l."id", l."balance",
+               GREATEST(l."amount" - COALESCE(r."principal", 0), 0) + GREATEST(l."interestAmount" - COALESCE(r."interest", 0), 0) AS "expected"
+        FROM "staff_loans" l LEFT JOIN rep r ON r."loanId" = l."id"
+        WHERE l."status" IN ('DISBURSED', 'REPAYING', 'SETTLED')
+          AND (EXISTS (SELECT 1 FROM "staff_loan_disbursements" d WHERE d."loanId" = l."id")
+               OR EXISTS (SELECT 1 FROM "staff_loan_repayments" x WHERE x."loanId" = l."id" AND x."source" <> 'SETTLEMENT'))
+      )
+      SELECT "id" AS "sourceId",
+             jsonb_build_object('balance', "balance"::text, 'expected', "expected"::text,
+               'difference', ("balance" - "expected")::text) AS "detail"
+      FROM checked WHERE "balance" <> "expected"
       ORDER BY "id" LIMIT ${ROWS}`,
   },
 ]
