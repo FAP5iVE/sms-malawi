@@ -151,7 +151,12 @@ libraryRouter.patch('/borrowings/:id/return', verifyAuth, requirePermission('lib
   async (req, res) => {
     const parsed = ReturnBorrowingSchema.safeParse(req.body)
     if (!parsed.success) return res.status(400).json({ errors: parsed.error.flatten() })
-    return res.json(await libService.returnBook(String(req.params.id), parsed.data, req.user!.uid))
+    try {
+      return res.json(await libService.returnBook(String(req.params.id), parsed.data, req.user!.uid))
+    } catch (err: unknown) {
+      // [P6-01] A loan closed meanwhile, or a fine that cannot be booked, is answered with its reason.
+      return sendError(res, err, { defaultStatus: 400, tags: { module: 'library', route: 'return' } })
+    }
   })
 
 // [R21.2] "no where to change [a book's] status" outside of the return

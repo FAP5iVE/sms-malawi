@@ -104,10 +104,21 @@ describe.skipIf(!integrationEnabled())('claims and recovery (P1-07 to P1-09)', (
     return { expense, budgetId: lines[0]?.id }
   }
 
-  const newFine = (over: Record<string, unknown> = {}) =>
-    db.prisma.libraryFine.create({
-      data: { studentId: `stu-${next()}`, bookTitle: 'Atlas', amount: 1500, reason: 'LATE', markedByUid: ACTOR, ...over },
+  // [P6-01] A fine names a real student or staff member (library_fines_studentId_fkey).
+  async function newFine(over: Record<string, unknown> = {}) {
+    const n = next()
+    const borrowerGiven = 'studentId' in over || 'staffId' in over
+    const student = borrowerGiven ? null : await db.prisma.student.create({
+      data: {
+        registrationNo: `ITEST-F${n}`, firstName: 'Test', lastName: `Fine${n}`,
+        dateOfBirth: new Date('2010-01-01'), sex: 'FEMALE', district: 'Blantyre',
+        guardianName: 'G', guardianPhone: '0990000000', guardianRelation: 'Parent',
+      },
     })
+    return db.prisma.libraryFine.create({
+      data: { studentId: student?.id, bookTitle: 'Atlas', amount: 1500, reason: 'LATE', markedByUid: ACTOR, ...over },
+    })
+  }
 
   const newStaff = () => {
     const n = next()

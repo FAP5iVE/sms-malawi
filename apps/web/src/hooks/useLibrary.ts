@@ -403,7 +403,8 @@ export function useFines(status?: string, options: { enabled?: boolean } = {}) {
     queryKey: ['library', 'fines', status ?? null] as const,
     enabled: options.enabled ?? true,
     queryFn: () => apiFetch<Array<{
-      id: string; bookTitle: string; amount: number; reason: string; status: string
+      id: string; fineNumber: string | null; amountPaid: number
+      bookTitle: string; amount: number; reason: string; status: string
       kind: 'LATE' | 'DAMAGED' | 'LOST' | 'OTHER'
       studentId?: string | null; staffId?: string | null
       borrowerName: string; createdAt: string; paidAt?: string; waivedAt?: string
@@ -412,7 +413,7 @@ export function useFines(status?: string, options: { enabled?: boolean } = {}) {
     // in listFines() — coerces `amount` again on the client so any future
     // Decimal field that slips through a JSON response can't silently
     // turn the ledger's summary-card totals into string concatenation.
-    select: (data) => data.map((f) => ({ ...f, amount: Number(f.amount) })),
+    select: (data) => data.map((f) => ({ ...f, amount: Number(f.amount), amountPaid: Number(f.amountPaid ?? 0) })),
   })
 }
 
@@ -427,7 +428,11 @@ export function useAssessFine() {
   const qc = useQueryClient()
   return useMutation({
     meta: { successMessage: 'Fine assessed', failureTitle: 'Could not assess the fine', affectsRisk: true },   // refreshes student risk badges (see QueryProvider)
-    mutationFn: (data: CreateLibraryFineInput) => apiFetch<ApiLibraryFine>('/finances/library-fines', { method: 'POST', body: JSON.stringify(data) }),
+    // [P6-01] Raising a fine can book money, so a double click or a lost reply must not raise it twice.
+    mutationFn: (data: CreateLibraryFineInput) => apiAction<ApiLibraryFine>(
+      `fine-assess:${data.studentId ?? data.staffId}`,
+      '/finances/library-fines', { method: 'POST', body: JSON.stringify(data) },
+    ),
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ['library', 'fines'] })
       qc.invalidateQueries({ queryKey: queryKeys.finances.libraryFines() })
@@ -446,4 +451,4 @@ export function useOverdueByClass() {
       students: { studentName: string; bookTitle: string; dueDate: string }[]
     }[]>('/library/reports/overdue-by-class'),
   })
-}
+}

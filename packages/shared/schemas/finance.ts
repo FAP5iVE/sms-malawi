@@ -342,10 +342,20 @@ export const CreateLibraryFineSchema = z.object({
   amount:    moneyInput(),
   reason:    z.string().min(1),
   kind:      z.enum(['LATE', 'DAMAGED', 'LOST', 'OTHER']).optional(),   // omitted → the column default, OTHER
-}).refine((data) => !!data.studentId || !!data.staffId, {
-  message: 'Either studentId or staffId is required.',
+}).refine((data) => !!data.studentId !== !!data.staffId, {
+  // [P6-01] CHK-12: one fine is owed by one person.
+  message: 'Name a student or a staff member, not both.',
   path: ['studentId'],
 })
+
+/** [P6-01] SM-12: the fine statuses on which money is still owed. */
+export const OPEN_FINE_STATUSES = ['PENDING', 'PARTIALLY_PAID'] as const
+
+/** What is still owed on a fine. Worked in tambala, so two decimals never drift. */
+export function fineOutstanding(fine: { status: string; amount: unknown; amountPaid?: unknown }): number {
+  if (!(OPEN_FINE_STATUSES as readonly string[]).includes(fine.status)) return 0
+  return (Math.round(Number(fine.amount) * 100) - Math.round(Number(fine.amountPaid ?? 0) * 100)) / 100
+}
 
 // ─── POSTING EXCEPTIONS (Finance Hardening Plan P1-07) ───
 export const PostingExceptionStatusSchema = z.enum(['OPEN', 'ACKNOWLEDGED', 'RESOLVED', 'ACCEPTED'])

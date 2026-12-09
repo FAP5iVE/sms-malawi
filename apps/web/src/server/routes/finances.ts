@@ -1090,6 +1090,7 @@ financesRouter.get(
         // any future summary/total built from this endpoint would hit the
         // same string-concatenation bug the Reports & Fines ledger had.
         amount: Number(fine.amount),
+        amountPaid: Number(fine.amountPaid),
         student: fine.studentId && studentById.get(fine.studentId)
           ? {
               firstName: studentById.get(fine.studentId)!.firstName,
@@ -1108,17 +1109,16 @@ financesRouter.post(
   async (req, res) => {
     const parsed = CreateLibraryFineSchema.safeParse(req.body)
     if (!parsed.success) return res.status(400).json({ errors: parsed.error.flatten() })
-    const fine = await prisma.$transaction(async (tx) => {
-      const created = await tx.libraryFine.create({
-        data: { ...parsed.data, markedByUid: req.user!.uid },
-      })
-      await auditService.recordFinancial(tx, {
-        action: 'library.fine_applied', entityType: 'LibraryFine', entityId: created.id,
-        actorUid: req.user!.uid, actorRole: req.user!.role, after: created,
-      })
-      return created
-    })
-    res.status(201).json(fine)
+    // [P6-01] Numbered and, with finance.v2.fines on, booked as owed (PR-23) in one transaction.
+    try {
+      const idempotency = await financialIdempotency(req, 'library.fine_assess')
+      const fine = await libraryWorkflowService.assessFine(
+        parsed.data, req.user!.uid, req.user!.role, { idempotency },
+      )
+      return res.status(replayAwareStatus(res, idempotency, 201)).json(fine)
+    } catch (err: unknown) {
+      return sendError(res, err, { tags: { module: 'finances', route: 'library-fine-assess' } })
+    }
   }
 )
 

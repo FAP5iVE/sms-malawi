@@ -19,6 +19,7 @@
 import { useState, type FormEvent } from 'react'
 import { formatMWK } from '@shared/constants/malawi'
 import type { ApiLibraryFineKind, ApiMyBorrowing, ApiMyFine } from '@shared/types/api'
+import { fineOutstanding } from '@shared/schemas/finance'
 import { useCreateFineWaiver, useMyBorrowings, useMyFines } from '@/hooks/useLibrary'
 import { useFinanceAccess } from '@/hooks/usePermissions'
 import { Modal, MODAL_BTN_PRIMARY, MODAL_BTN_SECONDARY } from '@/components/shared/Modal'
@@ -203,11 +204,15 @@ export function MyBorrowingsPanel() {
 
 // ─── My fines → request a waiver ────────────────────────────────────────────
 
-const FINE_STATUS_LABEL: Record<ApiMyFine['status'], string> = { PENDING: 'To pay', PAID: 'Paid', WAIVED: 'Waived' }
+const FINE_STATUS_LABEL: Record<ApiMyFine['status'], string> = {
+  PENDING: 'To pay', PARTIALLY_PAID: 'Part paid', PAID: 'Paid', WAIVED: 'Waived', CANCELLED: 'Cancelled',
+}
 const FINE_STATUS_TONE: Record<ApiMyFine['status'], string> = {
   PENDING: 'text-status-warning',
+  PARTIALLY_PAID: 'text-status-warning',
   PAID: 'text-status-success',
   WAIVED: 'text-muted',
+  CANCELLED: 'text-muted',
 }
 
 function WaiverState({ fine }: { fine: ApiMyFine }) {
@@ -249,7 +254,7 @@ export function FineWaiverRequestPanel() {
     })
   }
 
-  const owed = fines.filter((f) => f.status === 'PENDING').reduce((sum, f) => sum + f.amount, 0)
+  const owed = fines.reduce((sum, f) => sum + fineOutstanding(f), 0)
 
   return (
     <div className="space-y-3 pb-4 border-b border-base">
@@ -287,12 +292,15 @@ export function FineWaiverRequestPanel() {
                       {f.bookTitle}
                       <span className="ml-2 text-xs font-semibold text-muted">{FINE_KIND_LABEL[f.kind]}</span>
                     </p>
-                    <p className="text-xs text-muted">{f.reason} · {fmtDate(f.createdAt)}</p>
+                    <p className="text-xs text-muted">
+                      {f.fineNumber ? `${f.fineNumber} · ` : ''}{f.reason} · {fmtDate(f.createdAt)}
+                    </p>
                     <WaiverState fine={f} />
                   </div>
                   <div className="shrink-0 text-right">
                     <p className="text-sm font-semibold text-body">{formatMWK(f.amount)}</p>
                     <p className={`text-xs font-semibold ${FINE_STATUS_TONE[f.status]}`}>{FINE_STATUS_LABEL[f.status]}</p>
+                    {f.status === 'PARTIALLY_PAID' && <p className="text-xs text-muted">{formatMWK(fineOutstanding(f))} left</p>}
                     {canRequest(f) && !open && (
                       <button
                         type="button"

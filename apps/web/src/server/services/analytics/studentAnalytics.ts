@@ -10,6 +10,7 @@
 import 'server-only'
 import { addDays, differenceInDays } from 'date-fns'
 import { prisma } from '@/lib/prisma'
+import { fineOutstanding, OPEN_FINE_STATUSES } from '@shared/schemas/finance'
 import type { AttentionItem, ReportInsight, ReportSectionData } from '@shared/types/reporting'
 import type {
   ApiStudentAssignments, ApiStudentAttendance, ApiStudentFees, ApiStudentLibrary, ApiStudentProgress,
@@ -178,14 +179,14 @@ export async function getStudentLibrary(studentId: string, academicYear: string)
     }),
     prisma.borrowing.count({ where: { studentId, issuedAt: { gte: start } } }),
     prisma.libraryFine.aggregate({
-      where: { studentId, status: 'PENDING' },
-      _sum: { amount: true },
+      where: { studentId, status: { in: [...OPEN_FINE_STATUSES] } },
+      _sum: { amount: true, amountPaid: true },
       _count: { _all: true },
     }),
     // The student's whole fine history, so they can see what each charge was for.
     prisma.libraryFine.findMany({
       where: { studentId },
-      select: { id: true, bookTitle: true, kind: true, amount: true, reason: true, status: true, createdAt: true, paidAt: true, waivedAt: true },
+      select: { id: true, bookTitle: true, kind: true, amount: true, reason: true, status: true, createdAt: true, paidAt: true, waivedAt: true, cancelledAt: true },
       orderBy: { createdAt: 'desc' },
     }),
     settingsService.get(SETTING_KEYS.LIBRARY_FINE_PER_DAY),
@@ -209,7 +210,7 @@ export async function getStudentLibrary(studentId: string, academicYear: string)
     overdueLoans: loans.filter((l) => l.daysOverdue > 0).length,
     loans,
     borrowedThisYear,
-    finesPendingAmount: num(fines._sum.amount),
+    finesPendingAmount: fineOutstanding({ status: 'PENDING', amount: num(fines._sum.amount), amountPaid: num(fines._sum.amountPaid) }),
     finesPendingCount: fines._count._all,
     finePerDay,
     accruedLateFeeTotal: loans.reduce((sum, l) => sum + l.accruedLateFee, 0),
@@ -221,7 +222,7 @@ export async function getStudentLibrary(studentId: string, academicYear: string)
       reason: f.reason,
       status: f.status,
       createdAt: f.createdAt.toISOString(),
-      settledAt: (f.paidAt ?? f.waivedAt)?.toISOString() ?? null,
+      settledAt: (f.paidAt ?? f.waivedAt ?? f.cancelledAt)?.toISOString() ?? null,
     })),
   }
 }

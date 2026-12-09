@@ -10,6 +10,7 @@ import 'server-only'
 import { subDays } from 'date-fns'
 import { prisma } from '@/lib/prisma'
 import type { AttentionItem, ReportInsight, ReportSectionData } from '@shared/types/reporting'
+import { OPEN_FINE_STATUSES } from '@shared/schemas/finance'
 import type {
   ApiLibraryCirculation, ApiLibraryDigital, ApiLibraryFines, ApiLibraryStock, ApiNotRecorded, ApiOverdueRow,
 } from '@shared/types/reporting-library'
@@ -103,19 +104,21 @@ export async function getLibraryFines(months = 6): Promise<ApiLibraryFines> {
     where: { createdAt: { gte: since } },
     select: { amount: true, status: true, createdAt: true, paidAt: true },
   })
+  // [P6-01] A cancelled fine was raised in error: it is neither assessed nor owed.
   const all = await prisma.libraryFine.groupBy({
     by: ['status'],
     _count: { _all: true },
-    _sum: { amount: true },
+    _sum: { amount: true, amountPaid: true },
   })
-  const sum = (s: string) => num(all.find((g) => g.status === s)?._sum.amount)
-  const pending = sum('PENDING')
-  const paid = sum('PAID')
-  const waived = sum('WAIVED')
+  const live = all.filter((g) => g.status !== 'CANCELLED')
+  const open = live.filter((g) => (OPEN_FINE_STATUSES as readonly string[]).includes(g.status))
+  const pending = round(open.reduce((n: number, g) => n + num(g._sum.amount) - num(g._sum.amountPaid), 0), 2)
+  const paid = round(live.reduce((n: number, g) => n + num(g._sum.amountPaid), 0), 2)
+  const waived = round(live.filter((g) => g.status === 'WAIVED').reduce((n: number, g) => n + num(g._sum.amount) - num(g._sum.amountPaid), 0), 2)
 
   const buckets = new Map(lastMonths(months, now).map((m) => [m.key, { label: m.label, assessed: 0, collected: 0 }]))
   for (const f of fines) {
-    const a = buckets.get(monthKey(f.createdAt))
+    const a = f.status === 'CANCELLED' ? undefined : buckets.get(monthKey(f.createdAt))
     if (a) a.assessed += num(f.amount)
     if (f.status === 'PAID' && f.paidAt) {
       const c = buckets.get(monthKey(f.paidAt))
@@ -124,7 +127,7 @@ export async function getLibraryFines(months = 6): Promise<ApiLibraryFines> {
   }
 
   return {
-    pendingCount: all.find((g) => g.status === 'PENDING')?._count._all ?? 0,
+    pendingCount: open.reduce((n: number, g) => n + g._count._all, 0),
     pendingAmount: pending,
     paidAmount: paid,
     waivedAmount: waived,

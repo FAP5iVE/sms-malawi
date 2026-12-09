@@ -49,10 +49,16 @@
  *
  * [P1-08] Every decision on a fine locks the fine row first and claims it with
  * a conditional update, so a fine ends PAID or WAIVED once, never both.
+ *
+ * [P6-01] Every fine is raised through createFine(): it gets its number (LFN)
+ * and, with finance.v2.fines on, is booked as money owed (PR-23: Dr AR.FINE /
+ * Cr REVENUE.LIBRARY_FINE) in the same transaction. `accruedAt` records that,
+ * so whatever settles the fine later credits the receivable. A fine without it
+ * is booked as before: revenue when paid, nothing when waived.
  */
 
 import 'server-only'
-import type { LibraryFine } from '@prisma/client'
+import type { FineKind, LibraryFine } from '@prisma/client'
 import { prisma }    from '@/lib/prisma'
 import { logger }    from '@/lib/logger'
 import { assertNotSelfReview, assertSegregation, resolvePerson } from '@/server/lib/selfReview'
@@ -64,6 +70,8 @@ import * as financialRegister from '@/server/services/financialRegisterService'
 import * as auditService from '@/server/services/auditService'
 import { gt, toNumber, ZERO } from '@/lib/money'
 import { createMappingResolver } from '@/server/services/accountMappingService'
+import { nextNumber } from '@/server/services/invoiceNumberService'
+import { schoolDayOf } from '@shared/utils/assignment'
 
 // ─────────────────────────────────────────────────────────────────────────────
 // RESOURCE RECOMMENDATIONS
@@ -137,6 +145,110 @@ export async function listRecommendations(
     where:   status ? { status } : {},
     orderBy: { createdAt: 'desc' },
   })
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// RAISING A FINE [P6-01]
+// ─────────────────────────────────────────────────────────────────────────────
+
+export const FINE_NUMBER_KEY = 'LFN'
+
+export interface NewFine {
+  studentId?:   string | null
+  staffId?:     string | null
+  borrowingId?: string | null
+  bookTitle:    string
+  kind?:        FineKind
+  amount:       number
+  reason:       string
+}
+
+/** Who a fine's money is owed by, as the register names them. */
+function fineParty(fine: { studentId?: string | null; staffId?: string | null }) {
+  if (fine.studentId) return { partyType: 'STUDENT' as const, partyId: fine.studentId }
+  if (fine.staffId) return { partyType: 'STAFF' as const, partyId: fine.staffId }
+  return {}
+}
+
+/**
+ * Write a fine inside the caller's transaction, numbered and (when `accrue` is on) booked. The caller records the
+ * audit row afterwards, because the audit chain is the last lock of a money transaction.
+ */
+export async function createFine(
+  tx: FinancialTx,
+  input: NewFine,
+  actor: { uid: string; role?: string },
+  options: { accrue: boolean; idempotency?: IdempotencyContext },
+): Promise<{ fine: LibraryFine; transactionId?: string }> {
+  const now = new Date()
+  const year = schoolDayOf(now).slice(0, 4)
+  const number = `${FINE_NUMBER_KEY}-${year}-${String(await nextNumber(tx, FINE_NUMBER_KEY, year)).padStart(4, '0')}`
+  const book = options.accrue && gt(input.amount, ZERO)
+  const fine = await tx.libraryFine.create({
+    data: {
+      ...input,
+      fineNumber: number,
+      markedByUid: actor.uid,
+      ...(book ? { accruedAt: now } : {}),
+    },
+  })
+  if (!book) return { fine }
+
+  const accounts = createMappingResolver(tx)
+  const amount = toNumber(input.amount)
+  const registered = await financialRegister.recordAndPost(
+    tx,
+    {
+      type: 'LIBRARY_FINE_ASSESSMENT',
+      sourceType: 'LIBRARY_FINE',
+      sourceId: fine.id,
+      eventKey: 'ASSESSMENT',
+      direction: 'NONE',
+      amount: input.amount,
+      occurredAt: now,
+      actorUid: actor.uid,
+      actorRole: actor.role,
+      ...fineParty(input),
+      idempotency: options.idempotency,
+    },
+    {
+      reference:   number,
+      description: `Library fine raised — ${input.bookTitle} (${input.reason})`,
+      lines: [
+        { accountCode: await accounts.code('AR.FINE'), debit: amount, description: 'Library fine receivable' },
+        { accountCode: await accounts.code('REVENUE.LIBRARY_FINE'), credit: amount, description: 'Library fine revenue' },
+      ],
+    },
+  )
+  return { fine, transactionId: registered.transactionId }
+}
+
+/** Raise one fine by hand (the Library's "Assess fine"). */
+export async function assessFine(
+  input: NewFine,
+  actorUid: string,
+  actorRole: string,
+  options: { idempotency?: IdempotencyContext } = {},
+): Promise<LibraryFine> {
+  const accrue = await settingsService.isFinanceV2('fines')
+  const fine = await runFinancialTransaction({ actorUid, idempotency: options.idempotency }, async (tx) => {
+    const borrower = input.studentId
+      ? await tx.student.findUnique({ where: { id: input.studentId }, select: { id: true } })
+      : await tx.staffProfile.findUnique({ where: { id: input.staffId ?? '' }, select: { id: true } })
+    if (!borrower) {
+      throw new FinancialError('NOT_FOUND', 404, input.studentId ? 'Student not found.' : 'Staff member not found.')
+    }
+    const { fine: created, transactionId } = await createFine(
+      tx, input, { uid: actorUid, role: actorRole }, { accrue, idempotency: options.idempotency },
+    )
+    await auditService.recordFinancial(tx, {
+      action: 'library.fine_applied', entityType: 'LibraryFine', entityId: created.id, actorUid, actorRole,
+      financialTransactionId: transactionId, after: created,
+    })
+    return created
+  })
+  logger.info({ event: 'library.fine.assessed', fineId: fine.id, actorUid })
+  return fine
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -264,11 +376,42 @@ export async function approveFineWaiver(
     // stays paid, and the request is not approved.
     const waived = await tx.libraryFine.updateMany({
       where: { id: waiver.fineId, status: 'PENDING' },
-      data:  { status: 'WAIVED', waivedAt: now, waivedByUid: actorUid },
+      data:  { status: 'WAIVED', waivedAt: now, waivedByUid: actorUid, waiverRequestId: waiverId, version: { increment: 1 } },
     })
     if (waived.count !== 1) throw fineAlreadySettled(fine.status)
+    // [P6-01] PR-25: only a fine that was booked as owed has a receivable to clear.
+    let registered: financialRegister.RegisteredEntry | undefined
+    if (fine.accruedAt && gt(fine.amount, ZERO)) {
+      const accounts = createMappingResolver(tx)
+      const amount = toNumber(fine.amount)
+      registered = await financialRegister.recordAndPost(
+        tx,
+        {
+          type: 'LIBRARY_FINE_WAIVER',
+          sourceType: 'LIBRARY_FINE',
+          sourceId: fine.id,
+          eventKey: 'WAIVER',
+          direction: 'NONE',
+          amount: fine.amount,
+          occurredAt: now,
+          actorUid,
+          approvedByUid: actorUid,
+          ...fineParty(fine),
+          idempotency: options.idempotency,
+        },
+        {
+          reference:   `${fine.fineNumber ?? fine.id}-W`,
+          description: `Library fine waived — ${fine.bookTitle} (${waiver.reason})`,
+          lines: [
+            { accountCode: await accounts.code('CONTRA.FINE_WAIVER'), debit: amount, description: 'Library fine waived' },
+            { accountCode: await accounts.code('AR.FINE'), credit: amount, description: 'Library fine receivable' },
+          ],
+        },
+      )
+    }
     await auditService.recordFinancial(tx, {
       action: 'library.fine_waived', entityType: 'LibraryFine', entityId: waiver.fineId, actorUid,
+      financialTransactionId: registered?.transactionId,
       reason: waiver.reason,
       before: { status: fine.status, amount: fine.amount },
       after: { status: 'WAIVED', waiverId, requestedByUid: waiver.requestedByUid },
@@ -307,8 +450,9 @@ export async function rejectFineWaiver(
 // ─────────────────────────────────────────────────────────────────────────────
 
 /**
- * Take payment of a pending fine in full: DR 1000 Cash / CR 4300 Library Fine Revenue, in the same transaction as
- * the claim. A second payment of the same fine is refused. (Stopgap until fines get their own receivable in Phase 6.)
+ * Take payment of a pending fine in full, in the same transaction as the claim: DR 1000 Cash / CR the fine's
+ * receivable when it was booked as owed (P6-01), otherwise CR 4300 Library Fine Revenue. A second payment of the same
+ * fine is refused. This is the payment path while finance.v2.fines is off.
  */
 export async function payLibraryFine(
   fineId:    string,
@@ -327,18 +471,13 @@ export async function payLibraryFine(
     const now = new Date()
     const claim = await tx.libraryFine.updateMany({
       where: { id: fineId, status: 'PENDING' },
-      data:  { status: 'PAID', paidAt: now, clearedByUid: actorUid },
+      data:  { status: 'PAID', amountPaid: current.amount, paidAt: now, clearedByUid: actorUid, version: { increment: 1 } },
     })
     let registered: financialRegister.RegisteredEntry | undefined
     if (claim.count !== 1) throw fineAlreadySettled(current.status)
 
     if (gt(current.amount, ZERO)) {
       const amount = toNumber(current.amount)
-      const party = current.studentId
-        ? { partyType: 'STUDENT' as const, partyId: current.studentId }
-        : current.staffId
-          ? { partyType: 'STAFF' as const, partyId: current.staffId }
-          : {}
       const accounts = createMappingResolver(tx)
       registered = await financialRegister.recordAndPost(
         tx,
@@ -352,7 +491,7 @@ export async function payLibraryFine(
           occurredAt: now,
           actorUid,
           actorRole,
-          ...party,
+          ...fineParty(current),
           idempotency: options.idempotency,
         },
         {
@@ -360,7 +499,9 @@ export async function payLibraryFine(
           description: `Library fine paid — ${current.bookTitle} (${current.reason})`,
           lines: [
             { accountCode: await accounts.code('ASSET.LEGACY_CASH'), debit: amount, description: 'Cash received' },
-            { accountCode: await accounts.code('REVENUE.LIBRARY_FINE'), credit: amount, description: 'Library fine revenue' },
+            current.accruedAt
+              ? { accountCode: await accounts.code('AR.FINE'), credit: amount, description: 'Library fine receivable' }
+              : { accountCode: await accounts.code('REVENUE.LIBRARY_FINE'), credit: amount, description: 'Library fine revenue' },
           ],
         },
       )

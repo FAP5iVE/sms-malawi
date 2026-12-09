@@ -754,8 +754,15 @@ export interface ApiSalaryStructure {
   allowances:           ApiPayrollAllowance[]
 }
 
+/** [P6-01] SM-12. */
+export type ApiLibraryFineStatus = 'PENDING' | 'PARTIALLY_PAID' | 'PAID' | 'WAIVED' | 'CANCELLED'
+
 export interface ApiLibraryFine {
   id: string
+  /** [P6-01] "LFN-2027-0001". Null only on a fine written by an older version of the app. */
+  fineNumber: string | null
+  /** [P6-01] Sum of the payments that are not reversed. */
+  amountPaid: number
   studentId: string | null
   staffId?: string | null
   bookTitle: string
@@ -763,7 +770,7 @@ export interface ApiLibraryFine {
   reason: string
   /** Why it was raised: overdue days, a damaged or lost copy, or a manual fine. */
   kind: 'LATE' | 'DAMAGED' | 'LOST' | 'OTHER'
-  status: 'PENDING' | 'PAID' | 'WAIVED'
+  status: ApiLibraryFineStatus
   createdAt: string
   paidAt?: string
   waivedAt?: string
@@ -846,14 +853,16 @@ export interface ApiMyBorrowings {
 /** One of the signed-in person's own library fines (GET /library/my/fines). */
 export interface ApiMyFine {
   id: string
+  fineNumber: string | null
+  amountPaid: number
   bookTitle: string
   kind: ApiLibraryFineKind
   amount: number
   reason: string
-  status: 'PENDING' | 'PAID' | 'WAIVED'
+  status: ApiLibraryFineStatus
   borrowingId: string | null
   createdAt: string
-  /** When it was paid or waived; null while pending. */
+  /** When it was paid, waived or cancelled; null while money is still owed. */
   settledAt: string | null
   /** The latest waiver request on this fine, if any. */
   waiver: { id: string; status: 'PENDING' | 'APPROVED' | 'REJECTED'; reason: string; reviewNotes: string | null; createdAt: string } | null

@@ -89,9 +89,9 @@ export interface ApiStudentFineRow {
   amount: number
   /** What the librarian recorded (e.g. "6 overdue day(s) at MWK 100/day", or a description of the damage). */
   reason: string
-  status: 'PENDING' | 'PAID' | 'WAIVED'
+  status: 'PENDING' | 'PARTIALLY_PAID' | 'PAID' | 'WAIVED' | 'CANCELLED'
   createdAt: string
-  /** When it was paid or waived; null while pending. */
+  /** When it was paid, waived or cancelled; null while money is still owed. */
   settledAt: string | null
 }
 

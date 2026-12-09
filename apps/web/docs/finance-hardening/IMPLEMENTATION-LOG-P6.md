@@ -1,0 +1,55 @@
+# Implementation log: Phase P6 (library fines, students and staff)
+
+Kept apart from `IMPLEMENTATION-LOG.md`. Decisions are in `DECISIONS-P6.md` (I-400 and up). Branch `finance-hardening/p6-library-fines`,
+cut from `main` at `62f9997`.
+
+## Findings before any code (2026-12-08)
+
+- **Production has a migration that is not in the repository.** `_prisma_migrations` in production ends with `20261206230955_enum` (applied 2026-12-06 23:09 UTC,
+  checksum `3c39222694f4fd2a327f8daf7935d2f459af034d220adffb60a29213c59f343a`), which exists on no branch. A database built from the repository's migrations differs from production
+  only in: column defaults and `updatedAt` columns of `account_mappings`, `financial_accounts` and `financial_providers`; the unique index of `financial_account_revisions`; and the
+  foreign-key rules of `chart_of_accounts`, `financial_accounts`, `journal_entries` and `opening_balances`. Nothing differs on `library_fines`, `fine_waiver_requests` or
+  `financial_transactions`, so P6 is not affected. The owner should commit that folder to `main` (or say what it was) before the branches are merged.
+- Production fines (read-only, 2026-12-08): 120 (50 PENDING, 69 PAID, 1 WAIVED); none without exactly one borrower; none naming a person who does not exist; none with a non-positive
+  amount; no repeated (`borrowingId`, `kind`); no waiver requests.
+- Baseline on `main`: unit tests **32 failed, 2489 passed (2521)** (34 failing names in 13 files, saved), tsc 1106 errors, `hills:test`, `finance:baseline:test`, `hills:contrast` pass;
+  `hills:inventory:check` (93 files drifting) and `hills:ratchets` already fail on `main`.
+- V-08: the scheduled jobs do not raise fines; only `returnBook` and the manual "Assess fine" do. V-12: library files changed by P1 and P2 are +434/-187 lines since `5c816c0`.
+
+## P6-01 Fine model v2 (2026-12-09)
+
+Status: code, migrations and tests done; committed with this entry. Integration suite not run.
+
+What was done:
+- Migrations (each applies twice cleanly on Postgres 16): `20270105000000_fine_status_partially_paid`, `20270105010000_fine_status_cancelled` (one enum value each), and
+  `20270105020000_library_fine_v2` (columns `fineNumber`, `amountPaid`, `accruedAt`, `waiverRequestId`, `cancelledAt`, `cancelledByUid`, `cancelReason`, `version`; backfill of
+  `amountPaid` and of fine numbers and the `LFN` counter; foreign keys; CHK-12 and the status/amount rule; the paid-amount trigger; no delete (TRG-08); one live fine per loan and kind).
+  Header comments say what the previous app version does against the new schema. `schema.prisma` updated to match.
+- `libraryWorkflowService`: `createFine` (number + PR-23 inside the caller's transaction), `assessFine` (the manual path), and settlement that credits 1110 for a booked fine
+  (payment, PR-25 waiver) and keeps the old booking for one that was not.
+- `returnBook` raises both charges through `createFine`, claims the loan first, and books them when the flag is on.
+- Every total that said `PENDING` now uses what is still owed (`fineOutstanding`); the fine lists, the library and finance screens and "My library fines" show the number and the two new statuses.
+- Integration tests of earlier phases that created fines for students who do not exist now create the student; the baseline fixture lifts the new rules to plant its old defects.
+
+Files: the three migrations; `schema.prisma`; `libraryWorkflowService.ts`, `libraryService.ts`, `riskService.ts`, `postingRecoveryService.ts`, `analytics/libraryAnalytics.ts`,
+`analytics/studentAnalytics.ts`; `routes/finances.ts`, `routes/library.ts`; `packages/shared` (`schemas/finance.ts`, `types/api.ts`, `types/reporting-student.ts`);
+screens `LibraryFinesTab.tsx`, `MyLibrary.tsx`, `StudentPanels.tsx`, `library/page.tsx`, hook `useLibrary.ts`; tests `libraryFineAssessment.test.ts` (new), `libraryFineTotals.test.ts` (new),
+`libraryReturn.test.ts`, integration `libraryFines.itest.ts` (new), `financeClaims.itest.ts`, `integrityMonitor.itest.ts`; `tools/finance-baseline/fixture.mts`.
+
+Verification:
+- Unit suite (throwaway config): **32 failed, 2509 passed (2541)**; the failing names are exactly the 34 of the baseline, none new, none gone (20 tests added).
+- tsc: **1110** errors against 1106 on `main`. The only message that is new is `FineKind` not exported from `@prisma/client` (the client cannot be generated here); the other four
+  are known messages (a callback parameter typed from the missing client) in files I changed. Compared by message and file, with counts.
+- eslint: 0 errors on every changed and new file. `hills:test`, `finance:baseline:test`, `hills:contrast` pass. `hills:ratchets` output is unchanged. `hills:inventory:check` still fails as on
+  `main`, now listing one more file (`StudentPanels.tsx`: two entries added to the fine status label map, a real logic change).
+- Postgres 16, a database copied from one built with every earlier migration and seeded with a pending, a paid and a waived student fine and a staff fine: the three migrations apply twice
+  without error; numbers per school year in `createdAt` order (`LFN-2025-0001`, `-0002`, then `LFN-2026-0001`, `-0002`; a fine raised at 23:00 UTC on 31 December counted in the new year, Malawi time), counters set to 3 for 2025 and 2026; each rule provoked and refused with its own
+  message: two borrowers, no borrower, unknown student, PENDING with money, PARTIALLY_PAID with none, overpaid, delete a fine, delete a student with fines, a second live fine of one kind on
+  a loan (allowed again once the first is CANCELLED), a repeated fine number; and an older app marking a fine PAID fills `amountPaid`.
+- **Not run:** the integration suite (`libraryFines.itest.ts` and the two edited tests), two sessions at once on the claim (covered by the integration test, not by hand), `prisma validate`,
+  `format`, `generate`, `migrate diff` (engine blocked; the model was compared with the database column by column and index by index by hand), a type check against the generated client,
+  the migrations on a Neon branch, any screen in a browser, a preview build.
+
+Decisions: I-400 to I-411.
+Remains for P6-02 and later: `fineBalance` and the pay path still see only PENDING; payments, the account rules, the receipt and reversal (P6-02); waiver approval by High Rank, the
+cancel flow and the inbox (P6-03); `GET /library/fines/mine`, "How to pay", clearance and reports (P6-04).

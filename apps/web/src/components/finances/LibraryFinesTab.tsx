@@ -48,6 +48,7 @@ import { usePermissions, useFinanceAccess } from '@/hooks/usePermissions'
 import { apiAction, apiFetch, queryKeys } from '@/lib/api-client'
 import { RequestWaiverDialog } from '@/components/library/MyLibrary'
 import type { ApiLibraryFine } from '@shared/types/api'
+import { fineOutstanding } from '@shared/schemas/finance'
 import { StatusText } from '@/components/shared/StatusText'
 import { statusWord } from '@/lib/hills/statusWord'
 
@@ -88,7 +89,7 @@ export function LibraryFinesTab() {
         <AlertTriangle className="w-4 h-4 text-tone-amber" />
         <h3 className="font-heading font-semibold text-brand-navy">Library fines</h3>
         <span className="text-xs text-muted ml-auto">
-          {fines.filter((f) => f.status === 'PENDING').length} pending
+          {fines.filter((f) => fineOutstanding(f) > 0).length} pending
         </span>
       </div>
 
@@ -100,12 +101,14 @@ export function LibraryFinesTab() {
             <div key={fine.id} className="flex items-center gap-4 px-5 py-3">
               <div className="flex-1 min-w-0">
                 <p className="text-sm font-medium text-body truncate">{fineStudentName(fine)}</p>
-                <p className="text-xs text-muted truncate">{fine.bookTitle} - {fine.reason}</p>
+                <p className="text-xs text-muted truncate">
+                  {fine.fineNumber ? `${fine.fineNumber} · ` : ''}{fine.bookTitle} - {fine.reason}
+                </p>
               </div>
               <p className="text-sm font-heading font-bold text-brand-navy shrink-0">
                 {formatMWK(fine.amount)}
               </p>
-              <StatusText tone={fine.status === 'PAID' ? 'success' : fine.status === 'WAIVED' ? 'neutral' : 'warning'} className="shrink-0">{statusWord(fine.status)}</StatusText>
+              <StatusText tone={fine.status === 'PAID' ? 'success' : fine.status === 'WAIVED' || fine.status === 'CANCELLED' ? 'neutral' : 'warning'} className="shrink-0">{statusWord(fine.status)}</StatusText>
               {fine.status === 'PENDING' && (canPay || canWaive) && (
                 <div className="flex gap-2 shrink-0">
                   {canPay && (
