@@ -1130,7 +1130,7 @@ export const ROLE_PERMISSIONS: Readonly<Record<UserRole, ReadonlySet<Permission>
 
     // Finance — fines coordination only
     'finance.viewLibraryFines',
-    'finance.clearLibraryFine',
+    // [P6-02] finance.clearLibraryFine removed: library staff cannot receive or clear a fine payment (D-07).
     'finance.waiveFine',
 
     // Library — full operations
@@ -1140,7 +1140,7 @@ export const ROLE_PERMISSIONS: Readonly<Record<UserRole, ReadonlySet<Permission>
     'library.issueBook',
     'library.processReturn',
     'library.applyFine',
-    'library.clearFine',
+    // [P6-02] library.clearFine removed: the Library no longer clears a fine (D-07). Finance records the payment.
     'library.waiveFine',
     'library.requestFineWaiver',     // [P1-10]
     'library.markLost',
@@ -1842,14 +1842,19 @@ export const FINANCE_GATES = {
 
   // Library fines
   'libraryFine.list':      { permissions: ['finance.viewLibraryFines'], before: roles('high_rank', 'finance', 'library') },
-  'libraryFine.report':    { permissions: ['finance.viewLibraryFines'], before: anyOf('library.viewInventoryReports', 'library.clearFine') },
+  'libraryFine.report':    { permissions: ['finance.viewLibraryFines'], before: anyOf('library.viewInventoryReports', 'library.clearFine', 'library.applyFine') },
   'libraryFine.assess':    { permissions: ['library.applyFine'], before: roles('admin', 'library') },
-  'libraryFine.receive':   { permissions: ['finance.receiveLibraryFine'], before: roles('finance', 'library') },
-  'libraryFine.clearClosed': { permissions: ['library.applyFine'], before: anyOf('library.clearFine') },
+  // [P6-02] The Library no longer takes a fine's payment (D-07): Finance only, with the flag on or off.
+  'libraryFine.receive':   { permissions: ['finance.receiveLibraryFine'], before: roles('finance') },
+  'libraryFine.clearClosed': { permissions: ['library.applyFine'], before: anyOf('library.clearFine', 'library.applyFine') },
   'libraryFine.waiveClosed': { permissions: ['library.requestFineWaiver'], before: roles('library') },
   'fineWaiver.list':       { permissions: ['finance.viewLibraryFines'], before: anyOf('library.waiveFine', 'finance.waiveFine') },
   'fineWaiver.requestForOthers': { permissions: ['library.requestFineWaiver'], before: anyOf('library.waiveFine', 'finance.waiveFine') },
   'fineWaiver.decide':     { permissions: ['finance.approveFineWaiver'], before: anyOf('library.waiveFine', 'finance.waiveFine') },
+  // [P6-02] The new payment workflow (finance.v2.fines): Finance receives and asks for a reversal, High Rank decides.
+  'libraryFine.receivePayment': { permissions: ['finance.receiveLibraryFine'], before: roles('finance') },
+  'libraryFine.reversePayment': { permissions: ['finance.reversePayment'], before: roles('finance') },
+  'libraryFine.decideReversal': { permissions: ['finance.approveReversal'], before: roles('high_rank') },
 } as const satisfies Record<string, FinanceGateRule>
 
 export type FinanceGate = keyof typeof FINANCE_GATES

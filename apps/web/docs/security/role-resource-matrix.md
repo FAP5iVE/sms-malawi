@@ -20,11 +20,11 @@ Derived from `ROLE_PERMISSIONS` in `packages/shared/types/permissions.ts` — th
 | calendar | ● | ● | 3/6 | 3/6 | 3/6 | 3/6 | 4/6 | 1/6 | 1/6 |
 | class | 6/17 | 11/17 | 1/17 | 1/17 | 7/17 | 8/17 | 1/17 | 4/17 | 3/17 |
 | exam | 8/24 | 19/24 | · | · | 2/24 | 10/24 | · | 20/24 | 3/24 |
-| finance | 4/86 | 45/86 | 60/86 | 3/86 | · | · | 4/86 | · | 1/86 |
+| finance | 4/86 | 45/86 | 60/86 | 2/86 | · | · | 4/86 | · | 1/86 |
 | guardian | ● | ● | · | · | 3/8 | · | · | · | · |
 | hr | 8/27 | ● | 9/27 | 8/27 | 8/27 | 9/27 | ● | 9/27 | · |
 | inventory | 1/7 | 1/7 | ● | · | · | 1/7 | · | · | · |
-| library | 4/24 | 5/24 | 5/24 | 23/24 | · | 7/24 | 5/24 | 5/24 | 5/24 |
+| library | 4/23 | 5/23 | 5/23 | 22/23 | · | 7/23 | 5/23 | 5/23 | 5/23 |
 | location | 1/2 | 1/2 | ● | · | · | · | · | · | · |
 | monitoring | ● | ● | 1/3 | 1/3 | 1/3 | 1/3 | 1/3 | 1/3 | 1/3 |
 | placement | 5/7 | 5/7 | 2/7 | 2/7 | 3/7 | 2/7 | 2/7 | 2/7 | 3/7 |
@@ -218,7 +218,7 @@ Derived from `ROLE_PERMISSIONS` in `packages/shared/types/permissions.ts` — th
 | Create | · | · | ● | · | · | · | ◐ 1/11 | · | · | `addInvoiceNote`, `applyCredit`, `bulkGenerateInvoices`, `createExpense`, `generateInvoice`, `generateReceipt`, `linkLoanToPayroll`, `receiveLibraryFine`, `recordExpensePayment`, `recordLoanRepayment`, `recordPayment` |
 | Update | · | ◐ 7/28 | ◐ 24/28 | · | · | · | ◐ 1/28 | · | · | `closePeriod`, `confirmDisbursement`, `disbursePayroll`, `editInvoice`, `importStatements`, `manageAccountMappings`, `manageBudget`, `manageBudgetCommitments`, `manageBudgetWindows`, `manageChartOfAccounts`, `manageFeeStructures`, `manageFinancialAccounts`, `manageInstallmentPlans`, `manageRefunds`, `manageSalaryStructure`, `manageScholarships`, `manageSponsors`, `manageStatutory`, `manageSupplierInvoices`, `manageTransfers`, `payRefund`, `postManualJournal`, `prepareOpeningBalance`, `reconcile`, `reopenPeriod`, `reverseJournal`, `reversePayment`, `writeOffLoan` |
 | Approve / release | · | ◐ 20/24 | ◐ 5/24 | · | · | · | · | · | · | `approveAccountMappings`, `approveAdvanceWriteOff`, `approveBudget`, `approveExpense`, `approveExpensePayment`, `approveFinancialAccounts`, `approveFineWaiver`, `approveHistoricalRepair`, `approveManualJournal`, `approveOpeningBalance`, `approvePayroll`, `approveReconciliation`, `approveRefund`, `approveReversal`, `approveRollback`, `approveScholarship`, `approveSupplierInvoices`, `approveTransfers`, `disburseLoan`, `lockPayroll`, `rejectExpense`, `resolveExceptions`, `runHistoricalRepair`, `runPayroll` |
-| Delete / void | · | ◐ 1/4 | ◐ 3/4 | ◐ 2/4 | · | · | · | · | · | `clearLibraryFine`, `rollbackPayroll`, `voidInvoice`, `waiveFine` |
+| Delete / void | · | ◐ 1/4 | ◐ 3/4 | ◐ 1/4 | · | · | · | · | · | `clearLibraryFine`, `rollbackPayroll`, `voidInvoice`, `waiveFine` |
 
 <details><summary>Who holds each permission</summary>
 
@@ -245,7 +245,7 @@ Derived from `ROLE_PERMISSIONS` in `packages/shared/types/permissions.ts` — th
 | `finance.approveSupplierInvoices` | Approve / release | `high_rank` |
 | `finance.approveTransfers` | Approve / release | `high_rank` |
 | `finance.bulkGenerateInvoices` | Create | `finance` |
-| `finance.clearLibraryFine` | Delete / void | `finance`, `library` |
+| `finance.clearLibraryFine` | Delete / void | `finance` |
 | `finance.closePeriod` | Update | `high_rank` |
 | `finance.confirmDisbursement` | Update | `high_rank`, `finance` |
 | `finance.createExpense` | Create | `finance` |
@@ -413,7 +413,7 @@ Derived from `ROLE_PERMISSIONS` in `packages/shared/types/permissions.ts` — th
 | Create | · | · | ◐ 1/7 | ● | · | ◐ 3/7 | ◐ 1/7 | ◐ 1/7 | ◐ 1/7 | `applyFine`, `issueBook`, `recommendResource`, `registerCopies`, `requestBorrow`, `requestFineWaiver`, `uploadDigitalResource` |
 | Update | ◐ 1/5 | · | · | ◐ 4/5 | · | · | · | · | · | `manageCatalog`, `manageDigitalResources`, `manageStorage`, `markDamaged`, `processReturn` |
 | Approve / release | · | · | · | ● | · | · | · | · | · | `approveDigitalResource`, `approveRecommendation` |
-| Delete / void | · | · | · | ● | · | · | · | · | · | `clearFine`, `markLost`, `waiveFine` |
+| Delete / void | · | · | · | ● | · | · | · | · | · | `markLost`, `waiveFine` |
 
 <details><summary>Who holds each permission</summary>
 
@@ -422,7 +422,6 @@ Derived from `ROLE_PERMISSIONS` in `packages/shared/types/permissions.ts` — th
 | `library.applyFine` | Create | `library` |
 | `library.approveDigitalResource` | Approve / release | `library` |
 | `library.approveRecommendation` | Approve / release | `library` |
-| `library.clearFine` | Delete / void | `library` |
 | `library.issueBook` | Create | `library` |
 | `library.manageCatalog` | Update | `library` |
 | `library.manageDigitalResources` | Update | `library` |

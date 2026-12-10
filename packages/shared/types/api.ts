@@ -776,6 +776,11 @@ export interface ApiLibraryFine {
   waivedAt?: string
   /** Joined from Student by studentId — R10: LibraryFine has no Prisma relation to Student. */
   student?: { firstName: string; lastName: string }
+  /** [P6-02] Who owes it: a student or a staff member. */
+  payerType?: 'STUDENT' | 'STAFF'
+  borrowerName?: string | null
+  /** [P6-02] True on a staff fine owed by the signed-in user: they cannot take the payment (SoD-07). */
+  isOwnFine?: boolean
 }
 
 /** R12 — matches libraryWorkflowService.ts's ResourceRecommendation shape.

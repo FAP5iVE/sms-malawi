@@ -2562,7 +2562,7 @@ function LibraryContent() {
                           </div>
                           {fineOutstanding(f) > 0 ? (
                             <div className="flex items-center gap-3 shrink-0">
-                              <PermissionGuard permission="library.clearFine">
+                              <PermissionGuard permission="library.applyFine">
                                 {/* [P1-09] The library takes no payment: Finance records it. */}
                                 <button
                                   type="button"

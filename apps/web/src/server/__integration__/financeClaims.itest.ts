@@ -200,7 +200,7 @@ describe.skipIf(!integrationEnabled())('claims and recovery (P1-07 to P1-09)', (
   beforeEach(async () => {
     await db.prisma.$executeRawUnsafe(
       'TRUNCATE TABLE "journal_lines", "journal_entries", "financial_transactions", "idempotency_records", '
-        + '"posting_exceptions", "job_runs", "opening_balances", "financial_account_revisions", "financial_accounts"',
+        + '"posting_exceptions", "job_runs", "opening_balances", "financial_account_revisions", "financial_accounts", "library_fine_payments"',
     )
     await db.prisma.chartOfAccount.updateMany({ data: { balance: 0 } })
   })
@@ -498,7 +498,7 @@ describe.skipIf(!integrationEnabled())('claims and recovery (P1-07 to P1-09)', (
       await expect(retryDuePostings(new Date(Date.now() + 2 * 3_600_000))).resolves.toMatchObject({ posted: 1 })
       expect(await unresolved('retry-fails')).toHaveLength(0)
     } finally {
-      await db.prisma.$executeRawUnsafe('TRUNCATE TABLE "journal_lines", "journal_entries", "financial_transactions", "opening_balances", "financial_account_revisions", "financial_accounts"')
+      await db.prisma.$executeRawUnsafe('TRUNCATE TABLE "journal_lines", "journal_entries", "financial_transactions", "opening_balances", "financial_account_revisions", "financial_accounts", "library_fine_payments"')
       await db.prisma.chartOfAccount.delete({ where: { code: 'ITEST-9' } })
     }
   })

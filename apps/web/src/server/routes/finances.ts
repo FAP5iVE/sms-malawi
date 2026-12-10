@@ -98,7 +98,10 @@ import {
   UpdateStudentFeeCommitmentSchema,
   PostingExceptionQuerySchema,
   ResolvePostingExceptionSchema,
+  ReceiveLibraryFinePaymentSchema,
+  FinePaymentReversalReasonSchema,
 } from '@shared/schemas/finance'
+import { SETTING_KEYS } from '@shared/types/settings'
 import { Prisma, InvoiceStatus, FineStatus } from '@prisma/client'
 import * as feeService from '@/server/services/feeService'
 import * as auditService from '@/server/services/auditService'
@@ -107,6 +110,7 @@ import * as expenseApprovalService from '@/server/services/expenseApprovalServic
 import * as postingRecoveryService from '@/server/services/postingRecoveryService'
 import * as installmentService from '@/server/services/installmentService'
 import * as libraryWorkflowService from '@/server/services/libraryWorkflowService'
+import * as libraryFinePaymentService from '@/server/services/libraryFinePaymentService'
 import * as studentService from '@/server/services/studentService'
 import * as settingsService from '@/server/services/settingsService'
 // [BUG FIX 2026-09-06] See lib/serialize.ts's header comment -- Decimal
@@ -1060,44 +1064,50 @@ financesRouter.get(
   verifyAuth,
   requireFinancePermission('libraryFine.list'),
   async (req, res) => {
-    const { status = 'PENDING' } = req.query
-    // Cast to FineStatus enum directly — avoids exactOptionalPropertyTypes violation
-    const where: Prisma.LibraryFineWhereInput = {
-      status: String(status) as FineStatus,
+    // [P6-02] Filters of the Finance tab (spec Part 5 §4.9): status (a value, OPEN for owed, ALL), payer type, kind,
+    // date raised, and the account a payment went into. The old default, PENDING, is kept.
+    const { status = 'PENDING', payerType, kind, accountId, from, to } = req.query as Record<string, string | undefined>
+    const where: Prisma.LibraryFineWhereInput = {}
+    if (status === 'OPEN') where.status = { in: ['PENDING', 'PARTIALLY_PAID'] }
+    else if (status !== 'ALL') where.status = String(status) as FineStatus
+    if (payerType === 'STUDENT') where.studentId = { not: null }
+    if (payerType === 'STAFF') where.staffId = { not: null }
+    if (kind) where.kind = kind as Prisma.LibraryFineWhereInput['kind']
+    if (accountId) where.payments = { some: { financialAccountId: accountId, status: 'RECORDED' } }
+    if (from || to) {
+      try {
+        const range = parseDateRange(req.query)
+        if (range) where.createdAt = { gte: range.from, lte: new Date(range.to.getTime() + 24 * 60 * 60 * 1000 - 1) }
+      } catch (err: unknown) {
+        return res.status(400).json({ error: err instanceof Error ? err.message : 'The date range is not valid.' })
+      }
     }
-    const fines = await prisma.libraryFine.findMany({ where, orderBy: { createdAt: 'desc' } })
-    // [R10] Joined student name — LibraryFine has no Prisma relation to
-    // Student (studentId is a plain string, no @relation), so this is a
-    // manual lookup, the same pattern established for invoice-note
-    // authors in R9. LibraryFinesTab.tsx previously showed no student
-    // identification at all (studentId existed on the interface but was
-    // never rendered in any form).
-    // [R12] studentId is now nullable — a staff-borrower fine (this
-    // phase) has none — so null is filtered out before the lookup.
+    const fines = await prisma.libraryFine.findMany({ where, orderBy: { createdAt: 'desc' }, take: 500 })
+    // Student and staff names are looked up beside the fines (one query each).
     const studentIds = [...new Set(fines.map((f) => f.studentId).filter((id): id is string => id !== null))]
-    const students = await prisma.student.findMany({
-      where:  { id: { in: studentIds } },
-      select: { id: true, firstName: true, lastName: true },
-    })
-    const studentById = new Map(students.map((s) => [s.id, s]))
+    const staffIds = [...new Set(fines.map((f) => f.staffId).filter((id): id is string => id !== null))]
+    const [students, staff] = await Promise.all([
+      prisma.student.findMany({ where: { id: { in: studentIds } }, select: { id: true, firstName: true, lastName: true } }),
+      prisma.staffProfile.findMany({ where: { id: { in: staffIds } }, select: { id: true, uid: true, firstName: true, lastName: true } }),
+    ])
+    type Named = { id: string; firstName: string; lastName: string }
+    const studentById = new Map<string, Named>(students.map((s: Named) => [s.id, s]))
+    const staffById = new Map<string, Named & { uid: string }>(staff.map((s: Named & { uid: string }) => [s.id, s]))
     res.json(
-      fines.map((fine) => ({
-        ...fine,
-        // [FIX] Same Decimal-as-string issue fixed in libraryService.ts's
-        // listFines() — LibraryFine.amount is a Prisma Decimal, which
-        // JSON.stringify serializes as a string. ApiLibraryFine.amount is
-        // typed `number`; without this coercion that type was a lie, and
-        // any future summary/total built from this endpoint would hit the
-        // same string-concatenation bug the Reports & Fines ledger had.
-        amount: Number(fine.amount),
-        amountPaid: Number(fine.amountPaid),
-        student: fine.studentId && studentById.get(fine.studentId)
-          ? {
-              firstName: studentById.get(fine.studentId)!.firstName,
-              lastName:  studentById.get(fine.studentId)!.lastName,
-            }
-          : undefined,
-      }))
+      fines.map((fine) => {
+        const person = fine.studentId ? studentById.get(fine.studentId) : fine.staffId ? staffById.get(fine.staffId) : undefined
+        return {
+          ...fine,
+          // Decimals leave as numbers: ApiLibraryFine.amount is typed `number`.
+          amount: Number(fine.amount),
+          amountPaid: Number(fine.amountPaid),
+          payerType: fine.studentId ? 'STUDENT' : 'STAFF',
+          borrowerName: person ? `${person.firstName} ${person.lastName}` : null,
+          // SoD-07: the screen hides "Receive payment" on the signed-in user's own fine; the server refuses it anyway.
+          isOwnFine: !!fine.staffId && staffById.get(fine.staffId)?.uid === req.user!.uid,
+          student: fine.studentId && person ? { firstName: person.firstName, lastName: person.lastName } : undefined,
+        }
+      })
     )
   }
 )
@@ -1123,6 +1133,8 @@ financesRouter.post(
 )
 
 // [P1-08] Claim and posting (DR 1000 Cash / CR 4300 Library Fine Revenue) are one transaction; a fine is paid once.
+// [P6-02] With finance.v2.fines on this route is closed (410): a payment names the account it went into and a method,
+// which this route has no way to say. POST /library-fines/:id/payments replaces it.
 financesRouter.patch(
   '/library-fines/:id/pay',
   verifyAuth,
@@ -1130,6 +1142,13 @@ financesRouter.patch(
   idempotent(),
   async (req, res) => {
     try {
+      if (await settingsService.isFinanceV2('fines')) {
+        throw new FinancialError(
+          'GONE', 410,
+          'A fine is now paid with the Receive payment form, which records the account and method.',
+          { replacement: 'POST /finances/library-fines/:id/payments' },
+        )
+      }
       const idempotency = await financialIdempotency(req, 'library.fine_pay')
       const fine = await libraryWorkflowService.payLibraryFine(
         String(req.params.id), req.user!.uid, req.user!.role, { idempotency },
@@ -1137,6 +1156,118 @@ financesRouter.patch(
       return res.status(replayAwareStatus(res, idempotency)).json(fine)
     } catch (err: unknown) {
       return sendError(res, err, { tags: { module: 'finances', route: 'library-fine-pay' } })
+    }
+  }
+)
+
+// ── [P6-02] LIBRARY FINE PAYMENTS AT THE FINANCE COUNTER (Part 4 §9.3, §14.5; D-07) ──
+// Only with finance.v2.fines on: until then the fine is paid and booked the old way.
+async function requireFinesV2(): Promise<void> {
+  if (!(await settingsService.isFinanceV2('fines'))) {
+    throw new FinancialError(
+      'NOT_CONFIGURED', 409,
+      'Library fine payments with an account are not switched on yet (finance.v2.fines).',
+    )
+  }
+}
+const finePaymentTags = (route: string) => ({ tags: { module: 'finances', route } })
+
+financesRouter.get('/library-fines/payment-options', verifyAuth, requireFinancePermission('libraryFine.list'), async (_req, res) => {
+  try {
+    const [allowPartial, payInstructions] = await Promise.all([
+      settingsService.get(SETTING_KEYS.LIBRARY_FINES_ALLOW_PARTIAL),
+      settingsService.get(SETTING_KEYS.LIBRARY_FINES_PAY_INSTRUCTIONS),
+    ])
+    return res.json({ finesV2: await settingsService.isFinanceV2('fines'), allowPartial: allowPartial === true, payInstructions: payInstructions ?? '' })
+  } catch (err: unknown) {
+    return sendError(res, err, finePaymentTags('library-fine-payment-options'))
+  }
+})
+
+financesRouter.post(
+  '/library-fines/:id/payments',
+  verifyAuth,
+  requireFinancePermission('libraryFine.receivePayment'),
+  async (req, res) => {
+    const parsed = ReceiveLibraryFinePaymentSchema.safeParse(req.body)
+    if (!parsed.success) return res.status(400).json({ errors: parsed.error.flatten() })
+    try {
+      await requireFinesV2()
+      const idempotency = await financialIdempotency(req, 'library.fine_receive')
+      const { payment, fine } = await libraryFinePaymentService.receiveFinePayment(
+        { fineId: String(req.params.id), ...parsed.data }, req.user!.uid, req.user!.role, { idempotency },
+      )
+      return res.status(replayAwareStatus(res, idempotency, 201)).json({ payment, fine })
+    } catch (err: unknown) {
+      return sendError(res, err, finePaymentTags('library-fine-payment-receive'))
+    }
+  }
+)
+
+financesRouter.get('/library-fines/:id/payments', verifyAuth, requireFinancePermission('libraryFine.list'), async (req, res) => {
+  try {
+    return res.json(await libraryFinePaymentService.listFinePayments(String(req.params.id)))
+  } catch (err: unknown) {
+    return sendError(res, err, finePaymentTags('library-fine-payments'))
+  }
+})
+
+financesRouter.get('/library-fines/payments/:id/receipt', verifyAuth, requireFinancePermission('libraryFine.list'), async (req, res) => {
+  try {
+    return res.json(await libraryFinePaymentService.getPaymentReceipt(String(req.params.id)))
+  } catch (err: unknown) {
+    return sendError(res, err, finePaymentTags('library-fine-payment-receipt'))
+  }
+})
+
+financesRouter.post(
+  '/library-fines/payments/:id/reversal-requests',
+  verifyAuth,
+  requireFinancePermission('libraryFine.reversePayment'),
+  async (req, res) => {
+    const parsed = FinePaymentReversalReasonSchema.safeParse(req.body)
+    if (!parsed.success) return res.status(400).json({ errors: parsed.error.flatten() })
+    try {
+      await requireFinesV2()
+      const idempotency = await financialIdempotency(req, 'library.fine_reversal_request')
+      await libraryFinePaymentService.requestPaymentReversal(String(req.params.id), parsed.data.reason, req.user!.uid, { idempotency })
+      return res.status(replayAwareStatus(res, idempotency, 201)).json({ ok: true })
+    } catch (err: unknown) {
+      return sendError(res, err, finePaymentTags('library-fine-reversal-request'))
+    }
+  }
+)
+
+financesRouter.post(
+  '/library-fines/payments/:id/reversal-requests/approve',
+  verifyAuth,
+  requireFinancePermission('libraryFine.decideReversal'),
+  async (req, res) => {
+    try {
+      await requireFinesV2()
+      const idempotency = await financialIdempotency(req, 'library.fine_reversal_approve')
+      await libraryFinePaymentService.approvePaymentReversal(String(req.params.id), req.user!.uid, { idempotency })
+      return res.status(replayAwareStatus(res, idempotency)).json({ ok: true })
+    } catch (err: unknown) {
+      return sendError(res, err, finePaymentTags('library-fine-reversal-approve'))
+    }
+  }
+)
+
+financesRouter.post(
+  '/library-fines/payments/:id/reversal-requests/reject',
+  verifyAuth,
+  requireFinancePermission('libraryFine.decideReversal'),
+  async (req, res) => {
+    const parsed = FinePaymentReversalReasonSchema.safeParse(req.body)
+    if (!parsed.success) return res.status(400).json({ errors: parsed.error.flatten() })
+    try {
+      await requireFinesV2()
+      const idempotency = await financialIdempotency(req, 'library.fine_reversal_reject')
+      await libraryFinePaymentService.rejectPaymentReversal(String(req.params.id), parsed.data.reason, req.user!.uid, { idempotency })
+      return res.status(replayAwareStatus(res, idempotency)).json({ ok: true })
+    } catch (err: unknown) {
+      return sendError(res, err, finePaymentTags('library-fine-reversal-reject'))
     }
   }
 )

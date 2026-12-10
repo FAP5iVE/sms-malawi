@@ -8,9 +8,9 @@ Every server entry point, extracted from source by `test/security/endpointInvent
 
 | Measure | Count |
 |---|---:|
-| Express endpoints (mounted under `/api`) | 672 |
-| — mutations (non-GET) | 319 |
-| — with a role/permission gate | 583 (289 mutations) |
+| Express endpoints (mounted under `/api`) | 679 |
+| — mutations (non-GET) | 323 |
+| — with a role/permission gate | 590 (293 mutations) |
 | — signed-in only, with a declared policy | 64 |
 | — public (no identity) | 25 |
 | — declared `cron-or-admin` | 1 |
@@ -130,9 +130,12 @@ A student token passes `verifyAuth`; any mutation that is reachable without a ga
 | `ledger.view` | admin, high_rank, finance | high_rank, finance | `finance.viewLedger` |
 | `libraryFine.assess` | admin, library | library | `library.applyFine` |
 | `libraryFine.clearClosed` | library | library | `library.applyFine` |
+| `libraryFine.decideReversal` | high_rank | high_rank | `finance.approveReversal` |
 | `libraryFine.list` | high_rank, finance, library | high_rank, finance, library | `finance.viewLibraryFines` |
-| `libraryFine.receive` | finance, library | finance | `finance.receiveLibraryFine` |
+| `libraryFine.receive` | finance | finance | `finance.receiveLibraryFine` |
+| `libraryFine.receivePayment` | finance | finance | `finance.receiveLibraryFine` |
 | `libraryFine.report` | admin, high_rank, library | high_rank, finance, library | `finance.viewLibraryFines` |
+| `libraryFine.reversePayment` | finance | high_rank, finance | `finance.reversePayment` |
 | `libraryFine.waiveClosed` | library | library | `library.requestFineWaiver` |
 | `loan.decide` | high_rank, hr | high_rank, hr | `hr.approveLoan` |
 | `loan.disburse` | admin, finance | finance | `finance.disburseLoan` |
@@ -512,7 +515,14 @@ Columns: **Client IDs** = path params plus `body` / `query` when the handler rea
 |  | GET | `/api/finances/library-fines` | `requireFinancePermission(libraryFine.list)` |  | query |
 | ● | POST | `/api/finances/library-fines` | `requireFinancePermission(libraryFine.assess)` |  | body |
 | ● | PATCH | `/api/finances/library-fines/:id/pay` | `requireFinancePermission(libraryFine.receive)` |  | :id |
+|  | GET | `/api/finances/library-fines/:id/payments` | `requireFinancePermission(libraryFine.list)` |  | :id |
+| ● | POST | `/api/finances/library-fines/:id/payments` | `requireFinancePermission(libraryFine.receivePayment)` |  | :id, body |
 | ● | PATCH | `/api/finances/library-fines/:id/waive` | `requireFinancePermission(libraryFine.waiveClosed)` |  | :id |
+|  | GET | `/api/finances/library-fines/payment-options` | `requireFinancePermission(libraryFine.list)` |  | — |
+|  | GET | `/api/finances/library-fines/payments/:id/receipt` | `requireFinancePermission(libraryFine.list)` |  | :id |
+| ● | POST | `/api/finances/library-fines/payments/:id/reversal-requests` | `requireFinancePermission(libraryFine.reversePayment)` |  | :id, body |
+| ● | POST | `/api/finances/library-fines/payments/:id/reversal-requests/approve` | `requireFinancePermission(libraryFine.decideReversal)` |  | :id |
+| ● | POST | `/api/finances/library-fines/payments/:id/reversal-requests/reject` | `requireFinancePermission(libraryFine.decideReversal)` |  | :id, body |
 | ● | POST | `/api/finances/payments` | `requireFinancePermission(payment.record)` |  | body |
 |  | GET | `/api/finances/payments/:id/receipt` | `requireFinancePermission(receipt.view)` |  | :id |
 |  | GET | `/api/finances/reports/data` | `requireFinancePermission(financeReport.view)` |  | query |

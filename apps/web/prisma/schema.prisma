@@ -1064,6 +1064,7 @@ model LibraryFine {
   cancelledByUid  String?
   cancelReason    String?
   version         Int             @default(0)
+  payments        LibraryFinePayment[]
 
   @@index([studentId])
   @@index([staffId])
@@ -1073,6 +1074,59 @@ model LibraryFine {
   // status <> 'CANCELLED' (library_fines_borrowing_kind_key), the CHECKs named above, and the triggers
   // library_fines_paid_amount_trg and library_fines_no_delete_trg. All live in 20270105020000_library_fine_v2.
   @@map("library_fines")
+}
+
+/// [P6-02] One payment of a library fine, taken at the Finance counter (spec Part 3 §11; D-07). A fine's amountPaid and
+/// status are the sum of the payments that are not reversed. The money fields never change after the row is written, and
+/// a row is never deleted (trigger library_fine_payments_guard_trg). Also in the database, not expressible here: UQ-29,
+/// the partial unique index library_fine_payments_reference_key on (referenceNamespace, referenceNormalized) while the
+/// payment is not REVERSED, and the CHECKs amount > 0, a reference unless CASH, and reversed-means-who-and-when.
+model LibraryFinePayment {
+  id                     String                   @id @default(cuid())
+  paymentNumber          String                   @unique
+  fineId                 String
+  fine                   LibraryFine              @relation(fields: [fineId], references: [id], onDelete: Restrict)
+  amount                 Decimal                  @db.Decimal(10, 2)
+  method                 PaymentMethod
+  financialAccountId     String
+  financialAccount       FinancialAccount         @relation("FinancialAccountFinePayments", fields: [financialAccountId], references: [id], onDelete: Restrict)
+  reference              String?
+  referenceNormalized    String?
+  referenceNamespace     String?
+  paidAt                 DateTime
+  receivedByUid          String
+  /// COUNTER today. PAYROLL_DEDUCTION is reserved for P5-08 (off, OQ-12).
+  source                 LibraryFinePaymentSource @default(COUNTER)
+  /// Set only by the payroll deduction (P5-08); no relation until that exists.
+  payslipId              String?
+  evidenceKey            String?
+  receiptKey             String?
+  status                 LibraryFinePaymentStatus @default(RECORDED)
+  financialTransactionId String?
+  idempotencyKey         String?                  @unique
+  reversalRequestedByUid String?
+  reversalRequestedAt    DateTime?
+  reversalReason         String?
+  reversedByUid          String?
+  reversedAt             DateTime?
+  reversalTransactionId  String?
+  createdAt              DateTime                 @default(now())
+  updatedAt              DateTime                 @default(now()) @updatedAt
+
+  @@index([fineId])
+  @@index([financialAccountId])
+  @@index([paidAt])
+  @@map("library_fine_payments")
+}
+
+enum LibraryFinePaymentStatus {
+  RECORDED
+  REVERSED
+}
+
+enum LibraryFinePaymentSource {
+  COUNTER
+  PAYROLL_DEDUCTION
 }
 
 enum FineKind {
@@ -1257,6 +1311,7 @@ model FinancialAccount {
   openingEntryId         String?                  @unique  // [P2-06] the posted opening-balance entry
   openingEntry           JournalEntry?            @relation("FinancialAccountOpeningEntry", fields: [openingEntryId], references: [id])
   openingBalances        OpeningBalance[]
+  finePayments           LibraryFinePayment[]     @relation("FinancialAccountFinePayments")
   createdByUid           String
   submittedByUid         String?
   submittedAt            DateTime?
@@ -1492,6 +1547,7 @@ enum FinancialTransactionType {
   LIBRARY_FINE_PAYMENT
   LIBRARY_FINE_WAIVER
   LIBRARY_FINE_CANCEL
+  LIBRARY_FINE_PAYMENT_REVERSAL  // [P6-02]
   ACCOUNT_TRANSFER
   RECONCILIATION_ADJUSTMENT
   OPENING_BALANCE

@@ -94,7 +94,7 @@ describe.skipIf(!integrationEnabled())('accountingService: caller transactions (
   // two journal tables are truncated. `db.prisma` is bound to the throwaway `it_…` database this file created.
   beforeEach(async () => {
     // [P1-06] The register references the journal and the journal references it, so they are emptied together.
-    await db.prisma.$executeRawUnsafe('TRUNCATE TABLE "journal_lines", "journal_entries", "financial_transactions", "opening_balances", "financial_account_revisions", "financial_accounts"')
+    await db.prisma.$executeRawUnsafe('TRUNCATE TABLE "journal_lines", "journal_entries", "financial_transactions", "opening_balances", "financial_account_revisions", "financial_accounts", "library_fine_payments"')
     await db.prisma.chartOfAccount.updateMany({ data: { balance: 0 } })
     await db.prisma.systemSettings.deleteMany({ where: { key: { startsWith: 'itest.biz.' } } })
   })

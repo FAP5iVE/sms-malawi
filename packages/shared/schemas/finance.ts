@@ -348,6 +348,23 @@ export const CreateLibraryFineSchema = z.object({
   path: ['studentId'],
 })
 
+/** [P6-02] Finance takes a library fine at the counter (POST /finances/library-fines/:id/payments). */
+export const ReceiveLibraryFinePaymentSchema = z.object({
+  /** Left out: the whole outstanding amount. */
+  amount:             moneyInput().optional(),
+  method:             PaymentMethodSchema,
+  financialAccountId: z.string().min(1),
+  /** Required unless the method is CASH (the server says so). */
+  reference:          z.string().trim().max(100).nullish(),
+  /** A school day, YYYY-MM-DD. Left out: today. */
+  paidAt:             z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Use the format YYYY-MM-DD.').optional(),
+  evidenceKey:        z.string().max(300).nullish(),
+})
+export type ReceiveLibraryFinePaymentInput = z.infer<typeof ReceiveLibraryFinePaymentSchema>
+
+/** [P6-02] The reason given when asking for, or refusing, the reversal of a fine payment. */
+export const FinePaymentReversalReasonSchema = z.object({ reason: z.string().trim().min(3).max(500) })
+
 /** [P6-01] SM-12: the fine statuses on which money is still owed. */
 export const OPEN_FINE_STATUSES = ['PENDING', 'PARTIALLY_PAID'] as const
 

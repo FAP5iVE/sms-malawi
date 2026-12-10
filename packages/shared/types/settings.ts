@@ -271,6 +271,9 @@ export const SETTING_KEYS = {
   LIBRARY_FINE_PER_DAY:           'library_fine_per_day',
   LIBRARY_FINE_GRACE_DAYS:        'library_fine_grace_days',
   LIBRARY_REMINDER_DAYS_BEFORE:   'library_reminder_days_before',
+  // [P6-02] Finance may take a library fine in parts (SM-12), and what a borrower is told about how to pay.
+  LIBRARY_FINES_ALLOW_PARTIAL:    'library.fines.allowPartialPayment',
+  LIBRARY_FINES_PAY_INSTRUCTIONS: 'library.fines.payInstructions',
 
   // ── HR — leave entitlements (days per year)
   HR_MAX_CONCURRENT_LEAVE_PCT:    'hr_max_concurrent_leave_pct',
@@ -472,6 +475,8 @@ export interface SettingValueMap {
   readonly [SETTING_KEYS.LIBRARY_FINE_PER_DAY]:         number  // MWK
   readonly [SETTING_KEYS.LIBRARY_FINE_GRACE_DAYS]:      number
   readonly [SETTING_KEYS.LIBRARY_REMINDER_DAYS_BEFORE]: number
+  readonly [SETTING_KEYS.LIBRARY_FINES_ALLOW_PARTIAL]:  boolean
+  readonly [SETTING_KEYS.LIBRARY_FINES_PAY_INSTRUCTIONS]: string
 
   // ── HR
   readonly [SETTING_KEYS.HR_MAX_CONCURRENT_LEAVE_PCT]: number  // percent 0–100
@@ -1047,6 +1052,20 @@ export const SETTING_META: { readonly [K in SettingKey]: SettingMeta<K> } = {
     isPublic: false,
     description: 'Days before due date to send the borrower a return reminder notification.',
     defaultValue: 2,
+  },
+  [SETTING_KEYS.LIBRARY_FINES_ALLOW_PARTIAL]: {
+    key: SETTING_KEYS.LIBRARY_FINES_ALLOW_PARTIAL,
+    category: SETTING_CATEGORIES.LIBRARY,
+    isPublic: false,
+    description: 'Let Finance take a library fine in more than one payment. Off: a fine is paid in full, once.',
+    defaultValue: false,
+  },
+  [SETTING_KEYS.LIBRARY_FINES_PAY_INSTRUCTIONS]: {
+    key: SETTING_KEYS.LIBRARY_FINES_PAY_INSTRUCTIONS,
+    category: SETTING_CATEGORIES.LIBRARY,
+    isPublic: false,
+    description: 'Shown to a borrower with a library fine: where and when to pay at the Finance office.',
+    defaultValue: '',
   },
 
   // ── HR

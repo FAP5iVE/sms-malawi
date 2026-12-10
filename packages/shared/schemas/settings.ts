@@ -296,6 +296,10 @@ export const SETTING_VALUE_SCHEMAS: { readonly [K in SettingKey]: z.ZodType } = 
     nonNegativeIntSchema('Fine grace days').max(30),
   [SETTING_KEYS.LIBRARY_REMINDER_DAYS_BEFORE]:
     positiveIntSchema('Reminder days before due').max(30),
+  [SETTING_KEYS.LIBRARY_FINES_ALLOW_PARTIAL]:
+    z.boolean(),
+  [SETTING_KEYS.LIBRARY_FINES_PAY_INSTRUCTIONS]:
+    z.string().max(1000),
 
   // ── HR
   [SETTING_KEYS.HR_MAX_CONCURRENT_LEAVE_PCT]:

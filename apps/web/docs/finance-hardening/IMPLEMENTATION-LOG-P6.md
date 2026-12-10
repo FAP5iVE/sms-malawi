@@ -53,3 +53,38 @@ Verification:
 Decisions: I-400 to I-411.
 Remains for P6-02 and later: `fineBalance` and the pay path still see only PENDING; payments, the account rules, the receipt and reversal (P6-02); waiver approval by High Rank, the
 cancel flow and the inbox (P6-03); `GET /library/fines/mine`, "How to pay", clearance and reports (P6-04).
+
+## P6-02 Fine payment workflow (2026-12-10)
+
+Correction to P6-01: its commit changed the baseline fixture so that it drops three constraints, and the fixture-safety test (`finance:baseline:test`, "no DROP/TRUNCATE/DELETE") has failed
+since. I reported it as passing; it was not. The test now lets exactly those three statements through (I-411). Now 11 of 11 pass.
+
+What was built:
+- Migrations `20270105030000_financial_type_fine_payment_reversal` (the new enum value, alone) and `20270105040000_library_fine_payments` (two enums, the table, UQ-29 as a partial unique index, CHECKs, and a guard
+  trigger: no delete, money fields frozen, a reversed payment stays reversed). Header comments say the previous app version never touches the table. `schema.prisma` updated by hand.
+- `libraryFinePaymentService.ts` (new, justified in I-418): receive, request, approve and refuse a reversal, list, receipt. Every action runs in `runFinancialTransaction`; the fine is locked first, then the payment,
+  the counter and the ledger accounts; every state change is a claim; the audit row is written last.
+- Routes (`finances.ts`): `GET /library-fines/payment-options`, `POST /library-fines/:id/payments`, `GET /library-fines/:id/payments`, `GET /library-fines/payments/:id/receipt`, reversal request, approve and refuse;
+  `GET /library-fines` has filters (status, payer, kind, account, dates); the old `PATCH …/pay` answers 410 with the flag on.
+- Permissions: Library loses receive and clear (I-422); new gates `libraryFine.receivePayment`, `.reversePayment`, `.decideReversal`. Security docs regenerated with the repo's renderer, not edited.
+- Finance screen (`LibraryFinesTab`): filters, receive dialog (method, account, amount, date, reference), payments list with receipt (screen and print), reversal request and approval.
+- Settings `library.fines.allowPartialPayment` and `library.fines.payInstructions` (I-424). Integration TRUNCATE lists got `"library_fine_payments"` appended (the table has a foreign key to `financial_accounts`).
+
+Files: the two migrations; `schema.prisma`; `libraryFinePaymentService.ts`; `routes/finances.ts`; `financialUnitOfWork.ts`; `packages/shared` (`types/permissions.ts`, `schemas/finance.ts`, `types/api.ts`, `types/settings.ts`,
+`schemas/settings.ts`); `useFinances.ts`; `LibraryFinesTab.tsx`; `library/page.tsx`; tests `libraryFinePayments.test.ts` (53), `libraryFinePaymentRoutes.test.ts`, integration `libraryFinePayments.itest.ts` (new) and the
+TRUNCATE edits in `financeClaims`, `financialRegister`, `chartOfAccounts`, `accountingService`; `tools/finance-baseline/__tests__/checks.test.mts`; the two generated security documents.
+
+Verification:
+- Unit suite (throwaway config): **32 failed, 2586 passed (2618)**; the failing names are exactly the 34 of the baseline (32 tests and 2 suite-level load errors), none new, none gone. 77 tests added.
+- tsc: **1155** errors against 1147 before. New messages are the missing-client class only: names not exported from `@prisma/client` in the new service (`LibraryFine`, `LibraryFinePayment`, `PaymentMethod`, `Prisma`)
+  and one callback parameter in the new integration test; three union-order differences in files I did not change.
+- eslint: 0 errors on every changed and new file. `hills:test` 108/108, `finance:baseline:test` 11/11, `hills:contrast` pass. `hills:ratchets`: breach as on `main` (abbreviation 9, em-dash 11; I added one
+  em-dash and removed it). `hills:inventory:check`: fails as on `main` (93 files), now 94 (`useFinances.ts`/`LibraryFinesTab.tsx` changed; not regenerated). `hills:logic-diff`: "needs review" for the finance files (expected; no allowlist entry added).
+- Postgres 16: both migrations apply twice without error on a database with the earlier migrations. Provoked and refused: amount 0, a bank payment with no reference, a reused reference (also after
+  different spelling), a repeated payment number, an unknown fine, a changed amount, a delete, REVERSED without who and when, un-reversing, deleting an account that has payments. The reference is free after a reversal.
+  Two sessions at once: the same reference on two fines (the second waits for the first, then fails on `library_fine_payments_reference_key`); the same fine claimed twice (the second updates 0 rows).
+- **Not run:** the integration suite (`libraryFinePayments.itest.ts` and the five edited TRUNCATE lists; needs `TEST_DATABASE_URL`), `prisma validate/format/generate/migrate diff` (engine blocked; model compared with
+  the database by hand), a type check against the generated client, the migrations on a Neon branch, any screen in a browser, a preview build, the print layout of the receipt on paper.
+
+Decisions: I-412 to I-425.
+Remains: waiver approval by High Rank and the cancel flow (P6-03); `fineBalance` still reads PENDING only until then; the staff screen, "How to pay", clearance and reports (P6-04); notification of the payer is not built.
