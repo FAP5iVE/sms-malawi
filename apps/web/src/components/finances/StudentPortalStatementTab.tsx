@@ -30,9 +30,17 @@
 import { useMemo } from 'react'
 import { useAuthStore } from '@/store/authStore'
 import { useStudentMe } from '@/hooks/useStudents'
-import { useStudentBalance, useFeeStructures, useFetchReceipt } from '@/hooks/useFinances'
+import {
+  useStudentBalance,
+  useFeeStructures,
+  useFetchReceipt,
+  useStudentCredits,
+  useStudentRefunds,
+} from '@/hooks/useFinances'
+import { useReceivablesV2 } from '@/hooks/useReceivables' // [P3-10]
 import { PrintLetterhead } from '@/components/shared/PrintLetterhead'
 import { formatMWK, FEE_SCHEDULE_LABELS } from '@shared/constants/malawi'
+import type { ApiStudentRefund } from '@shared/types/api'
 import {
   Printer,
   GraduationCap,
@@ -43,6 +51,15 @@ import {
   Loader2,
   FileX,
 } from 'lucide-react'
+
+// [P3-10] Plain words for a student; the staff screens use the raw status.
+const REFUND_STATUS_LABELS: Record<ApiStudentRefund['status'], string> = {
+  REQUESTED: 'Waiting for approval',
+  APPROVED: 'Approved, being paid',
+  PAID: 'Paid',
+  REJECTED: 'Declined',
+  CANCELLED: 'Withdrawn',
+}
 
 export function StudentPortalStatementTab({
   academicYear,
@@ -64,6 +81,15 @@ export function StudentPortalStatementTab({
     term
   )
   const fetchReceipt = useFetchReceipt()
+
+  // [P3-10] Credit and refunds are shown only once the receivables rules are on.
+  const receivablesV2 = useReceivablesV2() === true
+  const studentId = me?.id ?? ''
+  const { data: credits = [] } = useStudentCredits(studentId, receivablesV2)
+  const { data: refunds = [] } = useStudentRefunds(studentId, receivablesV2)
+  const availableCredit = credits
+    .filter((c) => (c.status ?? 'OPEN') === 'OPEN')
+    .reduce((sum, c) => sum + Number(c.amount), 0)
 
   const invoices = useMemo(() => balanceData?.invoices ?? [], [balanceData?.invoices])
   const currentBalance = balanceData?.totalBalance ?? 0
@@ -145,6 +171,47 @@ export function StudentPortalStatementTab({
           </div>
         )}
       </div>
+
+      {/* [P3-10] Credit on the account and refunds */}
+      {receivablesV2 && (availableCredit > 0 || refunds.length > 0) && (
+        <div className="overflow-hidden">
+          <div className="px-4 py-3 border-b border-base">
+            <h3 className="font-heading text-sm font-semibold text-body">Credit and refunds</h3>
+          </div>
+          {availableCredit > 0 && (
+            <p className="px-4 py-3 text-sm text-body">
+              Credit on your account:{' '}
+              <span className="font-semibold tabular">{formatMWK(availableCredit)}</span>
+              <span className="block text-xs text-muted">
+                It is used on your next invoice and does not expire. Ask the school office if you
+                want it refunded.
+              </span>
+            </p>
+          )}
+          {refunds.length > 0 && (
+            <ul className="divide-y divide-base">
+              {refunds.map((r) => (
+                <li key={r.id} className="px-4 py-3 flex items-center justify-between gap-3 flex-wrap text-sm">
+                  <div>
+                    <p className="font-medium text-body tabular">
+                      {formatMWK(r.amount)} <span className="font-normal text-muted">&middot; {r.refundNumber}</span>
+                    </p>
+                    <p className="text-xs text-muted">
+                      Requested{' '}
+                      {new Date(r.requestedAt).toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' })}
+                      {r.paidAt &&
+                        ` · paid ${new Date(r.paidAt).toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' })}`}
+                    </p>
+                  </div>
+                  <span className="text-xs font-heading font-semibold text-muted">
+                    {REFUND_STATUS_LABELS[r.status]}
+                  </span>
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
+      )}
 
       {/* Approved Standard Term Fee Schedule */}
       <div className="overflow-hidden">
@@ -242,6 +309,9 @@ export function StudentPortalStatementTab({
                   <p className="font-medium text-body tabular">
                     {formatMWK(p.amount)}{' '}
                     <span className="font-normal text-muted">&middot; Term {p.term}</span>
+                    {p.status === 'REVERSED' && (
+                      <span className="ml-2 text-xs font-heading font-semibold text-tone-coral">Reversed</span>
+                    )}
                   </p>
                   <p className="text-xs text-muted">
                     {new Date(p.paidAt).toLocaleDateString('en-GB', {

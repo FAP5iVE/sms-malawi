@@ -188,6 +188,10 @@ interface ReceiptContext {
   /** Invoice position at the moment of this payment; null if the invoice cannot be read. */
   invoice: { fixedTotal: number; netDue: number; paidToDate: number; balanceDue: number } | null
   officer: PdfSignatory | null
+  /** [P3-10] The account the money went into, as printed: name and last four digits only. Null for receipts from before. */
+  accountLabel?: string | null
+  /** [P3-10] Set when the payment has been reversed: the receipt is reprinted with a stamp and a note. */
+  reversal?: { reversedAt: Date; reason: string | null } | null
 }
 
 const CENT = 0.005
@@ -298,17 +302,32 @@ export async function generateReceipt(
   student: { firstName: string; lastName: string; registrationNo: string },
   branding: DocBranding,
   receiptPrefix: string,
+  /** [P3-10] The number to print instead of prefix-and-id, the account line, and the reversal note. */
+  extra?: { receiptNumber?: string | null; accountLabel?: string | null; reversal?: { reversedAt: Date; reason: string | null } | null },
 ): Promise<string> {
   void branding   // superseded by getPdfBranding(): one identity for every document
-  const [b, ctx] = await Promise.all([
+  const [b, loaded] = await Promise.all([
     getPdfBranding(),
     loadReceiptContext(paymentId, invoice, payment, student),
   ])
-  const receiptNo = `${receiptPrefix}-${paymentId.slice(0, 8).toUpperCase()}`
+  const ctx: ReceiptContext = { ...loaded, accountLabel: extra?.accountLabel ?? null, reversal: extra?.reversal ?? null }
+  const receiptNo = extra?.receiptNumber || `${receiptPrefix}-${paymentId.slice(0, 8).toUpperCase()}`
   const pdfBuffer = buildReceiptPdf(b, ctx, receiptNo)
-  const filename = `receipt_${paymentId}.pdf`
+  const filename = extra?.reversal ? `receipt_${paymentId}_reversed.pdf` : `receipt_${paymentId}.pdf`
   const uploaded = await uploadFile(FILE_PREFIX.RECEIPT, pdfBuffer, filename, 'application/pdf')
   return uploaded.fileId
+}
+
+/** [P3-10] A large, faint diagonal "REVERSED" across the page. */
+function drawReversedMark(doc: jsPDF): void {
+  try {
+    doc.saveGraphicsState()
+    const GState = (doc as unknown as { GState: new (params: { opacity: number }) => unknown }).GState
+    doc.setGState(new GState({ opacity: 0.16 }) as Parameters<jsPDF['setGState']>[0])
+  } catch { /* opacity is cosmetic */ }
+  setFace(doc, 'headingBold', 78, C.danger)
+  doc.text('REVERSED', PAGE_W / 2, 160, { align: 'center', angle: 35 })
+  try { doc.restoreGraphicsState() } catch { /* matches the save above */ }
 }
 
 export function buildReceiptPdf(b: PdfBranding, d: ReceiptContext, receiptNo: string): Buffer {
@@ -328,13 +347,14 @@ export function buildReceiptPdf(b: PdfBranding, d: ReceiptContext, receiptNo: st
     ['Class', d.className ?? '—'],
     ['Invoice no.', d.invoiceNumber ?? '—'],
   ])
-  drawFacts(doc, M_X + cw + 8, yTop, cw, 'Payment', [
+  const h2 = drawFacts(doc, M_X + cw + 8, yTop, cw, 'Payment', [
     ['Receipt no.', receiptNo],
     ['Date', fmtDate(d.paidAt, 'long', tz)],
     ['Payment method', d.methodLabel],
     ['Payment reference', d.reference ?? '—'],
+    ...(d.accountLabel ? [['Received into', d.accountLabel] as [string, string]] : []), // [P3-10]
   ])
-  y = h1 + 7
+  y = Math.max(h1, h2) + 7
 
   // 2 — the amount, immediately after the details
   // written straight onto the page: no box, no status chip (the invoice position is shown below)
@@ -344,6 +364,17 @@ export function buildReceiptPdf(b: PdfBranding, d: ReceiptContext, receiptNo: st
   setFace(doc, 'body', 7.4, C.muted)
   put(doc, ellipsize(doc, amountInWords(d.amount), CW), M_X, y + 20)
   y += 27
+
+  // [P3-10] A reversed payment: say so in words, where the amount is. The seal and the diagonal mark are drawn below.
+  if (d.reversal) {
+    setFace(doc, 'headingBold', 8.6, C.danger)
+    put(doc, `REVERSED on ${fmtDate(d.reversal.reversedAt, 'long', tz)}. This receipt is no longer proof of payment.`, M_X, y - 3)
+    if (d.reversal.reason) {
+      setFace(doc, 'body', 7.4, C.muted)
+      put(doc, ellipsize(doc, `Reason: ${d.reversal.reason}`, CW), M_X, y + 1.6)
+    }
+    y += 5
+  }
 
   // 3 — Payment Allocation (aligned with the invoice's Fee Line Items ledger)
   const SIGN_H = 38
@@ -475,10 +506,11 @@ export function buildReceiptPdf(b: PdfBranding, d: ReceiptContext, receiptNo: st
     heading: 'Received by',
     sig: d.officer,
     fallbackTitle: 'Authorised accounts officer',
-    stampLabel: 'Paid',
-    stampDate: fmtDate(d.paidAt, 'short', tz),
-    stampColor: C.teal,
+    stampLabel: d.reversal ? 'Reversed' : 'Paid',
+    stampDate: fmtDate(d.reversal ? d.reversal.reversedAt : d.paidAt, 'short', tz),
+    stampColor: d.reversal ? C.danger : C.teal,
   })
+  if (d.reversal) drawReversedMark(doc)
 
   drawDocumentFooters(doc, { x: M_X, w: CW, y: footerY, note: `Generated on ${fmtDate(new Date(), 'long', tz)}. This is a computer-generated document.`, reference: receiptNo })
   return Buffer.from(doc.output('arraybuffer'))

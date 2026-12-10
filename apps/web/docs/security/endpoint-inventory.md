@@ -8,9 +8,9 @@ Every server entry point, extracted from source by `test/security/endpointInvent
 
 | Measure | Count |
 |---|---:|
-| Express endpoints (mounted under `/api`) | 672 |
-| — mutations (non-GET) | 319 |
-| — with a role/permission gate | 583 (289 mutations) |
+| Express endpoints (mounted under `/api`) | 697 |
+| — mutations (non-GET) | 338 |
+| — with a role/permission gate | 608 (308 mutations) |
 | — signed-in only, with a declared policy | 64 |
 | — public (no identity) | 25 |
 | — declared `cron-or-admin` | 1 |
@@ -19,7 +19,7 @@ Every server entry point, extracted from source by `test/security/endpointInvent
 | — declared `public-site` | 23 |
 | — declared `public-telemetry` | 1 |
 | — declared `reference-data` | 7 |
-| Next.js route handlers | 14 |
+| Next.js route handlers | 15 |
 | Server Actions | 7 |
 | Routers declared but never mounted | 0 |
 
@@ -34,6 +34,7 @@ Every server entry point, extracted from source by `test/security/endpointInvent
 | `/api/cron/installment-check` | GET | cron | `src/app/api/cron/installment-check/route.ts` |
 | `/api/cron/late-penalties` | GET | cron | `src/app/api/cron/late-penalties/route.ts` |
 | `/api/cron/overdue-library` | GET | cron | `src/app/api/cron/overdue-library/route.ts` |
+| `/api/cron/revenue-recognition` | GET | cron | `src/app/api/cron/revenue-recognition/route.ts` |
 | `/api/cron/risk-detection` | GET | cron | `src/app/api/cron/risk-detection/route.ts` |
 | `/api/cron/scheduled-announcements` | GET | cron | `src/app/api/cron/scheduled-announcements/route.ts` |
 | `/api/cron/vercel-sync` | GET | cron | `src/app/api/cron/vercel-sync/route.ts` |
@@ -95,6 +96,7 @@ A student token passes `verifyAuth`; any mutation that is reachable without a ga
 | `chart.manage` | admin, finance | finance | `finance.manageChartOfAccounts` |
 | `chart.view` | admin, high_rank, finance | high_rank, finance | `finance.viewLedger` |
 | `controlCentre.view` | admin, high_rank, finance | admin, high_rank, finance | `finance.viewControlCentre` |
+| `credit.apply` | admin, finance | finance | `finance.applyCredit` |
 | `credit.view` | admin, high_rank, finance, student | high_rank, finance, student (own) | `finance.viewPayments` |
 | `exception.resolve` | high_rank, finance | high_rank, finance | `finance.resolveExceptions` |
 | `expense.approve` | admin, high_rank | high_rank | `finance.approveExpense` |
@@ -125,6 +127,8 @@ A student token passes `verifyAuth`; any mutation that is reachable without a ga
 | `invoice.generate` | admin, finance | finance | `finance.generateInvoice` |
 | `invoice.list` | admin, high_rank, finance | high_rank, finance | `finance.viewInvoices` |
 | `invoice.view` | admin, high_rank, finance, student | high_rank, finance, student (own) | `finance.viewInvoices` |
+| `invoiceAdjustment.approve` | admin, high_rank | high_rank | `finance.approveReversal` |
+| `invoiceAdjustment.request` | admin, high_rank, finance | high_rank, finance | `finance.voidInvoice` |
 | `invoiceNote.add` | admin, finance | finance | `finance.addInvoiceNote` |
 | `invoiceNote.view` | admin, high_rank, finance | high_rank, finance | `finance.viewInvoices` |
 | `ledger.view` | admin, high_rank, finance | high_rank, finance | `finance.viewLedger` |
@@ -145,6 +149,8 @@ A student token passes `verifyAuth`; any mutation that is reachable without a ga
 | `openingBalance.prepare` | admin, finance | finance | `finance.prepareOpeningBalance` |
 | `openingBalance.view` | admin, high_rank, finance | high_rank, finance | `finance.viewFinancialAccounts` |
 | `payment.record` | admin, finance | finance | `finance.recordPayment` |
+| `paymentReversal.approve` | admin, high_rank | high_rank | `finance.approveReversal` |
+| `paymentReversal.request` | admin, high_rank, finance | high_rank, finance | `finance.reversePayment` |
 | `payroll.approve` | high_rank | high_rank | `finance.approvePayroll` |
 | `payroll.lock` | finance | finance | `finance.lockPayroll` |
 | `payroll.rollback` | finance | finance | `finance.rollbackPayroll` |
@@ -153,9 +159,18 @@ A student token passes `verifyAuth`; any mutation that is reachable without a ga
 | `period.generate` | admin, high_rank, finance | high_rank, finance | `finance.manageChartOfAccounts`, `finance.closePeriod` |
 | `period.view` | admin, high_rank, finance | high_rank, finance | `finance.viewLedger` |
 | `receipt.view` | admin, high_rank, finance, student | high_rank, finance, student (own) | `finance.viewPayments` |
+| `refund.approve` | admin, high_rank | high_rank | `finance.approveRefund` |
+| `refund.pay` | admin, finance | finance | `finance.payRefund` |
+| `refund.request` | admin, finance | finance | `finance.manageRefunds` |
+| `refund.view` | admin, high_rank, finance | high_rank, finance | `finance.manageRefunds`, `finance.approveRefund`, `finance.payRefund` |
 | `salaryStructure.manage` | high_rank, finance, hr | high_rank, finance, hr | `hr.manageSalaryStructure`, `finance.manageSalaryStructure` |
+| `scholarship.approve` | admin, high_rank | high_rank | `finance.approveScholarship` |
 | `scholarship.manage` | admin, finance | finance | `finance.manageScholarships` |
+| `scholarship.submit` | admin, finance | finance | `finance.manageScholarships` |
 | `scholarship.view` | admin, high_rank, finance | high_rank, finance | `finance.viewScholarships` |
+| `sponsor.manage` | admin, finance | finance | `finance.manageSponsors` |
+| `sponsor.payment` | admin, finance | finance | `finance.recordPayment`, `finance.manageSponsors` |
+| `sponsor.view` | admin, high_rank, finance | high_rank, finance | `finance.viewScholarships`, `finance.manageSponsors` |
 | `summary.view` | admin, high_rank, finance | admin, high_rank, finance | `finance.viewSummary` |
 
 ## Express endpoints
@@ -482,6 +497,7 @@ Columns: **Client IDs** = path params plus `body` / `query` when the handler rea
 | ● | POST | `/api/finances/budget-windows/:id/open` | `requireFinancePermission(budgetWindow.manage)` |  | :id |
 | ● | POST | `/api/finances/budget-windows/:id/status` | `requireFinancePermission(budgetWindow.manage)` |  | :id, body |
 |  | GET | `/api/finances/credits/:studentId` | `requireFinancePermission(credit.view)` |  | :studentId |
+|  | GET | `/api/finances/credits/:studentId/refunds` | `requireFinancePermission(credit.view)` |  | :studentId |
 |  | GET | `/api/finances/debts` | `requireFinancePermission(expense.view)` |  | — |
 |  | GET | `/api/finances/exceptions` | `requireFinancePermission(controlCentre.view)` |  | query |
 | ● | POST | `/api/finances/exceptions/:id/acknowledge` | `requireFinancePermission(exception.resolve)` |  | :id |
@@ -502,11 +518,14 @@ Columns: **Client IDs** = path params plus `body` / `query` when the handler rea
 |  | GET | `/api/finances/forecast` | `requireFinancePermission(forecast.view)` |  | query |
 |  | GET | `/api/finances/invoices` | `requireFinancePermission(invoice.list)` |  | query |
 |  | GET | `/api/finances/invoices/:id` | `requireFinancePermission(invoice.view)` |  | :id |
+| ● | POST | `/api/finances/invoices/:id/apply-credit` | `requireFinancePermission(credit.apply)` |  | :id, body |
+| ● | POST | `/api/finances/invoices/:id/credit-notes` | `requireFinancePermission(invoiceAdjustment.request)` |  | :id, body |
 |  | GET | `/api/finances/invoices/:id/installments` | `requireFinancePermission(installment.view)` |  | :id |
 | ● | POST | `/api/finances/invoices/:id/installments` | `requireFinancePermission(installment.manage)` |  | :id, body |
 | ● | POST | `/api/finances/invoices/:id/line-items` | `requireFinancePermission(invoice.edit)` |  | :id, body |
 |  | GET | `/api/finances/invoices/:id/notes` | `requireFinancePermission(invoiceNote.view)` |  | :id |
 | ● | POST | `/api/finances/invoices/:id/notes` | `requireFinancePermission(invoiceNote.add)` |  | :id, body |
+| ● | POST | `/api/finances/invoices/:id/void-requests` | `requireFinancePermission(invoiceAdjustment.request)` |  | :id, body |
 | ● | POST | `/api/finances/invoices/bulk-generate` | `requireFinancePermission(invoice.bulkGenerate)` |  | body |
 | ● | POST | `/api/finances/invoices/generate` | `requireFinancePermission(invoice.generate)` |  | body |
 |  | GET | `/api/finances/library-fines` | `requireFinancePermission(libraryFine.list)` |  | query |
@@ -515,10 +534,31 @@ Columns: **Client IDs** = path params plus `body` / `query` when the handler rea
 | ● | PATCH | `/api/finances/library-fines/:id/waive` | `requireFinancePermission(libraryFine.waiveClosed)` |  | :id |
 | ● | POST | `/api/finances/payments` | `requireFinancePermission(payment.record)` |  | body |
 |  | GET | `/api/finances/payments/:id/receipt` | `requireFinancePermission(receipt.view)` |  | :id |
+| ● | POST | `/api/finances/payments/:id/reversal-requests` | `requireFinancePermission(paymentReversal.request)` |  | :id, body |
+|  | GET | `/api/finances/refunds` | `requireFinancePermission(refund.view)` |  | query |
+| ● | POST | `/api/finances/refunds` | `requireFinancePermission(refund.request)` |  | body |
+| ● | POST | `/api/finances/refunds/:id/approve` | `requireFinancePermission(refund.approve)` |  | :id, body |
+| ● | POST | `/api/finances/refunds/:id/cancel` | `requireFinancePermission(refund.request)` |  | :id |
+| ● | POST | `/api/finances/refunds/:id/pay` | `requireFinancePermission(refund.pay)` |  | :id, body |
+| ● | POST | `/api/finances/refunds/:id/reject` | `requireFinancePermission(refund.approve)` |  | :id, body |
+|  | GET | `/api/finances/refunds/:id/voucher` | `requireFinancePermission(refund.view)` |  | :id |
 |  | GET | `/api/finances/reports/data` | `requireFinancePermission(financeReport.view)` |  | query |
 | ● | POST | `/api/finances/reports/export` | `requireFinancePermission(financeReport.view)` |  | body |
 |  | GET | `/api/finances/scholarships` | `requireFinancePermission(scholarship.view)` |  | — |
 | ● | POST | `/api/finances/scholarships` | `requireFinancePermission(scholarship.manage)` |  | body |
+|  | GET | `/api/finances/scholarships/:id/agreement` | `requireFinancePermission(scholarship.view)` |  | :id |
+| ● | POST | `/api/finances/scholarships/:id/agreement` | `requireFinancePermission(scholarship.manage)` |  | :id |
+| ● | POST | `/api/finances/scholarships/:id/approve` | `requireFinancePermission(scholarship.approve)` |  | :id, body |
+| ● | POST | `/api/finances/scholarships/:id/end` | `requireFinancePermission(scholarship.manage)` |  | :id, body |
+| ● | POST | `/api/finances/scholarships/:id/reject` | `requireFinancePermission(scholarship.approve)` |  | :id, body |
+| ● | POST | `/api/finances/scholarships/:id/submit` | `requireFinancePermission(scholarship.submit)` |  | :id |
+| ● | POST | `/api/finances/scholarships/:id/withdraw` | `requireFinancePermission(scholarship.submit)` |  | :id |
+| ● | POST | `/api/finances/sponsor-payments/:id/allocate` | `requireFinancePermission(sponsor.payment)` |  | :id, body |
+|  | GET | `/api/finances/sponsors` | `requireFinancePermission(sponsor.view)` |  | — |
+| ● | POST | `/api/finances/sponsors` | `requireFinancePermission(sponsor.manage)` |  | body |
+|  | GET | `/api/finances/sponsors/:id` | `requireFinancePermission(sponsor.view)` |  | :id |
+| ● | PATCH | `/api/finances/sponsors/:id` | `requireFinancePermission(sponsor.manage)` |  | :id, body |
+| ● | POST | `/api/finances/sponsors/:id/payments` | `requireFinancePermission(sponsor.payment)` |  | :id, body |
 |  | GET | `/api/finances/summary` | `requireFinancePermission(summary.view)` |  | query |
 | ● | POST | `/api/finances/transactions/:id/retry-posting` | `requireFinancePermission(exception.resolve)` |  | :id |
 

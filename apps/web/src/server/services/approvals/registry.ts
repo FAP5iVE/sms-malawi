@@ -20,6 +20,7 @@ import { assetRequestAdapter, requisitionAdapter, purchaseOrderAdapter } from '.
 import { timetableSlotAdapter, examResultsAdapter } from './academicAdapters'
 import { applicationAdapter, placementClaimAdapter } from './admissionsAdapters'
 import { announcementAdapter } from './announcementAdapter'
+import { paymentReversalAdapter, invoiceAdjustmentAdapter, refundAdapter, scholarshipAdapter } from './receivablesAdapters'
 
 export const ADAPTERS: Readonly<Record<ApprovalSource, ApprovalAdapter>> = {
   pending_action: pendingActionAdapter,
@@ -40,4 +41,9 @@ export const ADAPTERS: Readonly<Record<ApprovalSource, ApprovalAdapter>> = {
   application: applicationAdapter,
   placement_claim: placementClaimAdapter,
   announcement: announcementAdapter,
+  // [P3] Receivables
+  payment_reversal: paymentReversalAdapter,
+  invoice_adjustment: invoiceAdjustmentAdapter,
+  refund: refundAdapter,
+  scholarship: scholarshipAdapter,
 }

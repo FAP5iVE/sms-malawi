@@ -88,6 +88,11 @@ export const APPROVAL_SOURCES = [
   'application',
   'placement_claim',
   'announcement',
+  // [P3] Receivables (Finance Hardening Plan, phase P3). New sources are added here, at the end.
+  'payment_reversal',
+  'invoice_adjustment',
+  'refund',
+  'scholarship',
 ] as const
 export type ApprovalSource = (typeof APPROVAL_SOURCES)[number]
 
@@ -411,6 +416,70 @@ export const APPROVAL_SOURCE_META: Record<ApprovalSource, ApprovalSourceMeta> = 
     blockSelfReview: true,
     href: '/announcements',
     approveHint: 'Approving publishes the announcement to its audience immediately.',
+  },
+  // [P3-06] A request to reverse a recorded payment. Approving carries it out, once.
+  payment_reversal: {
+    source: 'payment_reversal',
+    module: 'finance',
+    typeLabel: 'Payment reversal',
+    approve: { roles: ['admin', 'high_rank'], financeGate: 'paymentReversal.approve' },
+    reject:  { roles: ['admin', 'high_rank'], financeGate: 'paymentReversal.approve' },
+    approveLabel: 'Approve reversal',
+    rejectLabel: 'Reject',
+    returnLabel: 'Return',
+    reasonRequired: true,
+    requesterCanCancel: true,
+    blockSelfReview: true,
+    href: '/finances',
+    approveHint: 'Approving takes the payment off the invoice and reverses its ledger entry. If the payment made student credit that was used or refunded, the reversal is refused and says what to undo first.',
+  },
+  // [P3-06] A request to void an invoice or to reduce one fee on it (credit note).
+  invoice_adjustment: {
+    source: 'invoice_adjustment',
+    module: 'finance',
+    typeLabel: 'Invoice void / credit note',
+    approve: { roles: ['admin', 'high_rank'], financeGate: 'invoiceAdjustment.approve' },
+    reject:  { roles: ['admin', 'high_rank'], financeGate: 'invoiceAdjustment.approve' },
+    approveLabel: 'Approve',
+    rejectLabel: 'Reject',
+    returnLabel: 'Return',
+    reasonRequired: true,
+    requesterCanCancel: true,
+    blockSelfReview: true,
+    href: '/finances',
+    approveHint: 'Approving changes the invoice and posts to the ledger. A void is only possible while nothing is paid on the invoice.',
+  },
+  // [P3-07] A request to give back a student's credit. Approving takes the money out of the credit; a different person pays it.
+  refund: {
+    source: 'refund',
+    module: 'finance',
+    typeLabel: 'Refund',
+    approve: { roles: ['admin', 'high_rank'], financeGate: 'refund.approve' },
+    reject:  { roles: ['admin', 'high_rank'], financeGate: 'refund.approve' },
+    approveLabel: 'Approve refund',
+    rejectLabel: 'Reject',
+    returnLabel: 'Return',
+    reasonRequired: true,
+    requesterCanCancel: true,
+    blockSelfReview: true,
+    href: '/finances?tab=credits',
+    approveHint: 'Approving takes the amount out of the student\'s credit right away, so it cannot be used on an invoice. Finance then pays it out; the person who approves cannot also pay.',
+  },
+  // [P3-08] A scholarship or bursary awaiting approval. Nothing is taken off an invoice until a different person approves it.
+  scholarship: {
+    source: 'scholarship',
+    module: 'finance',
+    typeLabel: 'Scholarship',
+    approve: { roles: ['admin', 'high_rank'], financeGate: 'scholarship.approve' },
+    reject:  { roles: ['admin', 'high_rank'], financeGate: 'scholarship.approve' },
+    approveLabel: 'Approve award',
+    rejectLabel: 'Reject',
+    returnLabel: 'Return',
+    reasonRequired: true,
+    requesterCanCancel: true,
+    blockSelfReview: true,
+    href: '/finances?tab=scholarships',
+    approveHint: 'Once approved, the discount is applied to the student\'s invoices for the year. Past invoices are not changed.',
   },
 }
 

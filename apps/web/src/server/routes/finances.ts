@@ -75,6 +75,7 @@
 
 import 'server-only'
 import { Router } from 'express'
+import type { Request, Response, NextFunction } from 'express'
 import { rateLimit } from '@/lib/ratelimit'
 import { idempotent } from '@/server/middleware/idempotency'
 import { parseDateRange, parsePageParams } from '@/lib/requestLimits'
@@ -84,6 +85,11 @@ import { requireFinancePermission } from '@/server/middleware/verifyPermission'
 import {
   ApproveExpenseSchema,
   RecordPaymentSchema,
+  RecordPaymentV2Schema,
+  ApplyCreditSchema,
+  ReversalRequestSchema, RequestRefundSchema, RefundDecisionSchema, PayRefundSchema,
+  CreateScholarshipV2Schema, ScholarshipDecisionSchema, EndScholarshipSchema, SponsorSchema, UpdateSponsorSchema, RecordSponsorPaymentSchema, AllocateSponsorPaymentSchema, // [P3-08]
+  CreditNoteRequestSchema,
   GenerateInvoiceSchema,
   CreateFeeStructureSchema,
   UpdateFeeStructureSchema,
@@ -101,6 +107,16 @@ import {
 } from '@shared/schemas/finance'
 import { Prisma, InvoiceStatus, FineStatus } from '@prisma/client'
 import * as feeService from '@/server/services/feeService'
+import { recordPaymentV2 } from '@/server/services/paymentV2Service'
+import { applyCreditManually } from '@/server/services/studentCreditService'
+import * as reversals from '@/server/services/receivablesReversalService'
+import * as refunds from '@/server/services/refundService'
+import * as scholarshipsV2 from '@/server/services/scholarshipService' // [P3-08]
+import * as sponsors from '@/server/services/sponsorService' // [P3-08]
+import { ensureReceiptV2 } from '@/server/services/receiptV2Service' // [P3-10]
+import { generateRefundVoucher } from '@/server/services/refundVoucherService'
+import * as algolia from '@/server/services/algoliaService'
+import { logger } from '@/lib/logger'
 import * as auditService from '@/server/services/auditService'
 import * as budgetService from '@/server/services/budgetService'
 import * as expenseApprovalService from '@/server/services/expenseApprovalService'
@@ -155,7 +171,11 @@ async function yearFrom(value: unknown): Promise<string> {
 // server will accept (FINANCE_GATES). Any signed-in user; it names no data.
 financesRouter.get('/access', verifyAuth, async (_req, res) => {
   try {
-    return res.json({ permissionsV2: await settingsService.isFinanceV2('permissions') })
+    return res.json({
+      permissionsV2: await settingsService.isFinanceV2('permissions'),
+      // [P3-03] Whether payments name their account and carry a reference that can be used once.
+      receivablesV2: await settingsService.isFinanceV2('receivables'),
+    })
   } catch (err: unknown) {
     return sendError(res, err, { tags: { module: 'finances', route: 'access' } })
   }
@@ -258,7 +278,7 @@ financesRouter.post(
             academicYear: parsed.data.academicYear,
             ...(parsed.data.term != null ? { term: parsed.data.term } : {}),
             ...(parsed.data.classId ? { classId: parsed.data.classId } : {}),
-            // [P2-02] The revenue key this fee posts to; empty means the key of its category. Read from P3.
+            // [P2-02] The revenue key this fee posts to; empty means the key of its category. Read since P3-02.
             ...(parsed.data.revenueMappingKey ? { revenueMappingKey: parsed.data.revenueMappingKey } : {}),
           },
         })
@@ -475,6 +495,239 @@ financesRouter.post(
   }
 )
 
+// [P3-04] Pay one open invoice from the student's credit by hand (PR-04). Only with finance.v2.receivables on.
+financesRouter.post(
+  '/invoices/:id/apply-credit',
+  verifyAuth,
+  requireFinancePermission('credit.apply'),
+  async (req, res) => {
+    const parsed = ApplyCreditSchema.safeParse(req.body ?? {})
+    if (!parsed.success) return res.status(400).json({ errors: parsed.error.flatten() })
+    try {
+      if (!(await settingsService.isFinanceV2('receivables'))) {
+        throw new FinancialError('STATE_CONFLICT', 409, 'Applying credit by hand is available once the new receivables rules are switched on.')
+      }
+      const idempotency = await financialIdempotency(req, 'invoice.applyCredit', serializeDecimals)
+      if (!idempotency) {
+        throw new FinancialError('IDEMPOTENCY_KEY_REQUIRED', 400, 'This request needs an Idempotency-Key header. Refresh the page and try again.')
+      }
+      const result = await applyCreditManually(
+        { invoiceId: String(req.params.id), cap: parsed.data.amount },
+        req.user!.uid, req.user!.role, { idempotency },
+      )
+      if (!idempotency.replayed) {
+        void algolia.updateInvoice({ objectID: result.invoice.id, status: result.invoice.status, balance: Number(result.invoice.balance) })
+      }
+      return res.status(replayAwareStatus(res, idempotency, 200)).json(serializeDecimals(result))
+    } catch (err: unknown) {
+      return sendError(res, err, { tags: { module: 'finances', route: 'invoice-apply-credit' } })
+    }
+  }
+)
+
+// [P3-06] Asking to reverse a payment, void an invoice or reduce one fee on it. Only with finance.v2.receivables on.
+// The decision is made in the Approvals hub by a different person (payment_reversal / invoice_adjustment).
+// No Idempotency-Key: a second identical request is refused by the database (one open request per payment / void).
+async function requireReceivablesV2(what: string) {
+  if (!(await settingsService.isFinanceV2('receivables'))) {
+    throw new FinancialError('STATE_CONFLICT', 409, `${what} is available once the new receivables rules are switched on.`)
+  }
+}
+
+financesRouter.post(
+  '/payments/:id/reversal-requests',
+  verifyAuth,
+  requireFinancePermission('paymentReversal.request'),
+  async (req, res) => {
+    const parsed = ReversalRequestSchema.safeParse(req.body ?? {})
+    if (!parsed.success) return res.status(400).json({ errors: parsed.error.flatten() })
+    try {
+      await requireReceivablesV2('Reversing a payment')
+      const request = await reversals.requestPaymentReversal(
+        { paymentId: String(req.params.id), reason: parsed.data.reason }, req.user!.uid, req.user!.role,
+      )
+      return res.status(201).json(serializeDecimals(request))
+    } catch (err: unknown) {
+      return sendError(res, err, { tags: { module: 'finances', route: 'payment-reversal-request' } })
+    }
+  }
+)
+
+financesRouter.post(
+  '/invoices/:id/void-requests',
+  verifyAuth,
+  requireFinancePermission('invoiceAdjustment.request'),
+  async (req, res) => {
+    const parsed = ReversalRequestSchema.safeParse(req.body ?? {})
+    if (!parsed.success) return res.status(400).json({ errors: parsed.error.flatten() })
+    try {
+      await requireReceivablesV2('Voiding an invoice')
+      const request = await reversals.requestInvoiceVoid(
+        { invoiceId: String(req.params.id), reason: parsed.data.reason }, req.user!.uid, req.user!.role,
+      )
+      return res.status(201).json(serializeDecimals(request))
+    } catch (err: unknown) {
+      return sendError(res, err, { tags: { module: 'finances', route: 'invoice-void-request' } })
+    }
+  }
+)
+
+financesRouter.post(
+  '/invoices/:id/credit-notes',
+  verifyAuth,
+  requireFinancePermission('invoiceAdjustment.request'),
+  async (req, res) => {
+    const parsed = CreditNoteRequestSchema.safeParse(req.body ?? {})
+    if (!parsed.success) return res.status(400).json({ errors: parsed.error.flatten() })
+    try {
+      await requireReceivablesV2('A credit note')
+      const request = await reversals.requestCreditNote(
+        { invoiceId: String(req.params.id), lineItemId: parsed.data.lineItemId, amount: parsed.data.amount, reason: parsed.data.reason },
+        req.user!.uid, req.user!.role,
+      )
+      return res.status(201).json(serializeDecimals(request))
+    } catch (err: unknown) {
+      return sendError(res, err, { tags: { module: 'finances', route: 'credit-note-request' } })
+    }
+  }
+)
+
+// [P3-07] Refunds of student credit. Only with finance.v2.receivables on.
+// Request (Finance) -> approve (High Rank, not the requester) -> pay (not the approver). Approving can also be done in the Approvals hub.
+async function refundIdempotency(req: Parameters<typeof financialIdempotency>[0], key: string) {
+  const idempotency = await financialIdempotency(req, key, serializeDecimals)
+  if (!idempotency) {
+    throw new FinancialError('IDEMPOTENCY_KEY_REQUIRED', 400, 'This request needs an Idempotency-Key header. Refresh the page and try again.')
+  }
+  return idempotency
+}
+
+financesRouter.get(
+  '/refunds',
+  verifyAuth,
+  requireFinancePermission('refund.view'),
+  async (req, res) => {
+    try {
+      const studentId = typeof req.query.studentId === 'string' && req.query.studentId ? req.query.studentId : undefined
+      const status = typeof req.query.status === 'string' && req.query.status ? req.query.status : undefined
+      const rows = await refunds.listRefunds({ ...(studentId ? { studentId } : {}), ...(status ? { status } : {}) })
+      return res.json(serializeDecimals(rows.map((r) => ({
+        ...r,
+        studentName: `${r.student.firstName} ${r.student.lastName}`.trim(),
+        financialAccountName: r.financialAccount.displayName,
+        student: undefined,
+        financialAccount: undefined,
+      }))))
+    } catch (err: unknown) {
+      return sendError(res, err, { tags: { module: 'finances', route: 'refund-list' } })
+    }
+  }
+)
+
+financesRouter.post(
+  '/refunds',
+  verifyAuth,
+  requireFinancePermission('refund.request'),
+  async (req, res) => {
+    const parsed = RequestRefundSchema.safeParse(req.body ?? {})
+    if (!parsed.success) return res.status(400).json({ errors: parsed.error.flatten() })
+    try {
+      await requireReceivablesV2('A refund')
+      const idempotency = await refundIdempotency(req, 'refund.request')
+      const refund = await refunds.requestRefund(parsed.data, req.user!.uid, req.user!.role, { idempotency })
+      return res.status(replayAwareStatus(res, idempotency, 201)).json(serializeDecimals(refund))
+    } catch (err: unknown) {
+      return sendError(res, err, { tags: { module: 'finances', route: 'refund-request' } })
+    }
+  }
+)
+
+financesRouter.post(
+  '/refunds/:id/approve',
+  verifyAuth,
+  requireFinancePermission('refund.approve'),
+  async (req, res) => {
+    const parsed = RefundDecisionSchema.safeParse(req.body ?? {})
+    if (!parsed.success) return res.status(400).json({ errors: parsed.error.flatten() })
+    try {
+      await requireReceivablesV2('A refund')
+      const idempotency = await refundIdempotency(req, 'refund.approve')
+      const refund = await refunds.approveRefund(String(req.params.id), req.user!.uid, req.user!.role, parsed.data.notes, { idempotency })
+      return res.status(replayAwareStatus(res, idempotency, 200)).json(serializeDecimals(refund))
+    } catch (err: unknown) {
+      return sendError(res, err, { tags: { module: 'finances', route: 'refund-approve' } })
+    }
+  }
+)
+
+financesRouter.post(
+  '/refunds/:id/reject',
+  verifyAuth,
+  requireFinancePermission('refund.approve'),
+  async (req, res) => {
+    const parsed = RefundDecisionSchema.safeParse(req.body ?? {})
+    if (!parsed.success) return res.status(400).json({ errors: parsed.error.flatten() })
+    try {
+      await requireReceivablesV2('A refund')
+      const refund = await refunds.rejectRefund(String(req.params.id), req.user!.uid, req.user!.role, parsed.data.notes ?? '')
+      return res.json(serializeDecimals(refund))
+    } catch (err: unknown) {
+      return sendError(res, err, { tags: { module: 'finances', route: 'refund-reject' } })
+    }
+  }
+)
+
+financesRouter.post(
+  '/refunds/:id/cancel',
+  verifyAuth,
+  requireFinancePermission('refund.request'),
+  async (req, res) => {
+    try {
+      await requireReceivablesV2('A refund')
+      const refund = await refunds.cancelRefund(String(req.params.id), req.user!.uid, req.user!.role)
+      return res.json(serializeDecimals(refund))
+    } catch (err: unknown) {
+      return sendError(res, err, { tags: { module: 'finances', route: 'refund-cancel' } })
+    }
+  }
+)
+
+financesRouter.post(
+  '/refunds/:id/pay',
+  verifyAuth,
+  requireFinancePermission('refund.pay'),
+  async (req, res) => {
+    const parsed = PayRefundSchema.safeParse(req.body ?? {})
+    if (!parsed.success) return res.status(400).json({ errors: parsed.error.flatten() })
+    try {
+      await requireReceivablesV2('A refund')
+      const idempotency = await refundIdempotency(req, 'refund.pay')
+      const refund = await refunds.payRefund(
+        { refundId: String(req.params.id), ...parsed.data }, req.user!.uid, req.user!.role, { idempotency },
+      )
+      return res.status(replayAwareStatus(res, idempotency, 200)).json(serializeDecimals(refund))
+    } catch (err: unknown) {
+      return sendError(res, err, { tags: { module: 'finances', route: 'refund-pay' } })
+    }
+  }
+)
+
+financesRouter.get(
+  '/refunds/:id/voucher',
+  verifyAuth,
+  requireFinancePermission('refund.view'),
+  async (req, res) => {
+    try {
+      const { pdf, filename } = await generateRefundVoucher(String(req.params.id))
+      res.setHeader('Content-Type', 'application/pdf')
+      res.setHeader('Content-Disposition', `inline; filename="${filename}"`)
+      return res.send(pdf)
+    } catch (err: unknown) {
+      return sendError(res, err, { tags: { module: 'finances', route: 'refund-voucher' } })
+    }
+  }
+)
+
 // ── STUDENT BALANCE
 financesRouter.get(
   '/balance/:studentId',
@@ -517,11 +770,33 @@ financesRouter.get(
         })
       : []
     const nameByUid = new Map(profiles.map((s) => [s.uid, `${s.firstName} ${s.lastName}`]))
+    // [P3-06] Staff see which payments and invoices have a request waiting for approval.
+    const paymentIds = result.invoices.flatMap((inv) => inv.payments.map((p) => p.id))
+    const invoiceIds = result.invoices.map((inv) => inv.id)
+    const [openReversals, openAdjustments] = await Promise.all([
+      paymentIds.length
+        ? prisma.paymentReversalRequest.findMany({
+            where: { paymentId: { in: paymentIds }, status: 'REQUESTED' },
+            select: { id: true, paymentId: true, requestedByUid: true, requestedAt: true, reason: true },
+          })
+        : [],
+      invoiceIds.length
+        ? prisma.invoiceAdjustmentRequest.findMany({
+            where: { invoiceId: { in: invoiceIds }, status: 'REQUESTED' },
+            select: { id: true, invoiceId: true, kind: true, amount: true, requestedByUid: true, requestedAt: true, reason: true },
+          })
+        : [],
+    ])
     res.json(serializeDecimals({
       ...result,
       invoices: result.invoices.map((inv) => ({
         ...inv,
-        payments: inv.payments.map((p) => ({ ...p, recordedByName: nameByUid.get(p.recordedByUid) ?? null })),
+        pendingAdjustments: openAdjustments.filter((a) => a.invoiceId === inv.id),
+        payments: inv.payments.map((p) => ({
+          ...p,
+          recordedByName: nameByUid.get(p.recordedByUid) ?? null,
+          pendingReversal: openReversals.find((r) => r.paymentId === p.id) ?? null,
+        })),
       })),
     }))
   }
@@ -550,6 +825,32 @@ financesRouter.get('/credits/:studentId', verifyAuth, requireFinancePermission('
   }
 })
 
+// [P3-10] A student's own refunds, safe fields only (no account, reference, who approved or paid).
+financesRouter.get('/credits/:studentId/refunds', verifyAuth, requireFinancePermission('credit.view'), async (req, res) => {
+  const studentId = String(req.params.studentId)
+  if (req.user!.role === 'student') {
+    try {
+      await studentService.assertStudentOwnership(req.user!.uid, studentId)
+    } catch (err: unknown) {
+      return sendError(res, err, { tags: { module: 'finances', route: 'credit-refunds' } })
+    }
+  }
+  try {
+    const refunds = await prisma.refund.findMany({
+      where: { studentId },
+      orderBy: { requestedAt: 'desc' },
+      take: 20,
+      select: {
+        id: true, refundNumber: true, amount: true, method: true, status: true,
+        requestedAt: true, approvedAt: true, paidAt: true,
+      },
+    })
+    return res.json(serializeDecimals(refunds))
+  } catch (err: unknown) {
+    return sendError(res, err, { tags: { module: 'finances', route: 'credit-refunds' } })
+  }
+})
+
 // ── RECORD PAYMENT
 financesRouter.post(
   '/payments',
@@ -558,6 +859,36 @@ financesRouter.post(
   // [P1-06] Redis front filter; the durable guarantee is the idempotency record written with the payment.
   idempotent(),
   async (req, res) => {
+    // [P3-03] With finance.v2.receivables on, a payment names the account that received it, carries a reference that
+    // can be used once, and needs an Idempotency-Key. The old body and the old path are untouched when it is off.
+    if (await settingsService.isFinanceV2('receivables')) {
+      const v2 = RecordPaymentV2Schema.safeParse(req.body)
+      if (!v2.success) return res.status(400).json({ errors: v2.error.flatten() })
+      try {
+        const idempotency = await financialIdempotency(req, 'payment.record', serializeDecimals)
+        if (!idempotency) {
+          throw new FinancialError(
+            'IDEMPOTENCY_KEY_REQUIRED', 400,
+            'This request needs an Idempotency-Key header. Refresh the page and try again.',
+          )
+        }
+        const result = await recordPaymentV2(v2.data, req.user!.uid, req.user!.role, { idempotency })
+        let receiptKey: string | undefined
+        if (!idempotency.replayed) {
+          // A receipt that cannot be drawn now is drawn the first time someone opens it; it never undoes the payment.
+          try {
+            receiptKey = (await ensureReceiptV2(result.payment.id)) ?? undefined // [P3-10] RCT number, account line
+          } catch (err) {
+            logger.error({ event: 'receipt.generation_failed', paymentId: result.payment.id, err })
+          }
+        }
+        return res
+          .status(replayAwareStatus(res, idempotency, 201))
+          .json(serializeDecimals(receiptKey ? { ...result, payment: { ...result.payment, receiptKey } } : result))
+      } catch (err: unknown) {
+        return sendError(res, err, { tags: { module: 'finances', route: 'record-payment-v2' } })
+      }
+    }
     const parsed = RecordPaymentSchema.safeParse(req.body)
     if (!parsed.success) return res.status(400).json({ errors: parsed.error.flatten() })
     try {
@@ -606,10 +937,15 @@ financesRouter.get(
     // Self-heal: if generation failed when the payment was recorded (it is
     // deliberately non-fatal there), build the receipt now instead of
     // answering 404 for the rest of the payment's life.
-    let receiptKey = payment.receiptKey
+    // [P3-10] A payment recorded under the new rules (it has a PMT number), or any payment while they are on, gets the RCT
+    // receipt, and a reversed one a stamped copy. Everything else is as before.
+    const v2Receipt = !!payment.paymentNumber || (await settingsService.isFinanceV2('receivables'))
+    let receiptKey = v2Receipt && payment.status === 'REVERSED' ? payment.reversedReceiptKey : payment.receiptKey
     if (!receiptKey) {
       try {
-        receiptKey = await feeService.ensurePaymentReceipt(payment.id)
+        receiptKey = v2Receipt
+          ? await ensureReceiptV2(payment.id)
+          : await feeService.ensurePaymentReceipt(payment.id)
       } catch (err) {
         return sendError(res, err, { tags: { module: 'finances', route: 'receipt-regenerate' } })
       }
@@ -812,30 +1148,33 @@ financesRouter.patch(
 
 // ── SCHOLARSHIPS
 financesRouter.get('/scholarships', verifyAuth, requireFinancePermission('scholarship.view'), async (_req, res) => {
-  const scholarships = await prisma.scholarship.findMany({ orderBy: { createdAt: 'desc' } })
-  // [R9] Joined student name — Scholarship.studentId has no Prisma
-  // @relation (same gap as LibraryFine.studentId), so this is the same
-  // manual-lookup pattern used for library fines and invoice-note
-  // authors, not a Prisma `include`. Unlike LibraryFine.studentId,
-  // Scholarship.studentId is non-nullable, so no null-filter is needed
-  // here. ScholarshipTab.tsx no longer shows a raw truncated studentId.
-  const studentIds = [...new Set(scholarships.map((s) => s.studentId))]
-  const students = await prisma.student.findMany({
-    where: { id: { in: studentIds } },
-    select: { id: true, firstName: true, lastName: true },
-  })
-  const studentById = new Map(students.map((s) => [s.id, s]))
-  res.json(
-    scholarships.map((s) => ({
-      ...s,
-      student: studentById.get(s.studentId) ?? undefined,
-    }))
-  )
+  // [P3-08] Same list as before plus approval status, funding, sponsor and agreement file name. Awards from before are APPROVED / school-funded.
+  // The student name is joined in the service (Scholarship.studentId is a relation now).
+  try {
+    return res.json(serializeDecimals(await scholarshipsV2.listScholarships()))
+  } catch (err: unknown) {
+    return sendError(res, err, { tags: { module: 'finances', route: 'scholarship-list' } })
+  }
 })
 
 financesRouter.post('/scholarships', verifyAuth, requireFinancePermission('scholarship.manage'), async (req, res) => {
+  // [P3-08] With finance.v2.receivables on, an award starts as a draft that a different person approves (D-16: one active award per student per year).
+  if (await settingsService.isFinanceV2('receivables')) {
+    const v2 = CreateScholarshipV2Schema.safeParse(req.body)
+    if (!v2.success) return res.status(400).json({ errors: v2.error.flatten() })
+    try {
+      const created = await scholarshipsV2.createScholarship(v2.data, req.user!.uid, req.user!.role)
+      return res.status(201).json(serializeDecimals(created))
+    } catch (err: unknown) {
+      return sendError(res, err, { tags: { module: 'finances', route: 'scholarship-create' } })
+    }
+  }
   const parsed = CreateScholarshipSchema.safeParse(req.body)
   if (!parsed.success) return res.status(400).json({ errors: parsed.error.flatten() })
+  // [P3-08] A percentage above 100 is refused here as well as by the database (CHK-13).
+  if (parsed.data.discountType === 'PERCENTAGE' && parsed.data.value > 100) {
+    return res.status(400).json({ error: 'A percentage discount cannot be more than 100.' })
+  }
   const s = await prisma.$transaction(async (tx) => {
     const created = await tx.scholarship.create({
       data: parsed.data as Prisma.ScholarshipUncheckedCreateInput,
@@ -847,6 +1186,131 @@ financesRouter.post('/scholarships', verifyAuth, requireFinancePermission('schol
     return created
   })
   res.status(201).json(s)
+})
+
+// [P3-08] Scholarship approval, the sponsor's agreement file, and sponsors. Only with finance.v2.receivables on.
+// Draft -> (Finance) submit -> (High Rank, not the preparer) approve or reject. Approving can also be done in the Approvals hub.
+const AGREEMENT_MAX_BYTES = 4 * 1024 * 1024
+const agreementUpload = multer({ storage: multer.memoryStorage(), limits: { fileSize: AGREEMENT_MAX_BYTES, files: 1 } })
+function agreementFile(req: Request, res: Response, next: NextFunction): void {
+  agreementUpload.single('file')(req, res, (err: unknown) => {
+    if (!err) return next()
+    const tooLarge = (err as { code?: string }).code === 'LIMIT_FILE_SIZE'
+    res.status(400).json({ error: tooLarge ? 'The file is larger than 4 MB.' : 'The upload could not be read.' })
+  })
+}
+
+const awardTag = (route: string) => ({ tags: { module: 'finances', route } })
+
+financesRouter.post('/scholarships/:id/submit', verifyAuth, requireFinancePermission('scholarship.submit'), async (req, res) => {
+  try {
+    await requireReceivablesV2('Sending an award for approval')
+    return res.json(serializeDecimals(await scholarshipsV2.submitScholarship(String(req.params.id), req.user!.uid, req.user!.role)))
+  } catch (err: unknown) { return sendError(res, err, awardTag('scholarship-submit')) }
+})
+
+financesRouter.post('/scholarships/:id/approve', verifyAuth, requireFinancePermission('scholarship.approve'), async (req, res) => {
+  const parsed = ScholarshipDecisionSchema.safeParse(req.body ?? {})
+  if (!parsed.success) return res.status(400).json({ errors: parsed.error.flatten() })
+  try {
+    await requireReceivablesV2('Approving an award')
+    return res.json(serializeDecimals(await scholarshipsV2.approveScholarship(String(req.params.id), req.user!.uid, req.user!.role, parsed.data.notes)))
+  } catch (err: unknown) { return sendError(res, err, awardTag('scholarship-approve')) }
+})
+
+financesRouter.post('/scholarships/:id/reject', verifyAuth, requireFinancePermission('scholarship.approve'), async (req, res) => {
+  const parsed = ScholarshipDecisionSchema.safeParse(req.body ?? {})
+  if (!parsed.success) return res.status(400).json({ errors: parsed.error.flatten() })
+  try {
+    await requireReceivablesV2('Rejecting an award')
+    return res.json(serializeDecimals(await scholarshipsV2.rejectScholarship(String(req.params.id), req.user!.uid, req.user!.role, parsed.data.notes ?? '')))
+  } catch (err: unknown) { return sendError(res, err, awardTag('scholarship-reject')) }
+})
+
+financesRouter.post('/scholarships/:id/withdraw', verifyAuth, requireFinancePermission('scholarship.submit'), async (req, res) => {
+  try {
+    await requireReceivablesV2('Withdrawing an award')
+    return res.json(serializeDecimals(await scholarshipsV2.withdrawScholarship(String(req.params.id), req.user!.uid, req.user!.role)))
+  } catch (err: unknown) { return sendError(res, err, awardTag('scholarship-withdraw')) }
+})
+
+financesRouter.post('/scholarships/:id/end', verifyAuth, requireFinancePermission('scholarship.manage'), async (req, res) => {
+  const parsed = EndScholarshipSchema.safeParse(req.body ?? {})
+  if (!parsed.success) return res.status(400).json({ errors: parsed.error.flatten() })
+  try {
+    await requireReceivablesV2('Ending an award')
+    return res.json(serializeDecimals(await scholarshipsV2.endScholarship(String(req.params.id), req.user!.uid, req.user!.role, parsed.data.reason)))
+  } catch (err: unknown) { return sendError(res, err, awardTag('scholarship-end')) }
+})
+
+financesRouter.post('/scholarships/:id/agreement', verifyAuth, requireFinancePermission('scholarship.manage'), rateLimit('upload-ticket'), agreementFile, async (req, res) => {
+  const file = req.file
+  if (!file) return res.status(400).json({ error: 'Attach the sponsor\'s agreement as a file.' })
+  try {
+    await requireReceivablesV2('The sponsor agreement')
+    const saved = await scholarshipsV2.attachAgreement(
+      String(req.params.id), { buffer: file.buffer, originalname: file.originalname, mimetype: file.mimetype }, req.user!.uid, req.user!.role,
+    )
+    return res.status(201).json(saved)
+  } catch (err: unknown) { return sendError(res, err, awardTag('scholarship-agreement-upload')) }
+})
+
+financesRouter.get('/scholarships/:id/agreement', verifyAuth, requireFinancePermission('scholarship.view'), async (req, res) => {
+  try {
+    const view = await scholarshipsV2.agreementView(String(req.params.id))
+    if (!view) return res.status(404).json({ error: 'No agreement has been added to this award.' })
+    return res.json(view)
+  } catch (err: unknown) { return sendError(res, err, awardTag('scholarship-agreement-view')) }
+})
+
+financesRouter.get('/sponsors', verifyAuth, requireFinancePermission('sponsor.view'), async (_req, res) => {
+  try { return res.json(serializeDecimals(await sponsors.listSponsors())) }
+  catch (err: unknown) { return sendError(res, err, awardTag('sponsor-list')) }
+})
+
+financesRouter.post('/sponsors', verifyAuth, requireFinancePermission('sponsor.manage'), async (req, res) => {
+  const parsed = SponsorSchema.safeParse(req.body ?? {})
+  if (!parsed.success) return res.status(400).json({ errors: parsed.error.flatten() })
+  try {
+    await requireReceivablesV2('Adding a sponsor')
+    return res.status(201).json(serializeDecimals(await sponsors.createSponsor(parsed.data, req.user!.uid, req.user!.role)))
+  } catch (err: unknown) { return sendError(res, err, awardTag('sponsor-create')) }
+})
+
+financesRouter.patch('/sponsors/:id', verifyAuth, requireFinancePermission('sponsor.manage'), async (req, res) => {
+  const parsed = UpdateSponsorSchema.safeParse(req.body ?? {})
+  if (!parsed.success) return res.status(400).json({ errors: parsed.error.flatten() })
+  try {
+    await requireReceivablesV2('Changing a sponsor')
+    return res.json(serializeDecimals(await sponsors.updateSponsor(String(req.params.id), parsed.data, req.user!.uid, req.user!.role)))
+  } catch (err: unknown) { return sendError(res, err, awardTag('sponsor-update')) }
+})
+
+financesRouter.get('/sponsors/:id', verifyAuth, requireFinancePermission('sponsor.view'), async (req, res) => {
+  try { return res.json(serializeDecimals(await sponsors.sponsorStatement(String(req.params.id)))) }
+  catch (err: unknown) { return sendError(res, err, awardTag('sponsor-statement')) }
+})
+
+financesRouter.post('/sponsors/:id/payments', verifyAuth, requireFinancePermission('sponsor.payment'), async (req, res) => {
+  const parsed = RecordSponsorPaymentSchema.safeParse(req.body ?? {})
+  if (!parsed.success) return res.status(400).json({ errors: parsed.error.flatten() })
+  try {
+    await requireReceivablesV2('A sponsor payment')
+    const idempotency = await refundIdempotency(req, 'sponsor.payment')
+    const saved = await sponsors.recordSponsorPayment(String(req.params.id), parsed.data, req.user!.uid, req.user!.role, { idempotency })
+    return res.status(replayAwareStatus(res, idempotency, 201)).json(serializeDecimals(saved))
+  } catch (err: unknown) { return sendError(res, err, awardTag('sponsor-payment')) }
+})
+
+financesRouter.post('/sponsor-payments/:id/allocate', verifyAuth, requireFinancePermission('sponsor.payment'), async (req, res) => {
+  const parsed = AllocateSponsorPaymentSchema.safeParse(req.body ?? {})
+  if (!parsed.success) return res.status(400).json({ errors: parsed.error.flatten() })
+  try {
+    await requireReceivablesV2('Allocating a sponsor payment')
+    const idempotency = await refundIdempotency(req, 'sponsor.allocate')
+    const saved = await sponsors.allocateSponsorPayment(String(req.params.id), parsed.data.allocations, req.user!.uid, req.user!.role, { idempotency })
+    return res.status(replayAwareStatus(res, idempotency, 200)).json(serializeDecimals(saved))
+  } catch (err: unknown) { return sendError(res, err, awardTag('sponsor-allocate')) }
 })
 
 // ── BUDGET

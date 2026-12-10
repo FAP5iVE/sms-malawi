@@ -251,11 +251,17 @@ function ImpactProjection({
   const scholarshipTotal = eligible.reduce((sum, r) => sum + (r.scholarshipAbsorbed ?? 0), 0)
   const creditTotal = eligible.reduce((sum, r) => sum + (r.advanceCreditConsumed ?? 0), 0)
   const netReceivable = readyToGenerate.reduce((sum, r) => sum + (r.totalAmount ?? 0), 0)
+  // [P3-01/08] Present only when the server posts invoices to the ledger (receivables v2).
+  const hasAccrual = eligible.some((r) => r.billed !== undefined)
+  const billedTotal = eligible.reduce((sum, r) => sum + (r.billed ?? 0), 0)
+  const sponsorTotal = eligible.reduce((sum, r) => sum + (r.sponsorFunded ?? 0), 0)
 
   const stats = [
     { label: 'Target cohort count', value: preview ? `${preview.students.length} Students` : '—' },
     { label: 'Ready to generate', value: preview ? `${readyToGenerate.length} Invoices` : '—' },
+    ...(hasAccrual ? [{ label: 'Billed before discounts', value: preview ? formatMWK(billedTotal) : '—' }] : []),
     { label: 'Scholarships absorbed', value: preview ? `-${formatMWK(scholarshipTotal)}` : '—' },
+    ...(hasAccrual ? [{ label: 'Of which paid by sponsors', value: preview ? formatMWK(sponsorTotal) : '—' }] : []),
     { label: 'Advance credit consumed', value: preview ? `-${formatMWK(creditTotal)}` : '—' },
   ]
 

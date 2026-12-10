@@ -68,6 +68,10 @@ model Student {
   createdAt        DateTime  @default(now())
   updatedAt        DateTime  @updatedAt
 
+  refunds Refund[]   // [P3-07]
+  scholarships      Scholarship[]   // [P3-08]
+  sponsorCharges    SponsorCharge[] // [P3-08]
+
   @@index([classId])
   @@index([status])
   @@index([firebaseUid])
@@ -602,9 +606,10 @@ model FeeStructure {
   term         Int?                              // null = applies to all terms
   isActive     Boolean      @default(true)        // false = archived (see header note above)
   // [P2-02] The revenue key this fee posts to (e.g. "REVENUE.FEE.TRANSPORT"). Empty = the key of its category.
-  // Nothing reads it before P3. CHECK in migration 20261202100000_account_mappings.
+  // Read by invoice generation since P3-02 (the line snapshots it). CHECK in migration 20261202100000_account_mappings.
   revenueMappingKey String?
   commitments  StudentFeeCommitment[]
+  invoiceLines InvoiceLineItem[]   // [P3-01]
   createdAt    DateTime     @default(now())
   updatedAt    DateTime     @updatedAt
 
@@ -678,6 +683,18 @@ model Invoice {
   status          InvoiceStatus   @default(UNPAID)
   dueDate         DateTime
   scholarshipId   String?
+  scholarship     Scholarship?    @relation(fields: [scholarshipId], references: [id], onDelete: Restrict)   // [P3-08]
+  sponsorCharge   SponsorCharge?   // [P3-08]
+  // [P3-01] Accrual posting (Part 3 §8.1). NOT_POSTED = raised before the accrual posting existed.
+  recognitionDate   DateTime?
+  recognitionStatus RecognitionStatus @default(NOT_POSTED)
+  creditApplied     Decimal           @default(0) @db.Decimal(12, 2)
+  creditApplications CreditApplication[]   // [P3-04]
+  adjustmentRequests InvoiceAdjustmentRequest[]   // [P3-06]
+  voidedAt          DateTime?
+  voidedByUid       String?
+  voidReason        String?
+  version           Int               @default(0)
   student         Student       @relation(fields: [studentId], references: [id])
   payments        Payment[]
   notes           InvoiceNote[]
@@ -697,19 +714,34 @@ enum InvoiceStatus {
     PARTIAL
     PAID 
     OVERDUE
+    VOID    // [P3-06]
      }
 
 
 model InvoiceLineItem {
   id             String   @id @default(cuid())
   invoiceId      String
-  invoice        Invoice  @relation(fields: [invoiceId], references: [id], onDelete: Cascade)
+  invoice        Invoice  @relation(fields: [invoiceId], references: [id], onDelete: Restrict)
   feeStructureId String?  // nullable: the source fee structure, for reference only
+  feeStructure   FeeStructure? @relation(fields: [feeStructureId], references: [id], onDelete: Restrict)
   feeName        String
   amount         Decimal  @db.Decimal(12, 2)   // owed for this fee type
   paidAmount     Decimal  @db.Decimal(12, 2) @default(0)
   balance        Decimal  @db.Decimal(12, 2)   // amount - paidAmount
+  // [P3-01/02] What the ledger needs to recognise this line's revenue (Part 3 §8.2). grossAmount is null on a line
+  // from before the accrual posting existed. A credit note is a line of kind ADJUSTMENT with a negative amount.
+  kind               InvoiceLineKind @default(FEE)
+  feeCategory        FeeCategory?
+  revenueMappingKey  String?         // snapshot: the account key this line posts to (never re-read from the fee)
+  grossAmount        Decimal?        @db.Decimal(12, 2)
+  discountShare      Decimal         @default(0) @db.Decimal(12, 2)
+  sponsorFundedShare Decimal         @default(0) @db.Decimal(12, 2) // the part of discountShare a sponsor pays (P3-08)
+  recognisedAmount   Decimal         @default(0) @db.Decimal(12, 2)
+  recognitionDate    DateTime?
+  version            Int             @default(0)
   allocations    PaymentAllocation[]
+  creditApplicationLines CreditApplicationLine[]   // [P3-04]
+  adjustmentRequests InvoiceAdjustmentRequest[]   // [P3-06]
   createdAt      DateTime @default(now())
   updatedAt      DateTime @updatedAt
 
@@ -721,10 +753,12 @@ model InvoiceLineItem {
 model PaymentAllocation {
   id         String          @id @default(cuid())
   paymentId  String
-  payment    Payment         @relation(fields: [paymentId], references: [id], onDelete: Cascade)
+  payment    Payment         @relation(fields: [paymentId], references: [id], onDelete: Restrict)  // [P3-03] was Cascade
   lineItemId String
   lineItem   InvoiceLineItem @relation(fields: [lineItemId], references: [id])
-  amount     Decimal         @db.Decimal(12, 2)
+  amount     Decimal         @db.Decimal(12, 2)   // what the cashier asked to put on the fee (legacy meaning)
+  appliedAmount Decimal?     @db.Decimal(12, 2)   // [P3-03] what reduced the fee; NULL on rows from before
+  excessAmount  Decimal?     @db.Decimal(12, 2)   // [P3-03] what did not, and became credit; NULL on rows from before
   createdAt  DateTime        @default(now())
 
   @@index([paymentId])
@@ -743,8 +777,18 @@ model StudentCredit {
   reason          String?
   createdAt       DateTime  @default(now())
   lastAppliedAt   DateTime?
+  // [P3-04] A credit is claimed, never overwritten (X-18).
+  paymentId       String?                         // the payment that made it; sourcePaymentId stays as text
+  payment         Payment?  @relation(fields: [paymentId], references: [id], onDelete: Restrict)
+  status          StudentCreditStatus @default(OPEN)
+  refundedAmount  Decimal   @default(0) @db.Decimal(12, 2)
+  version         Int       @default(0)
+  applications    CreditApplication[]
 
+  refunds Refund[]   // [P3-07]
   @@index([studentId])
+  @@index([paymentId])
+  @@index([studentId, status])
   @@map("student_credits")
 }
 
@@ -759,10 +803,38 @@ model Payment {
   receiptKey   String?       // R2 object key for generated PDF receipt
   recordedByUid String
   notes        String?
-  paidAt       DateTime      @default(now())
+  paidAt       DateTime      @default(now())   // the business date: the day the money arrived
   allocations  PaymentAllocation[]
+  studentCredits StudentCredit[]                 // [P3-04]
+  reversalRequests PaymentReversalRequest[]       // [P3-06]
+  // [P3-03] Payment v2. All optional or defaulted so payments from before stay valid; the unique indexes on
+  // paymentNumber, (referenceNamespace, referenceNormalized) and idempotencyKey are partial and live in the migration.
+  paymentNumber         String?       // PMT-YYYY-000000 (UQ-07)
+  financialAccountId    String?
+  financialAccount      FinancialAccount? @relation(fields: [financialAccountId], references: [id], onDelete: Restrict)
+  creditAmount          Decimal       @default(0) @db.Decimal(12, 2)   // the part that became student credit
+  referenceNormalized   String?       // reference upper-cased, separators removed
+  referenceNamespace    String?       // where the reference must be unique (UQ-08)
+  methodDetails         Json?
+  payerName             String?
+  status                PaymentStatus @default(RECORDED)
+  verificationStatus    PaymentVerificationStatus @default(UNVERIFIED)
+  recordedAt            DateTime      @default(now())   // when it was keyed; paidAt is when the money arrived
+  reversedAt            DateTime?
+  reversedByUid         String?
+  reversalReason        String?
+  reversalApprovedByUid String?
+  idempotencyKey        String?
 
+  refunds Refund[]   // [P3-07]
+  // [P3-10] Receipt: its own number (partial unique index in the migration), what it prints for the account, and the stamped copy for a reversed payment.
+  receiptNumber        String?
+  receiptAccountName   String?
+  receiptAccountLast4  String?
+  reversedReceiptKey   String?
   @@index([invoiceId])
+  @@index([financialAccountId, paidAt])
+  @@index([status])
   @@map("payments")
 }
 
@@ -976,8 +1048,27 @@ model Scholarship {
   sponsorType  SponsorType?     // who pays / awards it; null for scholarships recorded before this field
   sponsorName  String?          // e.g. "CDSS Bursary", "Catholic Diocese of Mzuzu"
   createdAt    DateTime         @default(now())
+  // [P3-08] Approval and funding. Awards that existed before are APPROVED and school-funded.
+  fundingType    ScholarshipFunding  @default(SCHOOL)
+  sponsorId      String?
+  sponsor        Sponsor?            @relation(fields: [sponsorId], references: [id], onDelete: Restrict)
+  approvalStatus ScholarshipApproval @default(APPROVED)
+  createdByUid   String?
+  submittedAt    DateTime?
+  approvedByUid  String?
+  approvedAt     DateTime?
+  rejectedByUid  String?
+  rejectedAt     DateTime?
+  decisionNotes  String?
+  endsAt         DateTime?
+  version        Int                 @default(0)
+  student        Student             @relation(fields: [studentId], references: [id], onDelete: Restrict)
+  invoices       Invoice[]
+  sponsorCharges SponsorCharge[]
 
   @@index([studentId])
+  @@index([sponsorId])
+  @@index([approvalStatus])
   @@map("scholarships")
 }
 
@@ -1016,6 +1107,8 @@ model Installment {
   amount    Decimal         @db.Decimal(12, 2)
   paidAt    DateTime?
   status    InstallmentStatus @default(PENDING)
+  paidAmount  Decimal         @default(0) @db.Decimal(12, 2) // [P3-09] how much of `amount` has been paid
+  allocations InstallmentAllocation[] // [P3-09]
 
   @@index([planId])
   @@map("installments")
@@ -1025,6 +1118,7 @@ enum InstallmentStatus {
   PENDING  
   PAID  
   OVERDUE 
+  PARTIAL // [P3-09]
   }
 
 // ─── LIBRARY FINE  ───────────────────────────────────────
@@ -1253,7 +1347,10 @@ model FinancialAccount {
   createdAt              DateTime                 @default(now())
   updatedAt              DateTime                 @updatedAt
   revisions              FinancialAccountRevision[]
+  payments               Payment[]                // [P3-03]
 
+  refunds Refund[]   // [P3-07]
+  sponsorPayments   SponsorPayment[]   // [P3-08]
   @@index([category, status])
   @@index([status])
   @@index([settlementAccountId])
@@ -1356,6 +1453,9 @@ enum FinancialSourceType {
   PAYROLL_RUN
   LIBRARY_FINE
   OPENING_BALANCE // [P2-06]
+  CREDIT_APPLICATION // [P3-04]
+  REFUND             // [P3-07]
+  SPONSOR_PAYMENT    // [P3-08]
 }
 
 enum PartyType {
@@ -4113,4 +4213,312 @@ model GuardianAccessLog {
   @@index([studentId, createdAt])
   @@index([createdAt])
   @@map("guardian_access_logs")
+}
+
+// ═══════════════════════════════════════════════════════════════════════════════════════════════════════════════
+// [P3] Receivables: accrual, payments v2, credits, refunds, sponsors (Finance Hardening Plan, phase P3).
+// Everything P3 adds that is a new model or enum is in this one block, at the end of the file.
+// Changes to models that already existed (Invoice, InvoiceLineItem, Payment, ...) are in those models, each marked "[P3-nn]".
+// ═══════════════════════════════════════════════════════════════════════════════════════════════════════════════
+
+/// [P3-01] Where an invoice stands in the ledger. NOT_POSTED = raised before the accrual posting existed.
+enum RecognitionStatus {
+  NOT_POSTED
+  POSTED
+  DEFERRED
+}
+
+/// [P3-01] What an invoice line is.
+enum InvoiceLineKind {
+  FEE
+  LATE_PENALTY
+  ADJUSTMENT
+}
+
+/// [P3-03] Whether a payment stands or has been reversed (Part 3 §8.3).
+enum PaymentStatus {
+  RECORDED
+  REVERSED
+}
+
+/// [P3-03] Whether a payment has been matched to a bank or mobile-money statement line.
+enum PaymentVerificationStatus {
+  UNVERIFIED
+  MATCHED
+  DISPUTED
+}
+
+/// [P3-04] Whether a student credit can still be used.
+enum StudentCreditStatus {
+  OPEN
+  EXHAUSTED
+  REFUNDED
+  REVERSED
+}
+
+/// [P3-04] One use of one student credit on one invoice (PR-04). The credit's `amount` went down by this much, the invoice's
+/// `paidAmount` went up by it. `appliedByUid` is null when it happened automatically as the invoice was made.
+model CreditApplication {
+  id            String    @id @default(cuid())
+  creditId      String
+  credit        StudentCredit @relation(fields: [creditId], references: [id], onDelete: Restrict)
+  invoiceId     String
+  invoice       Invoice   @relation(fields: [invoiceId], references: [id], onDelete: Restrict)
+  amount        Decimal   @db.Decimal(12, 2)
+  appliedByUid  String?
+  appliedAt     DateTime  @default(now())
+  reversedAt    DateTime?
+  reversedByUid String?
+  lines         CreditApplicationLine[]
+
+  @@index([creditId])
+  @@index([invoiceId])
+  @@map("credit_applications")
+}
+
+/// [P3-04] How one credit application was spread over the invoice's fees.
+model CreditApplicationLine {
+  id                  String   @id @default(cuid())
+  creditApplicationId String
+  creditApplication   CreditApplication @relation(fields: [creditApplicationId], references: [id], onDelete: Restrict)
+  lineItemId          String
+  lineItem            InvoiceLineItem @relation(fields: [lineItemId], references: [id], onDelete: Restrict)
+  amount              Decimal  @db.Decimal(12, 2)
+
+  @@index([creditApplicationId])
+  @@index([lineItemId])
+  @@map("credit_application_lines")
+}
+
+/// [P3-06] Where a request to reverse, void or reduce something stands. Decided once, by a different person.
+enum AdjustmentRequestStatus {
+  REQUESTED
+  APPROVED
+  REJECTED
+  CANCELLED
+}
+
+/// [P3-06] What an invoice adjustment request asks for.
+enum InvoiceAdjustmentKind {
+  VOID
+  CREDIT_NOTE
+}
+
+/// [P3-06] A request to reverse a recorded payment (Part 4 §3.2). One open request per payment (partial unique index).
+model PaymentReversalRequest {
+  id                    String                  @id @default(cuid())
+  paymentId             String
+  payment               Payment                 @relation(fields: [paymentId], references: [id], onDelete: Restrict)
+  status                AdjustmentRequestStatus @default(REQUESTED)
+  reason                String
+  requestedByUid        String
+  requestedAt           DateTime                @default(now())
+  decidedByUid          String?
+  decidedAt             DateTime?
+  decisionNotes         String?
+  reversalTransactionId String?                 // the register row of the reversal, once approved
+
+  @@index([paymentId])
+  @@index([status])
+  @@map("payment_reversal_requests")
+}
+
+/// [P3-06] A request to void an invoice, or to reduce one fee on it with a credit note (Part 4 §2.6).
+model InvoiceAdjustmentRequest {
+  id               String                  @id @default(cuid())
+  invoiceId        String
+  invoice          Invoice                 @relation(fields: [invoiceId], references: [id], onDelete: Restrict)
+  kind             InvoiceAdjustmentKind
+  lineItemId       String?                 // credit note: the fee being reduced
+  lineItem         InvoiceLineItem?        @relation(fields: [lineItemId], references: [id], onDelete: Restrict)
+  amount           Decimal?                @db.Decimal(12, 2) // credit note: how much
+  status           AdjustmentRequestStatus @default(REQUESTED)
+  reason           String
+  requestedByUid   String
+  requestedAt      DateTime                @default(now())
+  decidedByUid     String?
+  decidedAt        DateTime?
+  decisionNotes    String?
+  resultLineItemId String?                 // credit note: the negative line it created
+  transactionId    String?                 // the register row it posted
+
+  @@index([invoiceId])
+  @@index([status])
+  @@map("invoice_adjustment_requests")
+}
+
+/// [P3-07] Where a refund stands (SM-15). Approval claims the credit; paying moves the money.
+enum RefundStatus {
+  REQUESTED
+  APPROVED
+  PAID
+  REJECTED
+  CANCELLED
+}
+
+/// [P3-07] What a refund is paid out of. PAYMENT_REVERSAL is reserved: see decision I-140.
+enum RefundSource {
+  CREDIT
+  PAYMENT_REVERSAL
+}
+
+/// [P3-07] Money handed back to a student or guardian out of their credit (Part 4 §4.2, PR-05).
+/// Three different people: whoever asks, whoever approves, whoever pays (approver is never the requester or the payer).
+model Refund {
+  id                    String          @id @default(cuid())
+  refundNumber          String          @unique   // RFD-YYYY-00000
+  studentId             String
+  student               Student         @relation(fields: [studentId], references: [id], onDelete: Restrict)
+  source                RefundSource    @default(CREDIT)
+  studentCreditId       String?
+  studentCredit         StudentCredit?  @relation(fields: [studentCreditId], references: [id], onDelete: Restrict)
+  paymentId             String?
+  payment               Payment?        @relation(fields: [paymentId], references: [id], onDelete: Restrict)
+  amount                Decimal         @db.Decimal(12, 2)
+  method                PaymentMethod
+  financialAccountId    String
+  financialAccount      FinancialAccount @relation(fields: [financialAccountId], references: [id], onDelete: Restrict)
+  reference             String?                    // required to pay unless cash
+  reason                String
+  status                RefundStatus    @default(REQUESTED)
+  requestedByUid        String
+  requestedAt           DateTime        @default(now())
+  approvedByUid         String?
+  approvedAt            DateTime?
+  paidByUid             String?
+  paidAt                DateTime?
+  decidedByUid          String?                    // who rejected or withdrew it
+  decidedAt             DateTime?
+  decisionNotes         String?
+  approvalTransactionId String?
+  paymentTransactionId  String?
+  version               Int             @default(0)
+
+  @@index([studentId])
+  @@index([status])
+  @@index([studentCreditId])
+  @@index([financialAccountId])
+  @@map("refunds")
+}
+
+/// [P3-08] Who carries an award: the school gives the revenue up, or a sponsor owes it.
+enum ScholarshipFunding {
+  SCHOOL
+  SPONSOR
+}
+
+/// [P3-08] SM-21. Only an APPROVED award reaches an invoice. Awards from before this existed are APPROVED.
+enum ScholarshipApproval {
+  DRAFT
+  PENDING
+  APPROVED
+  REJECTED
+}
+
+/// [P3-08] Where a sponsor's debt for one invoice stands. VOID when the invoice is voided before anything was paid on it.
+enum SponsorChargeStatus {
+  OPEN
+  PARTIAL
+  PAID
+  VOID
+}
+
+/// [P3-08] An organisation or person that pays school fees for students (Part 3 §8.8).
+model Sponsor {
+  id           String      @id @default(cuid())
+  name         String                           // unique ignoring case and spacing (index in the migration)
+  type         SponsorType @default(OTHER)
+  contactName  String?
+  contactPhone String?
+  contactEmail String?
+  notes        String?
+  isActive     Boolean     @default(true)
+  createdByUid String?
+  createdAt    DateTime    @default(now())
+  version      Int         @default(0)
+  scholarships Scholarship[]
+  charges      SponsorCharge[]
+  payments     SponsorPayment[]
+
+  @@map("sponsors")
+}
+
+/// [P3-08] What a sponsor owes for one invoice: the sponsor-funded part of its discount (INV-25). One per invoice.
+model SponsorCharge {
+  id            String              @id @default(cuid())
+  sponsorId     String
+  sponsor       Sponsor             @relation(fields: [sponsorId], references: [id], onDelete: Restrict)
+  scholarshipId String
+  scholarship   Scholarship         @relation(fields: [scholarshipId], references: [id], onDelete: Restrict)
+  invoiceId     String              @unique
+  invoice       Invoice             @relation(fields: [invoiceId], references: [id], onDelete: Restrict)
+  studentId     String
+  student       Student             @relation(fields: [studentId], references: [id], onDelete: Restrict)
+  amount        Decimal             @db.Decimal(12, 2)
+  paidAmount    Decimal             @default(0) @db.Decimal(12, 2)
+  status        SponsorChargeStatus @default(OPEN)
+  createdAt     DateTime            @default(now())
+  voidedAt      DateTime?
+  version       Int                 @default(0)
+  allocations   SponsorPaymentAllocation[]
+
+  @@index([sponsorId, status])
+  @@index([scholarshipId])
+  @@index([studentId])
+  @@map("sponsor_charges")
+}
+
+/// [P3-08] Money a sponsor sent (PR-10). What it does not settle sits in the sponsor-advance liability.
+model SponsorPayment {
+  id                 String           @id @default(cuid())
+  paymentNumber      String           @unique   // SPN-YYYY-00000
+  sponsorId          String
+  sponsor            Sponsor          @relation(fields: [sponsorId], references: [id], onDelete: Restrict)
+  amount             Decimal          @db.Decimal(12, 2)
+  allocatedAmount    Decimal          @default(0) @db.Decimal(12, 2)
+  method             PaymentMethod
+  financialAccountId String
+  financialAccount   FinancialAccount @relation(fields: [financialAccountId], references: [id], onDelete: Restrict)
+  reference          String?
+  paidAt             DateTime
+  receivedByUid      String
+  notes              String?
+  transactionId      String?
+  createdAt          DateTime         @default(now())
+  allocations        SponsorPaymentAllocation[]
+
+  @@index([sponsorId])
+  @@index([financialAccountId])
+  @@map("sponsor_payments")
+}
+
+/// [P3-08] Which charge a sponsor payment settled, and by how much.
+model SponsorPaymentAllocation {
+  id        String         @id @default(cuid())
+  paymentId String
+  payment   SponsorPayment @relation(fields: [paymentId], references: [id], onDelete: Restrict)
+  chargeId  String
+  charge    SponsorCharge  @relation(fields: [chargeId], references: [id], onDelete: Restrict)
+  amount    Decimal        @db.Decimal(12, 2)
+  createdAt DateTime       @default(now())
+
+  @@unique([paymentId, chargeId])
+  @@index([chargeId])
+  @@map("sponsor_payment_allocations")
+}
+
+// [P3-09] Which payment (or credit application) paid how much of which instalment. A reversal sets reversedAt; rows are never deleted.
+model InstallmentAllocation {
+  id                  String   @id @default(cuid())
+  installmentId       String
+  installment         Installment @relation(fields: [installmentId], references: [id], onDelete: Restrict)
+  paymentId           String?
+  creditApplicationId String?
+  amount              Decimal  @db.Decimal(12, 2)
+  allocatedAt         DateTime @default(now())
+  reversedAt          DateTime?
+
+  @@index([paymentId])
+  @@index([creditApplicationId])
+  @@map("installment_allocations")
 }

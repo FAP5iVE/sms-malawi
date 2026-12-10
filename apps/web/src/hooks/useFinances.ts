@@ -17,11 +17,11 @@
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import type {
   ApiFinanceSummary, ApiInvoice, ApiExpense, ApiScholarship, ApiDebtsSummary,
-  ApiStudentCredit, ApiFeeStructure, ApiStudentFeeCommitment, ApiBulkInvoiceResult,
+  ApiStudentCredit, ApiRefund, ApiStudentRefund, ApiSponsor, ApiSponsorStatement, ApiInstallmentPlan, ApiFeeStructure, ApiStudentFeeCommitment, ApiBulkInvoiceResult,
   ApiStudentBillingStandingResponse, ApiPostingExceptionList,
 } from '@shared/types/api'
 import type {
-  RecordPaymentInput, CreateExpenseInput, CreateBudgetInput,
+  RecordPaymentInput, RecordPaymentV2Input, CreateExpenseInput, CreateBudgetInput,
   CreateFeeStructureInput, UpdateFeeStructureInput, GenerateInvoiceInput,
   AddInvoiceLineItemInput, CreateStudentFeeCommitmentInput,
   UpdateStudentFeeCommitmentInput, BulkGenerateInvoicesInput,
@@ -148,7 +148,7 @@ export function useRecordPayment() {
     meta: { successMessage: 'Payment recorded', failureTitle: 'Could not record payment', affectsRisk: true },   // refreshes student risk badges (see QueryProvider)
     // [P1-06] One idempotency key per payment attempt, kept until the server confirms it: sending the same payment
     // again (lost connection, double click, reload) returns the first result instead of recording a second one.
-    mutationFn: async (data: RecordPaymentInput) => {
+    mutationFn: async (data: RecordPaymentInput | RecordPaymentV2Input) => {
       const slot = `payment:${data.invoiceId}`
       try {
         let replayed = false
@@ -428,6 +428,14 @@ export function useStudentCredits(studentId: string, enabled = true) {
     enabled: enabled && !!studentId,
   })
 }
+// [P3-10] The student's own refunds (newest 20), shown on the statement.
+export function useStudentRefunds(studentId: string, enabled = true) {
+  return useQuery({
+    queryKey: ['finances', 'credits', studentId, 'refunds'] as const,
+    queryFn: () => apiFetch<ApiStudentRefund[]>(`/finances/credits/${studentId}/refunds`),
+    enabled: enabled && !!studentId,
+  })
+}
 export function useCreateFeeStructure() {
   const qc = useQueryClient()
   return useMutation({
@@ -545,6 +553,75 @@ export function useAddInvoiceLineItem() {
   })
 }
 
+// [P3-04] Pay an open invoice from the student's credit by hand (finance.applyCredit; PR-04).
+export function useApplyCredit() {
+  const qc = useQueryClient()
+  return useMutation({
+    meta: { successMessage: 'Credit applied', failureTitle: 'Could not apply credit', affectsRisk: true },
+    mutationFn: ({ invoiceId, amount }: { invoiceId: string; amount?: number }) =>
+      apiAction<{ applied: number; balance: number; invoice: ApiInvoice }>(
+        `apply-credit:${invoiceId}`,
+        `/finances/invoices/${invoiceId}/apply-credit`,
+        { method: 'POST', body: JSON.stringify(amount === undefined ? {} : { amount }) },
+      ),
+    onSuccess: async (_result, variables) => {
+      await Promise.all([
+        qc.invalidateQueries({ queryKey: queryKeys.finances.invoice(variables.invoiceId) }),
+        qc.invalidateQueries({ queryKey: queryKeys.finances.all() }),
+      ])
+    },
+  })
+}
+
+// [P3-06] Ask to reverse a payment, void an invoice or reduce one fee. The decision is made in the Approvals hub.
+function useAdjustmentRequest<V>(opts: {
+  key: (v: V) => string
+  path: (v: V) => string
+  body: (v: V) => unknown
+  success: string
+  failure: string
+}) {
+  const qc = useQueryClient()
+  return useMutation({
+    meta: { successMessage: opts.success, failureTitle: opts.failure },
+    mutationFn: (v: V) =>
+      apiAction<{ id: string }>(opts.key(v), opts.path(v), { method: 'POST', body: JSON.stringify(opts.body(v)) }),
+    onSuccess: async () => {
+      await Promise.all([
+        qc.invalidateQueries({ queryKey: queryKeys.finances.all() }),
+        qc.invalidateQueries({ queryKey: queryKeys.approvals.all }),
+      ])
+    },
+  })
+}
+
+export const useRequestPaymentReversal = () =>
+  useAdjustmentRequest<{ paymentId: string; reason: string }>({
+    key: (v) => `payment-reversal:${v.paymentId}`,
+    path: (v) => `/finances/payments/${v.paymentId}/reversal-requests`,
+    body: (v) => ({ reason: v.reason }),
+    success: 'Reversal sent for approval',
+    failure: 'Could not request the reversal',
+  })
+
+export const useRequestInvoiceVoid = () =>
+  useAdjustmentRequest<{ invoiceId: string; reason: string }>({
+    key: (v) => `invoice-void:${v.invoiceId}`,
+    path: (v) => `/finances/invoices/${v.invoiceId}/void-requests`,
+    body: (v) => ({ reason: v.reason }),
+    success: 'Void sent for approval',
+    failure: 'Could not request the void',
+  })
+
+export const useRequestCreditNote = () =>
+  useAdjustmentRequest<{ invoiceId: string; lineItemId: string; amount: number; reason: string }>({
+    key: (v) => `credit-note:${v.invoiceId}:${v.lineItemId}`,
+    path: (v) => `/finances/invoices/${v.invoiceId}/credit-notes`,
+    body: (v) => ({ lineItemId: v.lineItemId, amount: v.amount, reason: v.reason }),
+    success: 'Credit note sent for approval',
+    failure: 'Could not request the credit note',
+  })
+
 // [NEW] Bulk Invoice Generator's batch run — see
 // bulkInvoiceService.bulkGenerateInvoices(). Call with `dryRun: true` for
 // the "PRE-EXECUTION DRY RUN ROSTER" preview (nothing is created; the
@@ -571,5 +648,206 @@ export function useBulkGenerateInvoices() {
         qc.invalidateQueries({ queryKey: queryKeys.finances.all() })
       }
     },
+  })
+}
+
+// ─── [P3-07] Refunds of student credit ───────────────────────────────────────
+
+const refundKeys = { all: ['finances', 'refunds'] as const, student: (id: string) => ['finances', 'refunds', id] as const }
+
+export function useRefunds(studentId?: string, enabled = true) {
+  return useQuery({
+    queryKey: studentId ? refundKeys.student(studentId) : refundKeys.all,
+    queryFn: () => apiFetch<ApiRefund[]>(`/finances/refunds${studentId ? `?studentId=${encodeURIComponent(studentId)}` : ''}`),
+    enabled,
+  })
+}
+
+function useRefundMutation<V>(opts: {
+  key: (v: V) => string
+  path: (v: V) => string
+  body: (v: V) => unknown
+  success: string
+  failure: string
+}) {
+  const qc = useQueryClient()
+  return useMutation({
+    meta: { successMessage: opts.success, failureTitle: opts.failure, affectsRisk: true },
+    mutationFn: (v: V) => apiAction<ApiRefund>(opts.key(v), opts.path(v), { method: 'POST', body: JSON.stringify(opts.body(v)) }),
+    onSuccess: async () => {
+      await Promise.all([
+        qc.invalidateQueries({ queryKey: refundKeys.all }),
+        qc.invalidateQueries({ queryKey: ['finances', 'credits'] }),
+        qc.invalidateQueries({ queryKey: queryKeys.approvals.all }),
+        qc.invalidateQueries({ queryKey: queryKeys.finances.all() }),
+      ])
+    },
+  })
+}
+
+export const useRequestRefund = () =>
+  useRefundMutation<{ studentCreditId: string; amount: number; method: string; financialAccountId: string; reason: string }>({
+    key: (v) => `refund-request:${v.studentCreditId}`,
+    path: () => '/finances/refunds',
+    body: (v) => v,
+    success: 'Refund sent for approval',
+    failure: 'Could not request the refund',
+  })
+
+export const useApproveRefund = () =>
+  useRefundMutation<{ id: string; notes?: string }>({
+    key: (v) => `refund-approve:${v.id}`,
+    path: (v) => `/finances/refunds/${v.id}/approve`,
+    body: (v) => (v.notes ? { notes: v.notes } : {}),
+    success: 'Refund approved',
+    failure: 'Could not approve the refund',
+  })
+
+export const useRejectRefund = () =>
+  useRefundMutation<{ id: string; notes: string }>({
+    key: (v) => `refund-reject:${v.id}`,
+    path: (v) => `/finances/refunds/${v.id}/reject`,
+    body: (v) => ({ notes: v.notes }),
+    success: 'Refund rejected',
+    failure: 'Could not reject the refund',
+  })
+
+export const useCancelRefund = () =>
+  useRefundMutation<{ id: string }>({
+    key: (v) => `refund-cancel:${v.id}`,
+    path: (v) => `/finances/refunds/${v.id}/cancel`,
+    body: () => ({}),
+    success: 'Refund request withdrawn',
+    failure: 'Could not withdraw the refund request',
+  })
+
+export const usePayRefund = () =>
+  useRefundMutation<{ id: string; reference?: string; paidAt?: string; financialAccountId?: string; method?: string }>({
+    key: (v) => `refund-pay:${v.id}`,
+    path: (v) => `/finances/refunds/${v.id}/pay`,
+    body: ({ id: _id, ...rest }) => rest,
+    success: 'Refund paid',
+    failure: 'Could not record the refund payment',
+  })
+
+// ─── [P3-08] Scholarship approval and sponsors ───────────────────────────────
+
+const sponsorKeys = { all: ['finances', 'sponsors'] as const, one: (id: string) => ['finances', 'sponsors', id] as const }
+
+/** One award step: submit, approve, reject, withdraw or end. A reason travels as `notes` (reject) or `reason` (end). */
+export function useScholarshipAction() {
+  const qc = useQueryClient()
+  return useMutation({
+    meta: { failureTitle: 'Could not update the award', affectsRisk: true },
+    mutationFn: (v: { id: string; action: 'submit' | 'approve' | 'reject' | 'withdraw' | 'end'; notes?: string; reason?: string }) =>
+      apiFetch<ApiScholarship>(`/finances/scholarships/${v.id}/${v.action}`, {
+        method: 'POST',
+        body: JSON.stringify(v.reason ? { reason: v.reason } : v.notes ? { notes: v.notes } : {}),
+      }),
+    onSuccess: async () => {
+      await Promise.all([
+        qc.invalidateQueries({ queryKey: queryKeys.finances.scholarships() }),
+        qc.invalidateQueries({ queryKey: queryKeys.approvals.all }),
+      ])
+    },
+  })
+}
+
+export function useUploadScholarshipAgreement() {
+  const qc = useQueryClient()
+  return useMutation({
+    meta: { successMessage: 'Agreement saved', failureTitle: 'Could not save the agreement' },
+    mutationFn: (v: { id: string; file: File }) => {
+      const body = new FormData()
+      body.append('file', v.file)
+      return apiFetch<{ id: string; fileName: string }>(`/finances/scholarships/${v.id}/agreement`, { method: 'POST', body })
+    },
+    onSuccess: () => qc.invalidateQueries({ queryKey: queryKeys.finances.scholarships() }),
+  })
+}
+
+export function useSponsors(enabled = true) {
+  return useQuery({ queryKey: sponsorKeys.all, enabled, queryFn: () => apiFetch<ApiSponsor[]>('/finances/sponsors') })
+}
+
+export function useSponsorStatement(id: string | null) {
+  return useQuery({
+    queryKey: id ? sponsorKeys.one(id) : sponsorKeys.all,
+    enabled: !!id,
+    queryFn: () => apiFetch<ApiSponsorStatement>(`/finances/sponsors/${id}`),
+  })
+}
+
+export function useSaveSponsor() {
+  const qc = useQueryClient()
+  return useMutation({
+    meta: { successMessage: 'Sponsor saved', failureTitle: 'Could not save the sponsor' },
+    mutationFn: (v: { id?: string; data: Record<string, unknown> }) =>
+      apiFetch<ApiSponsor>(v.id ? `/finances/sponsors/${v.id}` : '/finances/sponsors', {
+        method: v.id ? 'PATCH' : 'POST', body: JSON.stringify(v.data),
+      }),
+    onSuccess: () => qc.invalidateQueries({ queryKey: sponsorKeys.all }),
+  })
+}
+
+function useSponsorMoney<V>(opts: { key: (v: V) => string; path: (v: V) => string; body: (v: V) => unknown; success: string; failure: string }) {
+  const qc = useQueryClient()
+  return useMutation({
+    meta: { successMessage: opts.success, failureTitle: opts.failure, affectsRisk: true },
+    mutationFn: (v: V) => apiAction<unknown>(opts.key(v), opts.path(v), { method: 'POST', body: JSON.stringify(opts.body(v)) }),
+    onSuccess: async () => {
+      await Promise.all([
+        qc.invalidateQueries({ queryKey: sponsorKeys.all }),
+        qc.invalidateQueries({ queryKey: queryKeys.finances.all() }),
+      ])
+    },
+  })
+}
+
+export const useRecordSponsorPayment = () =>
+  useSponsorMoney<{ sponsorId: string; amount: number; method: string; financialAccountId: string; reference?: string; paidAt?: string; notes?: string }>({
+    key: (v) => `sponsor-payment:${v.sponsorId}`,
+    path: (v) => `/finances/sponsors/${v.sponsorId}/payments`,
+    body: ({ sponsorId: _id, ...rest }) => rest,
+    success: 'Sponsor payment recorded',
+    failure: 'Could not record the sponsor payment',
+  })
+
+export const useAllocateSponsorPayment = () =>
+  useSponsorMoney<{ paymentId: string; allocations: Array<{ chargeId: string; amount: number }> }>({
+    key: (v) => `sponsor-allocate:${v.paymentId}`,
+    path: (v) => `/finances/sponsor-payments/${v.paymentId}/allocate`,
+    body: (v) => ({ allocations: v.allocations }),
+    success: 'Sponsor money allocated',
+    failure: 'Could not allocate the sponsor money',
+  })
+
+// ─── [P3-09] Instalment plans ────────────────────────────────────────────────
+
+const installmentKey = (invoiceId: string) => ['finances', 'installments', invoiceId] as const
+
+/** The plan on one invoice, or null when it has none. Loads only when asked to (`enabled`). */
+export function useInstallmentPlan(invoiceId: string, enabled: boolean) {
+  return useQuery({
+    queryKey: installmentKey(invoiceId),
+    enabled,
+    queryFn: async () => {
+      try {
+        return await apiFetch<ApiInstallmentPlan>(`/finances/invoices/${invoiceId}/installments`)
+      } catch (err) {
+        if (err instanceof ApiError && err.status === 404) return null
+        throw err
+      }
+    },
+  })
+}
+
+export function useCreateInstallmentPlan(invoiceId: string) {
+  const qc = useQueryClient()
+  return useMutation({
+    meta: { successMessage: 'Instalment plan created', failureTitle: 'Could not create the plan' },
+    mutationFn: (v: { frequency: 'MONTHLY' | 'TERM_WISE'; count: number; startDate: string }) =>
+      apiFetch<{ planId: string }>(`/finances/invoices/${invoiceId}/installments`, { method: 'POST', body: JSON.stringify(v) }),
+    onSuccess: () => qc.invalidateQueries({ queryKey: installmentKey(invoiceId) }),
   })
 }

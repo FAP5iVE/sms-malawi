@@ -145,6 +145,7 @@ export const ROUTE_HANDLER_POLICY: Readonly<Record<string, RouteHandlerPolicy>> 
   '/api/cron/fee-reminders': 'cron',
   '/api/cron/installment-check': 'cron',
   '/api/cron/late-penalties': 'cron',
+  '/api/cron/revenue-recognition': 'cron', // [P3-01]
   '/api/cron/overdue-library': 'cron',
   '/api/cron/risk-detection': 'cron',
   '/api/cron/scheduled-announcements': 'cron',

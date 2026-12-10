@@ -73,6 +73,9 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { useSearchParams, useRouter } from 'next/navigation'
 import { useAuthStore } from '@/store/authStore'
 import { usePermissions, useFinanceAccess } from '@/hooks/usePermissions'
+import { InstallmentPanel } from '@/components/finances/InstallmentPanel' // [P3-09]
+import { useReceivablesV2 } from '@/hooks/useReceivables'
+import { useSelectableAccounts } from '@/hooks/useFinancialAccounts'
 import { useStudents, useStudent } from '@/hooks/useStudents'
 import {
   useInvoices,
@@ -83,6 +86,10 @@ import {
   useFetchReceipt,
   useStudentBalance,
   useStudentCredits,
+  useApplyCredit,
+  useRequestPaymentReversal,
+  useRequestInvoiceVoid,
+  useRequestCreditNote,
   useStudentBillingStanding,
 } from '@/hooks/useFinances'
 import { ApiError } from '@/lib/api-client'
@@ -107,6 +114,7 @@ import {
 import { Modal, MODAL_BTN_SECONDARY } from '@/components/shared/Modal'
 import { StatusText } from '@/components/shared/StatusText'
 import { statusTone, statusWord } from '@/lib/hills/statusWord'
+import { derivedInvoiceStatus } from '@/lib/invoiceStatus'
 import { studentClassLabel } from '@/lib/hills/studentClass'
 import { ListPager } from '@/components/shared/ListPager'
 import { usePagedRows } from '@/lib/hills/usePagedRows'
@@ -149,6 +157,10 @@ const round2 = (n: number): number => Math.round(n * 100) / 100
 // ─────────────────────────────────────────────────────────────────────────
 // "STUDENTS TO BILL" LIST — ranking and filtering rules (pure functions)
 // ─────────────────────────────────────────────────────────────────────────
+
+/** [P3-05] Overdue is derived from the due date and balance, not stored (X-21). */
+const shownInvoiceStatus = (i: { status: string; balance: number | string; dueDate?: string | Date | null }) =>
+  derivedInvoiceStatus({ status: i.status, balance: i.balance, dueDate: i.dueDate })
 
 type StandingFilter = 'ALL' | 'OVERDUE' | 'NOT_YET_DUE' | 'NOT_BILLED' | 'PAID_UP'
 type StandingSort = 'LONGEST_OVERDUE' | 'LARGEST_BALANCE' | 'NEWEST_DUE' | 'NAME'
@@ -446,6 +458,8 @@ function InvoiceEntryAllocation({ academicYear, term }: { academicYear: string; 
   // [P1-10] With finance.v2.permissions off these are the checks used before.
   const canRecordPayment = finance.offers('payment.record', can('finance.recordPayment'))
   const canGenerateInvoice = finance.offers('invoice.generate', can('finance.generateInvoice'))
+  // [P3-04] Pay the open invoice from the student's credit by hand (only with finance.v2.receivables on).
+  const canApplyCredit = finance.offers('credit.apply', can('finance.applyCredit'))
   const canBulkGenerate = finance.offers('invoice.bulkGenerate', can('finance.generateInvoice'))
 
   const [selectedStudentId, setSelectedStudentId] = useState<string | null>(
@@ -467,6 +481,22 @@ function InvoiceEntryAllocation({ academicYear, term }: { academicYear: string; 
   const [paymentMethod, setPaymentMethod] = useState<PaymentMethodValue>('BANK_TRANSFER')
   const [paymentReference, setPaymentReference] = useState('')
   const [paymentNotes, setPaymentNotes] = useState('')
+  // [P3-03] Payment v2 (finance.v2.receivables): the account that received the money, the day it arrived, who paid.
+  const receivablesV2 = useReceivablesV2() === true
+  const applyCredit = useApplyCredit()
+  const [chosenAccountId, setPaymentAccountId] = useState('')
+  const [paidOn, setPaidOn] = useState('')
+  const [payerName, setPayerName] = useState('')
+  const [duplicatePrompt, setDuplicatePrompt] = useState<string | null>(null)
+  const [duplicateConfirmed, setDuplicateConfirmed] = useState(false)
+  const receivingAccounts = useSelectableAccounts(receivablesV2 ? 'RECEIVE_STUDENT_PAYMENTS' : null, paymentMethod)
+  const accountChoices = useMemo(() => receivingAccounts.data ?? [], [receivingAccounts.data])
+  // One account for the method: it is chosen for the cashier. Several: they choose. A choice that no longer fits is ignored.
+  const paymentAccountId =
+    chosenAccountId && accountChoices.some((a) => a.id === chosenAccountId)
+      ? chosenAccountId
+      : accountChoices.length === 1 && accountChoices[0] ? accountChoices[0].id : ''
+  const referenceRequired = receivablesV2 && paymentMethod !== 'CASH'
   const [additionalDiscount, setAdditionalDiscount] = useState('')
 
   const [overpaymentPrompt, setOverpaymentPrompt] = useState<OverpaymentItem[] | null>(null)
@@ -711,6 +741,10 @@ function InvoiceEntryAllocation({ academicYear, term }: { academicYear: string; 
     setPaymentAmount('')
     setPaymentReference('')
     setPaymentNotes('')
+    setPaidOn('')
+    setPayerName('')
+    setDuplicatePrompt(null)
+    setDuplicateConfirmed(false)
     setAdditionalDiscount('')
     setSubmitError(null)
     setSuccessMessage(null)
@@ -781,7 +815,7 @@ function InvoiceEntryAllocation({ academicYear, term }: { academicYear: string; 
     )
   }
 
-  async function submit(confirmOverpayment = false) {
+  async function submit(confirmOverpayment = false, confirmPossibleDuplicate = false) {
     if (!selectedStudent || submitLockRef.current) return
     submitLockRef.current = true
     setSubmitError(null)
@@ -848,15 +882,35 @@ function InvoiceEntryAllocation({ academicYear, term }: { academicYear: string; 
           throw new Error('Allocate this payment to at least one fee before recording it.')
         }
 
-        await recordPayment.mutateAsync({
-          invoiceId,
-          amount,
-          method: paymentMethod,
-          reference: paymentReference.trim() || undefined,
-          notes: paymentNotes.trim() || undefined,
-          allocations,
-          confirmOverpayment,
-        })
+        if (receivablesV2) {
+          if (!paymentAccountId) throw new Error('Choose the account that received the money.')
+          if (referenceRequired && !paymentReference.trim()) {
+            throw new Error('Enter the reference of this payment (slip number or transaction ID).')
+          }
+          await recordPayment.mutateAsync({
+            invoiceId,
+            amount,
+            method: paymentMethod,
+            financialAccountId: paymentAccountId,
+            reference: paymentReference.trim() || undefined,
+            paidAt: paidOn || undefined,
+            payerName: payerName.trim() || undefined,
+            notes: paymentNotes.trim() || undefined,
+            allocations,
+            confirmOverpayment,
+            confirmPossibleDuplicate: confirmPossibleDuplicate || duplicateConfirmed,
+          })
+        } else {
+          await recordPayment.mutateAsync({
+            invoiceId,
+            amount,
+            method: paymentMethod,
+            reference: paymentReference.trim() || undefined,
+            notes: paymentNotes.trim() || undefined,
+            allocations,
+            confirmOverpayment,
+          })
+        }
       }
 
       // Credit actually created: only ever non-zero on the confirmed
@@ -871,9 +925,13 @@ function InvoiceEntryAllocation({ academicYear, term }: { academicYear: string; 
       // recorded twice.
       flowRef.current = null
       setOverpaymentPrompt(null)
+      setDuplicatePrompt(null)
+      setDuplicateConfirmed(false)
       setPaymentAmount('')
       setPaymentReference('')
       setPaymentNotes('')
+      setPaidOn('')
+      setPayerName('')
       setAdditionalDiscount('')
       setRows((prev) => prev.map((r) => ({ ...r, allocation: '' })))
       setSuccessMessage(
@@ -890,10 +948,14 @@ function InvoiceEntryAllocation({ academicYear, term }: { academicYear: string; 
     } catch (err) {
       const details =
         err instanceof ApiError && err.status === 409 && err.details && typeof err.details === 'object'
-          ? (err.details as { overpayments?: unknown })
+          ? (err.details as { overpayments?: unknown; code?: string; details?: { overpayments?: unknown } })
           : null
-      if (details && Array.isArray(details.overpayments)) {
-        setOverpaymentPrompt(details.overpayments as OverpaymentItem[])
+      // The old path answers { overpayments }; the v2 path answers { code, details: { overpayments } }.
+      const overpayments = details?.overpayments ?? details?.details?.overpayments
+      if (details && Array.isArray(overpayments)) {
+        setOverpaymentPrompt(overpayments as OverpaymentItem[])
+      } else if (details?.code === 'POSSIBLE_DUPLICATE' && err instanceof Error) {
+        setDuplicatePrompt(err.message)
       } else {
         setSubmitError(err instanceof Error ? err.message : 'Something went wrong recording this.')
       }
@@ -1038,7 +1100,7 @@ function InvoiceEntryAllocation({ academicYear, term }: { academicYear: string; 
               </div>
               {existingInvoice && (
                 <div className="flex items-center gap-2 text-sm">
-                  <StatusText tone={statusTone(existingInvoice.status)}>{statusWord(existingInvoice.status)}</StatusText>
+                  <StatusText tone={statusTone(shownInvoiceStatus(existingInvoice))}>{statusWord(shownInvoiceStatus(existingInvoice))}</StatusText>
                   <span className="text-muted">
                     Current balance:{' '}
                     <strong className="text-body tabular">
@@ -1046,6 +1108,24 @@ function InvoiceEntryAllocation({ academicYear, term }: { academicYear: string; 
                     </strong>
                   </span>
                 </div>
+              )}
+              {/* [P3-01] When the fees become revenue. Hidden for an invoice raised before the accrual posting existed. */}
+              {existingInvoice && existingInvoice.recognitionStatus && existingInvoice.recognitionStatus !== 'NOT_POSTED' && (
+                <p className="text-xs text-muted" data-testid="invoice-recognition">
+                  {existingInvoice.recognitionStatus === 'DEFERRED' && existingInvoice.recognitionDate
+                    ? `Fee income is held as deferred income until ${new Date(existingInvoice.recognitionDate).toLocaleDateString('en-GB', { day: 'numeric', month: 'long', year: 'numeric', timeZone: 'UTC' })}, when the term starts.`
+                    : 'Fee income recognised.'}
+                  {existingInvoice.creditApplied ? ` Credit used from the student's account: ${formatMWK(existingInvoice.creditApplied)}.` : ''}
+                </p>
+              )}
+              {receivablesV2 && canApplyCredit && existingInvoice && Number(existingInvoice.balance) > 0 && selectedStudent && (
+                <ApplyCreditRow
+                  studentId={selectedStudent.id}
+                  invoiceId={existingInvoice.id}
+                  balance={Number(existingInvoice.balance)}
+                  isPending={applyCredit.isPending}
+                  onApply={(amount) => applyCredit.mutate({ invoiceId: existingInvoice.id, amount })}
+                />
               )}
             </div>
 
@@ -1102,17 +1182,112 @@ function InvoiceEntryAllocation({ academicYear, term }: { academicYear: string; 
                 </div>
                 <div>
                   <label htmlFor="pay-ref" className="text-xs text-muted mb-1 block">
-                    Payment reference <span className="text-muted">(optional)</span>
+                    Payment reference{' '}
+                    <span className="text-muted">
+                      {referenceRequired ? '(slip number or transaction ID)' : '(optional)'}
+                    </span>
                   </label>
                   <input
                     id="pay-ref"
                     value={paymentReference}
                     onChange={(e) => setPaymentReference(e.target.value)}
                     disabled={isBusy}
+                    required={referenceRequired}
                     className="w-full border border-base rounded-lg px-3 py-2 text-sm bg-page min-h-11 disabled:opacity-60"
                   />
                 </div>
               </div>
+              {receivablesV2 && (
+                <div className="grid sm:grid-cols-3 gap-4" data-testid="payment-v2-fields">
+                  <div>
+                    <label htmlFor="pay-account" className="text-xs text-muted mb-1 block">
+                      Receiving account
+                    </label>
+                    <select
+                      id="pay-account"
+                      value={paymentAccountId}
+                      onChange={(e) => setPaymentAccountId(e.target.value)}
+                      disabled={isBusy || receivingAccounts.isLoading}
+                      className="w-full border border-base rounded-lg px-3 py-2 text-sm bg-page min-h-11 disabled:opacity-60"
+                    >
+                      <option value="">
+                        {receivingAccounts.isLoading ? 'Loading accounts…' : accountChoices.length === 0 ? 'No account takes this method' : 'Choose an account'}
+                      </option>
+                      {accountChoices.map((a) => (
+                        <option key={a.id} value={a.id}>
+                          {a.displayName}
+                          {a.accountNumberMasked ? ` ${a.accountNumberMasked}` : ''}
+                        </option>
+                      ))}
+                    </select>
+                    {!receivingAccounts.isLoading && accountChoices.length === 0 && (
+                      <p className="text-xs text-tone-coral mt-1">
+                        Add or activate a payment account for this method under Settings → Finance → Payment accounts.
+                      </p>
+                    )}
+                  </div>
+                  <div>
+                    <label htmlFor="pay-paid-on" className="text-xs text-muted mb-1 block">
+                      Paid on <span className="text-muted">(the day the money arrived)</span>
+                    </label>
+                    <input
+                      id="pay-paid-on"
+                      type="date"
+                      value={paidOn}
+                      max={new Date().toLocaleDateString('en-CA', { timeZone: 'Africa/Blantyre' })}
+                      onChange={(e) => setPaidOn(e.target.value)}
+                      disabled={isBusy}
+                      className="w-full border border-base rounded-lg px-3 py-2 text-sm bg-page min-h-11 disabled:opacity-60"
+                    />
+                    <p className="text-xs text-muted mt-1">Left empty, today.</p>
+                  </div>
+                  <div>
+                    <label htmlFor="pay-payer" className="text-xs text-muted mb-1 block">
+                      Paid by <span className="text-muted">(optional)</span>
+                    </label>
+                    <input
+                      id="pay-payer"
+                      value={payerName}
+                      onChange={(e) => setPayerName(e.target.value)}
+                      disabled={isBusy}
+                      maxLength={120}
+                      className="w-full border border-base rounded-lg px-3 py-2 text-sm bg-page min-h-11 disabled:opacity-60"
+                    />
+                  </div>
+                </div>
+              )}
+              {duplicatePrompt && (
+                <div
+                  role="alert"
+                  className="rounded-lg border border-amber-300 dark:border-amber-700/60 bg-amber-50 dark:bg-amber-950/20 px-3.5 py-3 space-y-2"
+                >
+                  <p className="flex items-start gap-1.5 text-sm text-amber-800 dark:text-amber-300">
+                    <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+                    {duplicatePrompt}
+                  </p>
+                  <div className="flex gap-2">
+                    <button
+                      type="button"
+                      disabled={isBusy}
+                      onClick={() => {
+                        setDuplicateConfirmed(true)
+                        setDuplicatePrompt(null)
+                        void submit(false, true)
+                      }}
+                      className="text-xs font-semibold text-tone-teal app-action disabled:opacity-40"
+                    >
+                      Record it anyway
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setDuplicatePrompt(null)}
+                      className="text-xs font-semibold text-muted app-action"
+                    >
+                      Cancel
+                    </button>
+                  </div>
+                </div>
+              )}
               <div>
                 <label htmlFor="pay-notes" className="text-xs text-muted mb-1 block">
                   Notes / remarks <span className="text-muted">(optional)</span>
@@ -1458,6 +1633,81 @@ function InvoiceEntryAllocation({ academicYear, term }: { academicYear: string; 
   )
 }
 
+/** [P3-04] "Use the student's credit on this invoice": shown only when the student has credit to use. */
+function ApplyCreditRow({
+  studentId, invoiceId, balance, isPending, onApply,
+}: {
+  studentId: string
+  invoiceId: string
+  balance: number
+  isPending: boolean
+  onApply: (amount?: number) => void
+}) {
+  const { data: credits = [] } = useStudentCredits(studentId)
+  const available = credits.reduce((sum, c) => sum + Number(c.amount), 0)
+  if (available <= 0) return null
+  const usable = Math.min(available, balance)
+  return (
+    <div className="flex items-center gap-3 flex-wrap text-sm" data-testid={`apply-credit-${invoiceId}`}>
+      <span className="text-muted">
+        Credit on the account: <strong className="text-body tabular">{formatMWK(available)}</strong>
+      </span>
+      <button
+        type="button"
+        disabled={isPending}
+        onClick={() => onApply()}
+        className="text-xs font-semibold text-tone-teal app-action disabled:opacity-40"
+      >
+        {isPending ? 'Applying…' : `Use ${formatMWK(usable)} of it on this invoice`}
+      </button>
+    </div>
+  )
+}
+
+/** [P3-06] A small inline form for asking to reverse, void or reduce something. The decision is made in Approvals. */
+function RequestForm({
+  title, submitLabel, isPending, onSubmit, onCancel, children, extraValid = true,
+}: {
+  title: string
+  submitLabel: string
+  isPending: boolean
+  onSubmit: (reason: string) => void
+  onCancel: () => void
+  children?: React.ReactNode
+  extraValid?: boolean
+}) {
+  const [reason, setReason] = useState('')
+  const valid = reason.trim().length >= 5 && extraValid
+  return (
+    <div className="mt-2 rounded-lg border border-base app-tint p-3 space-y-2 text-xs" data-testid="request-form">
+      <p className="font-semibold text-body">{title}</p>
+      {children}
+      <label className="block">
+        <span className="text-muted">Reason (at least 5 characters)</span>
+        <textarea
+          value={reason}
+          onChange={(e) => setReason(e.target.value)}
+          maxLength={500}
+          rows={2}
+          className="mt-1 w-full border border-base rounded-lg px-2.5 py-1.5 bg-surface text-body"
+        />
+      </label>
+      <p className="text-muted">A High Rank approver other than you decides this in Approvals.</p>
+      <div className="flex gap-3">
+        <button
+          type="button"
+          disabled={!valid || isPending}
+          onClick={() => onSubmit(reason.trim())}
+          className="font-semibold text-tone-teal app-action disabled:opacity-40"
+        >
+          {isPending ? 'Sending…' : submitLabel}
+        </button>
+        <button type="button" onClick={onCancel} className="text-muted app-action">Cancel</button>
+      </div>
+    </div>
+  )
+}
+
 // ─────────────────────────────────────────────────────────────────────────
 // FEE PAYMENT HISTORY — finance staff: every payment a student has made, across
 // all terms and years, with the invoice it settled, which fee lines it paid,
@@ -1472,6 +1722,18 @@ function StudentPaymentHistory({ studentId }: { studentId: string }) {
   const { data: credits = [] } = useStudentCredits(studentId)
   const fetchReceipt = useFetchReceipt()
   const [yearFilter, setYearFilter] = useState('all')
+  // [P3-06] Reversal, void and credit note requests (only with finance.v2.receivables on).
+  const receivablesV2 = useReceivablesV2() === true
+  const { can } = usePermissions()
+  const finance = useFinanceAccess()
+  const canRequestReversal = receivablesV2 && finance.offers('paymentReversal.request', can('finance.reversePayment'))
+  const canRequestAdjustment = receivablesV2 && finance.offers('invoiceAdjustment.request', can('finance.voidInvoice'))
+  const requestReversal = useRequestPaymentReversal()
+  const requestVoid = useRequestInvoiceVoid()
+  const requestCreditNote = useRequestCreditNote()
+  const [open, setOpen] = useState<{ kind: 'reversal' | 'void' | 'credit'; id: string } | null>(null)
+  const [noteLineId, setNoteLineId] = useState('')
+  const [noteAmount, setNoteAmount] = useState('')
 
   const invoices = useMemo(() => data?.invoices ?? [], [data?.invoices])
   const years = useMemo(
@@ -1545,6 +1807,14 @@ function StudentPaymentHistory({ studentId }: { studentId: string }) {
             ))}
           </div>
 
+          {/* [P3-09] Instalment plans, one per invoice that is not void. */}
+          {receivablesV2 && finance.offers('installment.view', true) && shownInvoices.map((inv) => (
+            <InstallmentPanel
+              key={inv.id} invoiceId={inv.id} invoiceNumber={inv.invoiceNumber} balance={Number(inv.balance)}
+              voided={inv.status === 'VOID'} canManage={finance.offers('installment.manage', true)}
+            />
+          ))}
+
           {payments.length === 0 ? (
             <p className="px-4 text-sm text-muted">No payments recorded{yearFilter === 'all' ? '' : ` for ${yearFilter}`}.</p>
           ) : (
@@ -1587,6 +1857,36 @@ function StudentPaymentHistory({ studentId }: { studentId: string }) {
                         {formatMWK(Number(p.amount))}
                       </td>
                       <td className="px-4 py-3 text-right">
+                        {p.status === 'REVERSED' && (
+                          <p className="text-xs text-status-danger mb-1" data-testid={`payment-reversed-${p.id}`}>
+                            Reversed{p.reversalReason ? `: ${p.reversalReason}` : ''}
+                          </p>
+                        )}
+                        {p.pendingReversal && (
+                          <p className="text-xs text-status-warning mb-1">Reversal waiting for approval</p>
+                        )}
+                        {canRequestReversal && p.paymentNumber && p.status !== 'REVERSED' && !p.pendingReversal && (
+                          <button
+                            type="button"
+                            onClick={() => setOpen({ kind: 'reversal', id: p.id })}
+                            className="block ml-auto mb-1 text-xs font-medium text-status-danger app-action whitespace-nowrap"
+                          >
+                            Request reversal
+                          </button>
+                        )}
+                        {open?.kind === 'reversal' && open.id === p.id && (
+                          <div className="text-left">
+                            <RequestForm
+                              title={`Reverse payment ${p.paymentNumber ?? ''} (${formatMWK(Number(p.amount))})`}
+                              submitLabel="Send for approval"
+                              isPending={requestReversal.isPending}
+                              onCancel={() => setOpen(null)}
+                              onSubmit={(reason) =>
+                                requestReversal.mutate({ paymentId: p.id, reason }, { onSuccess: () => setOpen(null) })
+                              }
+                            />
+                          </div>
+                        )}
                         {canViewReceipt && (
                           <button
                             type="button"
@@ -1616,8 +1916,84 @@ function StudentPaymentHistory({ studentId }: { studentId: string }) {
                   </span>
                   <span className="tabular">
                     {formatMWK(Number(inv.paidAmount))} of {formatMWK(Number(inv.totalAmount))}
-                    <StatusText tone={statusTone(inv.status)} className="ml-2">{statusWord(inv.status)}</StatusText>
+                    <StatusText tone={statusTone(shownInvoiceStatus(inv))} className="ml-2">{statusWord(shownInvoiceStatus(inv))}</StatusText>
                   </span>
+                  {(inv.pendingAdjustments ?? []).map((a) => (
+                    <span key={a.id} className="basis-full text-status-warning">
+                      {a.kind === 'VOID' ? 'Void' : `Credit note ${formatMWK(Number(a.amount ?? 0))}`} waiting for approval
+                    </span>
+                  ))}
+                  {inv.status === 'VOID' && inv.voidReason && (
+                    <span className="basis-full text-muted">Voided: {inv.voidReason}</span>
+                  )}
+                  {canRequestAdjustment && inv.status !== 'VOID' && (
+                    <span className="basis-full flex gap-4">
+                      {Number(inv.paidAmount) === 0 && !(inv.pendingAdjustments ?? []).some((a) => a.kind === 'VOID') && (
+                        <button type="button" onClick={() => setOpen({ kind: 'void', id: inv.id })} className="font-medium text-status-danger app-action">
+                          Request void
+                        </button>
+                      )}
+                      {Number(inv.balance) > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => { setNoteLineId(''); setNoteAmount(''); setOpen({ kind: 'credit', id: inv.id }) }}
+                          className="font-medium text-tone-teal app-action"
+                        >
+                          Request credit note
+                        </button>
+                      )}
+                    </span>
+                  )}
+                  {open?.kind === 'void' && open.id === inv.id && (
+                    <div className="basis-full">
+                      <RequestForm
+                        title={`Void invoice ${inv.invoiceNumber}`}
+                        submitLabel="Send for approval"
+                        isPending={requestVoid.isPending}
+                        onCancel={() => setOpen(null)}
+                        onSubmit={(reason) => requestVoid.mutate({ invoiceId: inv.id, reason }, { onSuccess: () => setOpen(null) })}
+                      />
+                    </div>
+                  )}
+                  {open?.kind === 'credit' && open.id === inv.id && (
+                    <div className="basis-full">
+                      <RequestForm
+                        title={`Credit note on invoice ${inv.invoiceNumber}`}
+                        submitLabel="Send for approval"
+                        isPending={requestCreditNote.isPending}
+                        extraValid={noteLineId !== '' && Number(noteAmount) > 0}
+                        onCancel={() => setOpen(null)}
+                        onSubmit={(reason) =>
+                          requestCreditNote.mutate(
+                            { invoiceId: inv.id, lineItemId: noteLineId, amount: Number(noteAmount), reason },
+                            { onSuccess: () => setOpen(null) },
+                          )
+                        }
+                      >
+                        <div className="flex gap-2 flex-wrap">
+                          <select
+                            value={noteLineId}
+                            onChange={(e) => setNoteLineId(e.target.value)}
+                            aria-label="Fee to reduce"
+                            className="border border-base rounded-lg px-2 py-1.5 bg-surface text-body"
+                          >
+                            <option value="">Choose the fee…</option>
+                            {inv.lineItems.filter((l) => Number(l.balance) > 0).map((l) => (
+                              <option key={l.id} value={l.id}>{l.feeName} (owes {formatMWK(Number(l.balance))})</option>
+                            ))}
+                          </select>
+                          <input
+                            type="number" min="0" step="0.01" inputMode="decimal"
+                            value={noteAmount}
+                            onChange={(e) => setNoteAmount(e.target.value)}
+                            aria-label="Credit note amount"
+                            placeholder="Amount"
+                            className="w-28 border border-base rounded-lg px-2 py-1.5 bg-surface text-body tabular"
+                          />
+                        </div>
+                      </RequestForm>
+                    </div>
+                  )}
                 </li>
               ))}
             </ul>

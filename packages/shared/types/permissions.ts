@@ -1850,6 +1850,26 @@ export const FINANCE_GATES = {
   'fineWaiver.list':       { permissions: ['finance.viewLibraryFines'], before: anyOf('library.waiveFine', 'finance.waiveFine') },
   'fineWaiver.requestForOthers': { permissions: ['library.requestFineWaiver'], before: anyOf('library.waiveFine', 'finance.waiveFine') },
   'fineWaiver.decide':     { permissions: ['finance.approveFineWaiver'], before: anyOf('library.waiveFine', 'finance.waiveFine') },
+
+  // [P3] Receivables: payments v2, credits, refunds, sponsors (Finance Hardening Plan, phase P3). New rows are added here, at the end.
+  'credit.apply':          { permissions: ['finance.applyCredit'], before: roles('admin', 'finance') },
+  // [P3-06] Reversing a payment, voiding an invoice, a credit note. Asking is Finance's; deciding is High Rank's, never the same person.
+  // A void and a credit note are decided under finance.approveReversal: finance.voidInvoice is held by the people who ask.
+  'paymentReversal.request': { permissions: ['finance.reversePayment'], before: roles('admin', 'high_rank', 'finance') },
+  'paymentReversal.approve': { permissions: ['finance.approveReversal'], before: roles('admin', 'high_rank') },
+  'invoiceAdjustment.request': { permissions: ['finance.voidInvoice'], before: roles('admin', 'high_rank', 'finance') },
+  'invoiceAdjustment.approve': { permissions: ['finance.approveReversal'], before: roles('admin', 'high_rank') },
+  // [P3-07] Refunds of student credit: Finance asks and pays, High Rank approves; nobody does two of the three on one refund (SoD-03).
+  'refund.view':    { permissions: ['finance.manageRefunds', 'finance.approveRefund', 'finance.payRefund'], before: roles('admin', 'high_rank', 'finance') },
+  'refund.request': { permissions: ['finance.manageRefunds'], before: roles('admin', 'finance') },
+  'refund.approve': { permissions: ['finance.approveRefund'], before: roles('admin', 'high_rank') },
+  'refund.pay':     { permissions: ['finance.payRefund'], before: roles('admin', 'finance') },
+  // [P3-08] Scholarships need a second person to approve; sponsors are the third party that pays for some of them.
+  'scholarship.submit':  { permissions: ['finance.manageScholarships'], before: roles('admin', 'finance') },
+  'scholarship.approve': { permissions: ['finance.approveScholarship'], before: roles('admin', 'high_rank') },
+  'sponsor.view':        { permissions: ['finance.viewScholarships', 'finance.manageSponsors'], before: roles('admin', 'high_rank', 'finance') },
+  'sponsor.manage':      { permissions: ['finance.manageSponsors'], before: roles('admin', 'finance') },
+  'sponsor.payment':     { permissions: ['finance.recordPayment', 'finance.manageSponsors'], before: roles('admin', 'finance') },
 } as const satisfies Record<string, FinanceGateRule>
 
 export type FinanceGate = keyof typeof FINANCE_GATES
