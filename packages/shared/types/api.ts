@@ -812,11 +812,18 @@ export interface ApiFineWaiverRequest {
   requestedByUid: string
   reason: string
   amount: number
-  status: 'PENDING' | 'APPROVED' | 'REJECTED'
+  status: 'PENDING' | 'APPROVED' | 'REJECTED' | 'WITHDRAWN'
   reviewedByUid?: string
   reviewNotes?: string
   reviewedAt?: string
   createdAt: string
+  /** [P6-03] 'CANCEL' asks for a fine raised in error to be cancelled; 'WAIVER' clears what is still owed. */
+  requestKind?: 'WAIVER' | 'CANCEL'
+  /** [P6-03] What the approval cleared (what was still owed when it was decided). */
+  approvedAmount?: number | null
+  /** [P6-03] What has been paid on the fine so far and what is still owed now (what an approval would clear). */
+  fineAmountPaid?: number
+  outstandingNow?: number
   /** Added for reviewers: who owes the fine, for which book, and why it was raised. */
   borrowerName?: string
   bookTitle?: string
@@ -870,7 +877,7 @@ export interface ApiMyFine {
   /** When it was paid, waived or cancelled; null while money is still owed. */
   settledAt: string | null
   /** The latest waiver request on this fine, if any. */
-  waiver: { id: string; status: 'PENDING' | 'APPROVED' | 'REJECTED'; reason: string; reviewNotes: string | null; createdAt: string } | null
+  waiver: { id: string; status: 'PENDING' | 'APPROVED' | 'REJECTED' | 'WITHDRAWN'; requestKind?: 'WAIVER' | 'CANCEL'; requestedByMe?: boolean; reason: string; reviewNotes: string | null; createdAt: string } | null
 }
 
 export interface ApiFinanceSummary {

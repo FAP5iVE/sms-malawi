@@ -316,6 +316,36 @@ export function useCreateFineWaiver() {
   })
 }
 
+// [P6-03] The person who asked takes a waiting request back.
+export function useWithdrawFineWaiver() {
+  const qc = useQueryClient()
+  return useMutation({
+    meta: { successMessage: 'Request withdrawn', failureTitle: 'Could not withdraw the request' },
+    mutationFn: (id: string) => apiFetch(`/library/fine-waivers/${id}/withdraw`, { method: 'PATCH', body: JSON.stringify({}) }),
+    onSettled: () => {
+      qc.invalidateQueries({ queryKey: queryKeys.library.fineWaivers() })
+      qc.invalidateQueries({ queryKey: queryKeys.library.myFines() })
+    },
+    onError: (err) => { console.error('[useWithdrawFineWaiver] failed', err) },
+  })
+}
+
+// [P6-03] Ask for a fine raised in error to be cancelled (High Rank decides it with the waivers).
+export function useRequestFineCancel() {
+  const qc = useQueryClient()
+  return useMutation({
+    meta: { successMessage: 'Cancellation request sent', failureTitle: 'Could not send the cancellation request' },
+    mutationFn: ({ fineId, reason }: { fineId: string; reason: string }) =>
+      apiFetch(`/finances/library-fines/${fineId}/cancel-requests`, { method: 'POST', body: JSON.stringify({ reason }) }),
+    onSettled: () => {
+      qc.invalidateQueries({ queryKey: queryKeys.library.fineWaivers() })
+      qc.invalidateQueries({ queryKey: ['library', 'fines'] })
+      qc.invalidateQueries({ queryKey: queryKeys.finances.libraryFines() })
+    },
+    onError: (err) => { console.error('[useRequestFineCancel] failed', err) },
+  })
+}
+
 export function useApproveFineWaiver() {
   const qc = useQueryClient()
   return useMutation({

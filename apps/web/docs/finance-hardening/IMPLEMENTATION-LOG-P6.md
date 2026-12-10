@@ -88,3 +88,26 @@ Verification:
 
 Decisions: I-412 to I-425.
 Remains: waiver approval by High Rank and the cancel flow (P6-03); `fineBalance` still reads PENDING only until then; the staff screen, "How to pay", clearance and reports (P6-04); notification of the payer is not built.
+
+## P6-03 Waiver unification and cancel flow (2026-12-10)
+
+What was built:
+- Migration `20270105050000_fine_waiver_requests_v2` (expand only, safe twice, header says what the previous version does): `requestKind`, `approvedAmount`, `evidenceKey`, CHECKs on kind, status
+  and amount, and the partial unique index "one open request per fine". `schema.prisma` updated by hand.
+- `libraryWorkflowService`: `createFineWaiverRequest` (waiver or cancel, fine locked, one open request), `approveFineWaiver` (fine locked, request claimed, fine claimed on status and amount paid, PR-25 for the
+  remainder, or the cancel posting; audit last), `rejectFineWaiver`, `withdrawFineWaiver`; `fineBalance` counts part-paid fines. The waiver list shows kind, amount still owed and amount already paid.
+- Permissions: Library loses `finance.waiveFine` and `library.waiveFine`; waiver gates are High Rank; new gate `libraryFine.requestCancel`. Approvals hub entry follows. Security docs regenerated.
+- Routes: `POST /finances/library-fines/:id/cancel-requests`, `PATCH /library/fine-waivers/:id/withdraw` (access policy entry added: object-checked).
+- Screens: Finance tab waiver inbox; Library page cancel request, withdraw and new gating; borrower panel with kinds and withdraw.
+
+Verification:
+- New `libraryFineWaivers.test.ts` (31 tests; 16 were red before the code was written) and two older tests updated on purpose (the claim now covers PENDING and PARTIALLY_PAID; Library is now the role refused on waiver approval).
+- Unit suite: **32 failed, 2617 passed (2649)**; failing names identical to the baseline, none new. tsc: 1156 errors, no line that is not already in the baseline class. eslint clean on every changed file.
+  `hills:test` 108/108, `finance:baseline:test` 11/11, `hills:contrast` pass; `hills:ratchets`, `hills:inventory:check`, `hills:logic-diff` unchanged in kind from `main`.
+- Postgres 16: migration applied twice, with an old APPROVED row backfilled to `approvedAmount`; refused: unknown status, unknown kind, negative amount, a second PENDING request for the same fine;
+  allowed: a new request after WITHDRAWN. Two sessions inserting a request for one fine: the second waits, then fails on `fine_waiver_requests_open_fine_key`.
+- **Not run:** the integration suite, including the new `libraryFineWaivers.itest.ts` (needs `TEST_DATABASE_URL`), the `prisma` commands, any screen in a browser, a Neon trial, the preview build.
+
+Decisions: I-426 to I-434.
+Remains: P6-04 (staff screen, "How to pay", clearance, reports). The Finance receipt for a waived fine and the borrower notification are not built.
+

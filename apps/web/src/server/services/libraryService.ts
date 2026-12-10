@@ -571,7 +571,7 @@ export async function listMyFines(uid: string) {
       settledAt:   (f.paidAt ?? f.waivedAt ?? f.cancelledAt)?.toISOString() ?? null,
       // The latest waiver request on this fine, so the person sees where it stands.
       waiver: w
-        ? { id: w.id, status: w.status as 'PENDING' | 'APPROVED' | 'REJECTED', reason: w.reason, reviewNotes: w.reviewNotes ?? null, createdAt: w.createdAt.toISOString() }
+        ? { id: w.id, status: w.status as 'PENDING' | 'APPROVED' | 'REJECTED' | 'WITHDRAWN', requestKind: (w.requestKind === 'CANCEL' ? 'CANCEL' : 'WAIVER') as 'WAIVER' | 'CANCEL', requestedByMe: w.requestedByUid === uid, reason: w.reason, reviewNotes: w.reviewNotes ?? null, createdAt: w.createdAt.toISOString() }
         : null,
     }
   })

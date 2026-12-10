@@ -52,7 +52,8 @@ import { CheckCircle, XCircle, AlertTriangle, Loader2, Printer, ChevronDown } fr
 import { usePermissions, useFinanceAccess } from '@/hooks/usePermissions'
 import { apiAction, queryKeys } from '@/lib/api-client'
 import { RequestWaiverDialog } from '@/components/library/MyLibrary'
-import type { ApiLibraryFine } from '@shared/types/api'
+import { useFineWaivers, useApproveFineWaiver, useRejectFineWaiver } from '@/hooks/useLibrary'
+import type { ApiLibraryFine, ApiFineWaiverRequest } from '@shared/types/api'
 import { fineOutstanding } from '@shared/schemas/finance'
 import { StatusText } from '@/components/shared/StatusText'
 import { statusWord } from '@/lib/hills/statusWord'
@@ -361,6 +362,70 @@ function PaymentsPanel({ fine, canReverse, canDecide }: { fine: ApiLibraryFine; 
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
+// WAIVER INBOX [P6-03]: High Rank decides waivers and cancellations here (also in the approvals inbox).
+// ─────────────────────────────────────────────────────────────────────────────
+
+function WaiverInbox() {
+  const { data: requests = [], isLoading } = useFineWaivers('PENDING')
+  const approve = useApproveFineWaiver()
+  const reject = useRejectFineWaiver()
+  const [approveFor, setApproveFor] = useState<ApiFineWaiverRequest | null>(null)
+  const [rejectFor, setRejectFor] = useState<ApiFineWaiverRequest | null>(null)
+  const cancelling = (r: ApiFineWaiverRequest) => r.requestKind === 'CANCEL'
+
+  if (isLoading) return null
+  return (
+    <section aria-label="Waiver and cancellation requests" className="border border-base rounded-xl">
+      <h4 className="px-4 py-3 text-sm font-heading font-semibold text-brand-navy">
+        Waiver and cancellation requests <span className="text-muted font-normal">({requests.length} waiting)</span>
+      </h4>
+      {requests.length === 0 ? (
+        <p className="px-4 pb-3 text-sm text-muted">Nothing is waiting for a decision.</p>
+      ) : (
+        <ul className="divide-y divide-base border-t border-base">
+          {requests.map((r) => (
+            <li key={r.id} className="px-4 py-3 flex flex-wrap items-center gap-x-4 gap-y-1 text-sm">
+              <span className="min-w-0 flex-1">
+                <span className="block font-medium text-body">
+                  {r.borrowerName ?? 'Borrower'} · {r.bookTitle ?? 'Book'}
+                  <span className="ml-2 text-xs font-semibold text-muted">{cancelling(r) ? 'Cancel the fine' : 'Waive what is owed'}</span>
+                </span>
+                <span className="block text-xs text-muted">
+                  {formatMWK(r.outstandingNow ?? r.amount)} {cancelling(r) ? 'would be cancelled' : 'would be waived'}
+                  {r.fineAmountPaid ? `; ${formatMWK(r.fineAmountPaid)} already paid is kept` : ''}. Reason given: {r.reason}
+                </span>
+              </span>
+              <button type="button" className={TEXT_BTN} onClick={() => setApproveFor(r)}>Approve</button>
+              <button type="button" className={TEXT_BTN} onClick={() => setRejectFor(r)}>Refuse</button>
+            </li>
+          ))}
+        </ul>
+      )}
+      <ConfirmDialog
+        open={!!approveFor}
+        title={approveFor && cancelling(approveFor) ? 'Cancel this fine?' : 'Waive this fine?'}
+        description={approveFor
+          ? `${approveFor.borrowerName ?? 'Borrower'} · ${approveFor.bookTitle ?? ''}. ${formatMWK(approveFor.outstandingNow ?? approveFor.amount)} ${cancelling(approveFor) ? 'is taken off what the school is owed and out of library fine income' : 'is written off'}. ${approveFor.fineAmountPaid ? `The ${formatMWK(approveFor.fineAmountPaid)} already paid is kept. ` : ''}This cannot be undone.`
+          : ''}
+        confirmLabel={approveFor && cancelling(approveFor) ? 'Cancel fine' : 'Waive fine'}
+        confirming={approve.isPending}
+        destructive
+        onConfirm={() => approveFor && approve.mutate(approveFor.id, { onSettled: () => setApproveFor(null) })}
+        onCancel={() => setApproveFor(null)}
+      />
+      {rejectFor && (
+        <ReasonDialog
+          title="Refuse this request" label="Why is it refused?" submitLabel="Refuse"
+          busy={reject.isPending} error={reject.error}
+          onSubmit={(reason) => reject.mutate({ id: rejectFor.id, reason }, { onSuccess: () => setRejectFor(null) })}
+          onClose={() => setRejectFor(null)}
+        />
+      )}
+    </section>
+  )
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
 // THE TAB
 // ─────────────────────────────────────────────────────────────────────────────
 
@@ -374,7 +439,9 @@ export function LibraryFinesTab() {
   const finesV2 = options?.finesV2 === true
   // [P1-10] With finance.v2.permissions off these are the checks used before.
   const canPayOld = finance.offers('libraryFine.receive', can('finance.clearLibraryFine'))
-  const canWaive = finance.offers('fineWaiver.requestForOthers', can('finance.waiveFine'))
+  const canWaive = finance.offers('fineWaiver.requestForOthers', can('library.requestFineWaiver'))
+  // [P6-03] High Rank decides waivers and cancellations.
+  const canDecideWaivers = finance.offers('fineWaiver.decide', can('finance.approveFineWaiver'))
   // [P6-02] The new workflow: Finance receives and asks for reversals, High Rank decides. Library has none of these.
   const canReceive = finance.can('libraryFine.receivePayment')
   const canReverse = finance.can('libraryFine.reversePayment')
@@ -410,6 +477,8 @@ export function LibraryFinesTab() {
           {fines.filter((f) => fineOutstanding(f) > 0).length} owed
         </span>
       </div>
+
+      {canDecideWaivers && <WaiverInbox />}
 
       <div className="flex flex-wrap gap-2" role="group" aria-label="Filter the fines">
         <select aria-label="Status" value={filters.status ?? 'OPEN'} onChange={(e) => set({ status: e.target.value })} className={SELECT}>

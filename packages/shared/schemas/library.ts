@@ -117,6 +117,11 @@ export const RejectFineWaiverSchema = z.object({
   reason: z.string().min(1, 'A rejection reason is required.'),
 })
 
+/** [P6-03] Ask for a fine raised in error to be cancelled (a fine with nothing paid against it). */
+export const CancelFineRequestSchema = z.object({
+  reason: z.string().trim().min(3, 'Say why the fine should be cancelled.').max(500),
+})
+
 export type CreateBookInput             = z.infer<typeof CreateBookSchema>
 export type UpdateBookInput             = z.infer<typeof UpdateBookSchema>
 export type IssueBorrowingInput         = z.infer<typeof IssueBorrowingSchema>
@@ -128,3 +133,4 @@ export type ReviewRecommendationInput   = z.infer<typeof ReviewRecommendationSch
 export type RejectRecommendationInput   = z.infer<typeof RejectRecommendationSchema>
 export type CreateFineWaiverInput       = z.infer<typeof CreateFineWaiverSchema>
 export type RejectFineWaiverInput       = z.infer<typeof RejectFineWaiverSchema>
+export type CancelFineRequestInput      = z.infer<typeof CancelFineRequestSchema>

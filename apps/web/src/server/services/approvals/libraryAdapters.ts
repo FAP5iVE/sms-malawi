@@ -24,6 +24,7 @@ import {
 } from './helpers'
 
 function toStatus(raw: string): ApprovalStatus {
+  if (raw === 'WITHDRAWN') return 'CANCELLED'   // [P6-03] the requester took it back
   return (APPROVAL_STATUSES as readonly string[]).includes(raw) ? (raw as ApprovalStatus) : 'PENDING'
 }
 
@@ -31,7 +32,7 @@ const STRING_STATUS: Record<ApprovalStatus, readonly string[]> = {
   PENDING: ['PENDING'],
   APPROVED: ['APPROVED'],
   REJECTED: ['REJECTED'],
-  CANCELLED: [],
+  CANCELLED: ['WITHDRAWN'],
   EXPIRED: [],
 }
 
@@ -63,9 +64,11 @@ async function waiverItems(rows: WaiverRow[]): Promise<AdapterItem[]> {
       : r.fine.staffId
         ? 'Staff borrower'
         : 'Unknown borrower'
+    const cancel = r.requestKind === 'CANCEL'
+    const owed = Math.max(0, Number(r.fine.amount) - Number(r.fine.amountPaid ?? 0))
     return makeItem('fine_waiver', {
       sourceId: r.id,
-      title: `Waive fine — ${r.fine.bookTitle}`,
+      title: `${cancel ? 'Cancel fine' : 'Waive fine'} — ${r.fine.bookTitle}`,
       summary: r.reason,
       status: toStatus(r.status),
       sourceStatus: r.status,
@@ -76,8 +79,9 @@ async function waiverItems(rows: WaiverRow[]): Promise<AdapterItem[]> {
         ['Book', r.fine.bookTitle],
         ['Fine amount', money(r.fine.amount)],
         ['Why the fine was raised', r.fine.reason],
-        ['Amount to waive', money(r.amount)],
-        ['Reason for waiver', r.reason],
+        ['Already paid', money(r.fine.amountPaid ?? 0)],
+        [cancel ? 'Amount to cancel' : 'Amount to waive (what is still owed)', money(owed)],
+        [cancel ? 'Reason for cancelling' : 'Reason for waiver', r.reason],
       ]),
       createdAt: r.createdAt,
       decidedAt: r.reviewedAt,

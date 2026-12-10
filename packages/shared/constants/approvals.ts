@@ -249,17 +249,18 @@ export const APPROVAL_SOURCE_META: Record<ApprovalSource, ApprovalSourceMeta> = 
   fine_waiver: {
     source: 'fine_waiver',
     module: 'library',
-    typeLabel: 'Fine waiver',
-    approve: { anyPermission: ['library.waiveFine', 'finance.waiveFine'], financeGate: 'fineWaiver.decide' },
-    reject:  { anyPermission: ['library.waiveFine', 'finance.waiveFine'], financeGate: 'fineWaiver.decide' },
-    approveLabel: 'Waive fine',
+    typeLabel: 'Fine waiver or cancellation',
+    // [P6-03] High Rank only (D-07, X-06): the Library asks, it does not decide.
+    approve: { anyPermission: ['finance.approveFineWaiver'], financeGate: 'fineWaiver.decide' },
+    reject:  { anyPermission: ['finance.approveFineWaiver'], financeGate: 'fineWaiver.decide' },
+    approveLabel: 'Approve',
     rejectLabel: 'Reject',
     returnLabel: 'Return',
     reasonRequired: true,
     requesterCanCancel: false,
     blockSelfReview: true,
     href: '/library',
-    approveHint: 'Approving clears the fine from the borrower’s balance.',
+    approveHint: 'A waiver clears what the borrower still owes and keeps what was paid. A cancellation removes a fine raised in error. Either can only be decided once.',
   },
   book_recommendation: {
     source: 'book_recommendation',

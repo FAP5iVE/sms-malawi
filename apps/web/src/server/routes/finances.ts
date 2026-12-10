@@ -110,6 +110,7 @@ import * as expenseApprovalService from '@/server/services/expenseApprovalServic
 import * as postingRecoveryService from '@/server/services/postingRecoveryService'
 import * as installmentService from '@/server/services/installmentService'
 import * as libraryWorkflowService from '@/server/services/libraryWorkflowService'
+import { CancelFineRequestSchema } from '@shared/schemas/library'
 import * as libraryFinePaymentService from '@/server/services/libraryFinePaymentService'
 import * as studentService from '@/server/services/studentService'
 import * as settingsService from '@/server/services/settingsService'
@@ -1200,6 +1201,27 @@ financesRouter.post(
       return res.status(replayAwareStatus(res, idempotency, 201)).json({ payment, fine })
     } catch (err: unknown) {
       return sendError(res, err, finePaymentTags('library-fine-payment-receive'))
+    }
+  }
+)
+
+// [P6-03] Ask for a fine raised in error to be cancelled. High Rank decides it in the same inbox as waivers
+// (PATCH /api/library/fine-waivers/:id/approve|reject: one table, one decision path).
+financesRouter.post(
+  '/library-fines/:id/cancel-requests',
+  verifyAuth,
+  requireFinancePermission('libraryFine.requestCancel'),
+  async (req, res) => {
+    const parsed = CancelFineRequestSchema.safeParse(req.body)
+    if (!parsed.success) return res.status(400).json({ errors: parsed.error.flatten() })
+    try {
+      await requireFinesV2()
+      const id = await libraryWorkflowService.createFineWaiverRequest({
+        fineId: String(req.params.id), requestedByUid: req.user!.uid, reason: parsed.data.reason, requestKind: 'CANCEL',
+      })
+      return res.status(201).json({ id })
+    } catch (err: unknown) {
+      return sendError(res, err, finePaymentTags('library-fine-cancel-request'))
     }
   }
 )

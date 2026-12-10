@@ -592,10 +592,11 @@ export function useFinanceLibraryFines(filters: FineListFilters) {
 }
 
 export interface FinePaymentOptions { finesV2: boolean; allowPartial: boolean; payInstructions: string }
-export function useFinePaymentOptions() {
+export function useFinePaymentOptions(options: { enabled?: boolean } = {}) {
   return useQuery({
     queryKey: [...queryKeys.finances.libraryFines(), 'payment-options'] as const,
     queryFn: () => apiFetch<FinePaymentOptions>('/finances/library-fines/payment-options'),
+    enabled: options.enabled ?? true,
   })
 }
 

@@ -75,6 +75,7 @@ import {
   useFineWaivers,
   useApproveFineWaiver,
   useRejectFineWaiver,
+  useWithdrawFineWaiver,
   useUpdateBook,
   useArchiveBook,
   useCreateBook,
@@ -91,7 +92,8 @@ import { fineOutstanding } from '@shared/schemas/finance'
 import { statusWord } from '@/lib/hills/statusWord'
 import { apiFetch }          from '@/lib/api-client'
 import { usePermissions, useFinanceAccess } from '@/hooks/usePermissions'
-import { MyBorrowingsPanel, FineWaiverRequestPanel, RequestWaiverDialog, FINE_KIND_LABEL } from '@/components/library/MyLibrary'
+import { MyBorrowingsPanel, FineWaiverRequestPanel, RequestWaiverDialog, RequestCancelDialog, FINE_KIND_LABEL } from '@/components/library/MyLibrary'
+import { useFinePaymentOptions } from '@/hooks/useFinances'
 import { toast } from 'sonner'
 import { DigitalResourceViewer } from '@/components/library/DigitalResourceViewer'
 import {
@@ -1213,7 +1215,7 @@ function ClearanceCheckerModal({ allFines, onClose }: {
 }
 
 function LibraryContent() {
-  const { role }  = useAuthStore()
+  const { role, user: authUser }  = useAuthStore()
 
   // R19 — the active tab is derived from ?tab= during render via Next's
   // useSearchParams() (the codebase's established pattern — see
@@ -1318,9 +1320,10 @@ function LibraryContent() {
   // [P1-10] With finance.v2.permissions off, the library.waiveFine checks used before. With it on,
   // High Rank decides waivers; the list is also open to Finance and the library.
   const finance = useFinanceAccess()
-  const canSeeWaivers = finance.offers('fineWaiver.list', can('library.waiveFine'))
-  const canDecideWaivers = finance.offers('fineWaiver.decide', can('library.waiveFine'))
-  const canRequestWaiverForOthers = finance.offers('fineWaiver.requestForOthers', can('library.waiveFine'))
+  // [P6-03] The Library asks, High Rank decides (D-07): library.waiveFine no longer exists on any role.
+  const canSeeWaivers = finance.offers('fineWaiver.list', can('library.requestFineWaiver') || can('finance.approveFineWaiver'))
+  const canDecideWaivers = finance.offers('fineWaiver.decide', can('finance.approveFineWaiver'))
+  const canRequestWaiverForOthers = finance.offers('fineWaiver.requestForOthers', can('library.requestFineWaiver'))
   const finesHidden = finance.permissionsV2 && !finance.can('libraryFine.report')
 
   const { data: stats }             = useLibraryStats()
@@ -1349,6 +1352,11 @@ function LibraryContent() {
       : allFines.filter((f) => f.status === fineStatusFilter)
   // [P1-09] The fine a waiver is being requested for (null = dialog closed)
   const [waiverFor, setWaiverFor] = useState<(typeof allFines)[number] | null>(null)
+  // [P6-03] The fine a cancellation is being requested for. Only offered when finance.v2.fines is on.
+  const [cancelFor, setCancelFor] = useState<(typeof allFines)[number] | null>(null)
+  const mayRequestCancel = finance.can('libraryFine.requestCancel')
+  const { data: fineOptions } = useFinePaymentOptions({ enabled: mayRequestCancel })
+  const canRequestCancel = mayRequestCancel && fineOptions?.finesV2 === true
   const { data: overdueByClass = [] } = useOverdueByClass()
 
   // Client-side grouping — the backend already returns the right sort
@@ -1397,6 +1405,7 @@ function LibraryContent() {
   const rejectRecommendation  = useRejectRecommendation()
   const approveFineWaiver     = useApproveFineWaiver()
   const rejectFineWaiver      = useRejectFineWaiver()
+  const withdrawFineWaiver    = useWithdrawFineWaiver()
   const approveDigitalResource = useApproveDigitalResource()
   const rejectDigitalResource  = useRejectDigitalResource()
 
@@ -2075,9 +2084,9 @@ function LibraryContent() {
 
               {canSeeWaivers && (
                 <div className="pt-1">
-                  <h3 className="font-heading font-semibold text-sm text-body mb-3">Pending fine waiver requests</h3>
+                  <h3 className="font-heading font-semibold text-sm text-body mb-3">Pending waiver and cancellation requests</h3>
                   {fineWaivers.length === 0 ? (
-                    <p className="text-sm text-muted">No pending waiver requests.</p>
+                    <p className="text-sm text-muted">No pending requests.</p>
                   ) : (
                     <ul className="divide-y divide-base">
                       {fineWaivers.map((w) => (
@@ -2086,10 +2095,18 @@ function LibraryContent() {
                             <span className="block font-medium text-body">
                               {w.borrowerName ?? 'Borrower'} - {w.bookTitle ?? 'Book'}
                               {w.kind ? <span className="ml-2 text-xs font-semibold text-muted">{FINE_KIND_LABEL[w.kind]}</span> : null}
-                              <span className="ml-2 text-xs font-semibold">{formatMWK(w.amount)}</span>
+                              <span className="ml-2 text-xs font-semibold">{formatMWK(w.outstandingNow ?? w.amount)}</span>
+                              {w.requestKind === 'CANCEL' && <span className="ml-2 text-xs font-semibold text-tone-coral">Cancel fine</span>}
                             </span>
-                            <span className="block text-xs text-muted">Their reason: {w.reason}</span>
+                            <span className="block text-xs text-muted">
+                              {w.fineAmountPaid ? `${formatMWK(w.fineAmountPaid)} already paid and kept. ` : ''}Their reason: {w.reason}
+                            </span>
                           </span>
+                          {!canDecideWaivers && w.requestedByUid === authUser?.uid && (
+                            <button type="button" onClick={() => withdrawFineWaiver.mutate(w.id)}
+                              disabled={withdrawFineWaiver.isPending}
+                              className="text-xs font-semibold text-muted underline min-h-11 disabled:opacity-60">Withdraw</button>
+                          )}
                           {canDecideWaivers && <div className="flex gap-3">
                             <button type="button" onClick={() => approveFineWaiver.mutate(w.id)}
                               disabled={approveFineWaiver.isPending || rejectFineWaiver.isPending}
@@ -2319,6 +2336,12 @@ function LibraryContent() {
         <RequestWaiverDialog
           fine={{ id: waiverFor.id, borrower: waiverFor.borrowerName, bookTitle: waiverFor.bookTitle, amount: waiverFor.amount }}
           onClose={() => setWaiverFor(null)}
+        />
+      )}
+      {cancelFor && (
+        <RequestCancelDialog
+          fine={{ id: cancelFor.id, borrower: cancelFor.borrowerName, bookTitle: cancelFor.bookTitle, amount: cancelFor.amount }}
+          onClose={() => setCancelFor(null)}
         />
       )}
       {returningBorrowing && (
@@ -2574,6 +2597,9 @@ function LibraryContent() {
                               </PermissionGuard>
                               {canRequestWaiverForOthers && (
                                 <button type="button" onClick={() => setWaiverFor(f)} className="text-xs font-semibold text-muted app-action">Request waiver</button>
+                              )}
+                              {canRequestCancel && f.status === 'PENDING' && !Number(f.amountPaid ?? 0) && (
+                                <button type="button" onClick={() => setCancelFor(f)} className="text-xs font-semibold text-muted app-action">Ask to cancel</button>
                               )}
                             </div>
                           ) : (

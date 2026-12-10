@@ -20,7 +20,7 @@ import { useState, type FormEvent } from 'react'
 import { formatMWK } from '@shared/constants/malawi'
 import type { ApiLibraryFineKind, ApiMyBorrowing, ApiMyFine } from '@shared/types/api'
 import { fineOutstanding } from '@shared/schemas/finance'
-import { useCreateFineWaiver, useMyBorrowings, useMyFines } from '@/hooks/useLibrary'
+import { useCreateFineWaiver, useMyBorrowings, useMyFines, useRequestFineCancel, useWithdrawFineWaiver } from '@/hooks/useLibrary'
 import { useFinanceAccess } from '@/hooks/usePermissions'
 import { Modal, MODAL_BTN_PRIMARY, MODAL_BTN_SECONDARY } from '@/components/shared/Modal'
 
@@ -218,11 +218,13 @@ const FINE_STATUS_TONE: Record<ApiMyFine['status'], string> = {
 function WaiverState({ fine }: { fine: ApiMyFine }) {
   const w = fine.waiver
   if (!w) return null
-  if (w.status === 'PENDING') return <span className="text-xs font-semibold text-status-warning">Waiver requested: waiting for review</span>
-  if (w.status === 'APPROVED') return <span className="text-xs font-semibold text-status-success">Waiver approved</span>
+  const what = w.requestKind === 'CANCEL' ? 'Cancellation' : 'Waiver'
+  if (w.status === 'PENDING') return <span className="text-xs font-semibold text-status-warning">{what} requested: waiting for review</span>
+  if (w.status === 'APPROVED') return <span className="text-xs font-semibold text-status-success">{what} approved</span>
+  if (w.status === 'WITHDRAWN') return <span className="text-xs text-muted">{what} request withdrawn</span>
   return (
     <span className="text-xs text-tone-coral">
-      <span className="font-semibold">Waiver declined</span>{w.reviewNotes ? ` - ${w.reviewNotes}` : ''}
+      <span className="font-semibold">{what} declined</span>{w.reviewNotes ? ` - ${w.reviewNotes}` : ''}
     </span>
   )
 }
@@ -230,6 +232,7 @@ function WaiverState({ fine }: { fine: ApiMyFine }) {
 export function FineWaiverRequestPanel() {
   const { data: fines = [], isLoading, isError, refetch } = useMyFines()
   const createWaiver = useCreateFineWaiver()
+  const withdraw = useWithdrawFineWaiver()
   // [P1-10] Under finance.v2.permissions the library no longer decides waivers.
   const { permissionsV2 } = useFinanceAccess()
   const [openFineId, setOpenFineId] = useState<string | null>(null)
@@ -237,7 +240,7 @@ export function FineWaiverRequestPanel() {
   const [message, setMessage] = useState<string | null>(null)
 
   // A fine can be sent for review while it is unpaid and has no request waiting.
-  const canRequest = (f: ApiMyFine) => f.status === 'PENDING' && f.waiver?.status !== 'PENDING'
+  const canRequest = (f: ApiMyFine) => fineOutstanding(f) > 0 && f.waiver?.status !== 'PENDING'
 
   function submit(fine: ApiMyFine) {
     const text = reason.trim()
@@ -301,6 +304,16 @@ export function FineWaiverRequestPanel() {
                     <p className="text-sm font-semibold text-body">{formatMWK(f.amount)}</p>
                     <p className={`text-xs font-semibold ${FINE_STATUS_TONE[f.status]}`}>{FINE_STATUS_LABEL[f.status]}</p>
                     {f.status === 'PARTIALLY_PAID' && <p className="text-xs text-muted">{formatMWK(fineOutstanding(f))} left</p>}
+                    {f.waiver?.status === 'PENDING' && f.waiver.requestedByMe && (
+                      <button
+                        type="button"
+                        onClick={() => withdraw.mutate(f.waiver!.id)}
+                        disabled={withdraw.isPending}
+                        className="mt-1 text-xs font-semibold text-muted underline min-h-11 disabled:opacity-60"
+                      >
+                        Withdraw request
+                      </button>
+                    )}
                     {canRequest(f) && !open && (
                       <button
                         type="button"
@@ -405,6 +418,59 @@ export function RequestWaiverDialog({ fine, onClose }: {
       {createWaiver.error && (
         <p role="alert" className="text-sm text-tone-coral">
           {createWaiver.error instanceof Error ? createWaiver.error.message : 'Something went wrong.'}
+        </p>
+      )}
+    </Modal>
+  )
+}
+
+/**
+ * [P6-03] The Library asks for a fine raised in error to be cancelled. Only for a fine nobody has paid anything against;
+ * High Rank decides it with the waiver requests.
+ */
+export function RequestCancelDialog({ fine, onClose }: {
+  fine: { id: string; borrower: string; bookTitle: string; amount: number }
+  onClose: () => void
+}) {
+  const requestCancel = useRequestFineCancel()
+  const [reason, setReason] = useState('')
+  const trimmed = reason.trim()
+
+  const submit = (e: FormEvent) => {
+    e.preventDefault()
+    if (trimmed.length < 3) return
+    requestCancel.mutate({ fineId: fine.id, reason: trimmed }, { onSuccess: onClose })
+  }
+
+  return (
+    <Modal
+      title="Ask to cancel this fine" size="s" onClose={onClose} busy={requestCancel.isPending} onSubmit={submit} bodyClassName="space-y-3"
+      description={`${fine.borrower} · ${fine.bookTitle} · ${formatMWK(fine.amount)}`}
+      footer={
+        <>
+          <button type="button" onClick={onClose} disabled={requestCancel.isPending} className={MODAL_BTN_SECONDARY}>Close</button>
+          <button type="submit" disabled={requestCancel.isPending || trimmed.length < 3} className={MODAL_BTN_PRIMARY}>
+            {requestCancel.isPending ? 'Sending…' : 'Send request'}
+          </button>
+        </>
+      }
+    >
+      <p className="text-sm text-muted">
+        Use this when the fine should never have been raised (the wrong student or book, for example). The fine stays owed
+        until a High Rank user approves. A fine with a payment against it cannot be cancelled: reverse the payment first.
+      </p>
+      <div>
+        <label htmlFor={`request-cancel-${fine.id}`} className="block text-xs font-medium text-body mb-1">
+          Why was this fine raised in error? <span className="text-tone-coral" aria-hidden>*</span>
+        </label>
+        <textarea
+          id={`request-cancel-${fine.id}`} value={reason} onChange={(e) => setReason(e.target.value)} rows={3} aria-required
+          className="w-full border border-base rounded-xl px-3 py-2.5 text-sm bg-page text-body focus:outline-none focus:ring-2 focus:ring-brand-teal/25"
+        />
+      </div>
+      {requestCancel.error && (
+        <p role="alert" className="text-sm text-tone-coral">
+          {requestCancel.error instanceof Error ? requestCancel.error.message : 'Something went wrong.'}
         </p>
       )}
     </Modal>

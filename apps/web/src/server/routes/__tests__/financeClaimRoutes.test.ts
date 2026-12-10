@@ -118,7 +118,8 @@ describe('P1-08: money routes', () => {
     ['/finances/expenses/e1/approve', 'high_rank', 'finance', 'expense.approve', h.approveExpense],
     ['/finances/expenses/e1/mark-paid', 'finance', 'high_rank', 'expense.mark_paid', h.markExpensePaid],
     ['/finances/library-fines/f1/pay', 'finance', 'high_rank', 'library.fine_pay', h.payLibraryFine],
-    ['/library/fine-waivers/w1/approve', 'library', 'academic', 'library.waiver_approve', h.approveFineWaiver],
+    // [P6-03] High Rank decides waivers; the Library role is refused.
+    ['/library/fine-waivers/w1/approve', 'high_rank', 'library', 'library.waiver_approve', h.approveFineWaiver],
   ])('PATCH %s: %s may, %s may not, and the key goes to the service under "%s"', async (path, may, mayNot, scope, service) => {
     await expect(call('PATCH', path, mayNot, {})).resolves.toMatchObject({ status: 403 })
     expect(service).not.toHaveBeenCalled()
@@ -134,7 +135,7 @@ describe('P1-08: money routes', () => {
     ['/finances/expenses/e1/approve', 'high_rank', h.approveExpense],
     ['/finances/expenses/e1/mark-paid', 'finance', h.markExpensePaid],
     ['/finances/library-fines/f1/pay', 'finance', h.payLibraryFine],
-    ['/library/fine-waivers/w1/approve', 'library', h.approveFineWaiver],
+    ['/library/fine-waivers/w1/approve', 'high_rank', h.approveFineWaiver],
   ])('PATCH %s passes a refusal on with its status, message and code', async (path, role, service) => {
     service.mockRejectedValue(new FinancialError('STATE_CONFLICT', 409, 'Already done.', { status: 'PAID' }))
     const res = await call('PATCH', path, role, {})

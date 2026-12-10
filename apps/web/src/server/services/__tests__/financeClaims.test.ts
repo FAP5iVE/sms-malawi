@@ -243,12 +243,12 @@ describe('library fines', () => {
 
   const waiver = { id: 'w1', status: 'PENDING', requestedByUid: 'asker', fineId: 'fine-0000001' }
 
-  it('an approved waiver claims the request and then the pending fine', async () => {
+  it('an approved waiver claims the request and then the open fine (pending or part paid; P6-03)', async () => {
     h.prisma.fineWaiverRequest.findUnique.mockResolvedValue(waiver)
     h.prisma.fineWaiverRequest.updateMany.mockResolvedValue(claimed)
     await approveFineWaiver('w1', 'librarian')
     expect(h.prisma.libraryFine.updateMany.mock.calls[0]![0]).toMatchObject({
-      where: { id: 'fine-0000001', status: 'PENDING' }, data: { status: 'WAIVED', waivedByUid: 'librarian' },
+      where: { id: 'fine-0000001', status: { in: ['PENDING', 'PARTIALLY_PAID'] } }, data: { status: 'WAIVED', waivedByUid: 'librarian' },
     })
     expect(h.recordAndPost).not.toHaveBeenCalled()
   })

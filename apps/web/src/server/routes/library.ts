@@ -331,7 +331,7 @@ libraryRouter.get('/fine-waivers', verifyAuth, requireFinancePermission('fineWai
   async (req, res) => {
     const { status } = req.query as Record<string, string>
     return res.json(await workflowService.listFineWaiverRequests(
-      status as 'PENDING' | 'APPROVED' | 'REJECTED' | undefined,
+      status as 'PENDING' | 'APPROVED' | 'REJECTED' | 'WITHDRAWN' | undefined,
     ))
   })
 
@@ -375,6 +375,17 @@ libraryRouter.patch('/fine-waivers/:id/approve', verifyAuth, requireFinancePermi
       return res.status(replayAwareStatus(res, idempotency)).json({ ok: true })
     } catch (err: unknown) {
       return sendError(res, err, { tags: { module: 'library', route: 'waiver-approve' } })
+    }
+  })
+
+// [P6-03] The person who asked takes the request back while it is waiting. The service checks who asked (403 otherwise).
+libraryRouter.patch('/fine-waivers/:id/withdraw', verifyAuth,
+  async (req, res) => {
+    try {
+      await workflowService.withdrawFineWaiver(String(req.params.id), req.user!.uid)
+      return res.json({ ok: true })
+    } catch (err: unknown) {
+      return sendError(res, err, { tags: { module: 'library', route: 'waiver-withdraw' } })
     }
   })
 

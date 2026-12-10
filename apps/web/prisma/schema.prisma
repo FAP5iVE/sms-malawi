@@ -1847,14 +1847,19 @@ model FineWaiverRequest {
   requestedByUid  String
   reason          String
   amount          Decimal      @db.Decimal(10, 2)
-  status          String       @default("PENDING")
+  status          String       @default("PENDING")   // PENDING · APPROVED · REJECTED · WITHDRAWN (CHECK in the database)
   reviewedByUid   String?
   reviewNotes     String?
   reviewedAt      DateTime?
+  // [P6-03] 'WAIVER' or 'CANCEL' (a fine raised in error); what the approval actually cleared; optional evidence.
+  requestKind     String       @default("WAIVER")
+  approvedAmount  Decimal?     @db.Decimal(10, 2)
+  evidenceKey     String?
   createdAt       DateTime     @default(now())
 
   @@index([fineId])
   @@index([status])
+  // One open request per fine: partial unique index fine_waiver_requests_open_fine_key on (fineId) WHERE status = 'PENDING'.
   @@map("fine_waiver_requests")
 }
 
