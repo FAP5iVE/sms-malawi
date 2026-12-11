@@ -111,3 +111,27 @@ Verification:
 Decisions: I-426 to I-434.
 Remains: P6-04 (staff screen, "How to pay", clearance, reports). The Finance receipt for a waived fine and the borrower notification are not built.
 
+
+## P6-04 Staff self-service, HR clearance and fine reports (2026-12-11)
+
+What was built:
+- No migration (nothing in P6-04 changes the schema).
+- `GET /library/fines/mine`: the person's own fines with receipts, what is owed and the How to pay panel (accounts flagged `RECEIVE_FINES`, masked numbers, instructions text). `GET /library/my/fines` is unchanged.
+- `GET /finances/library-fines/staff-clearance/:staffId` (HR, Finance, High Rank, Library; reads only) and `GET /finances/library-fines/reports` (admin, High Rank, Finance): ageing tied to account 1110, collected by account,
+  method and payer type, waived with approver, staff who owe, assessor/collector/approver listing. Pure helpers `ageFines` and `groupCollected` are exported and tested on their own.
+- Gates `libraryFine.staffClearance` and `libraryFine.reports`; security docs regenerated.
+- Screens: "How to pay" and "My receipts" on the Library page (borrowings, waivers tab); "Library clearance" on the HR staff profile; "Show fine reports" on the Finance fines tab with a date range.
+- Types in `packages/shared/types/api.ts`, hooks `useMyFinesOverview`, `useStaffFineClearance`, `useFineReports`.
+
+Verification:
+- New unit tests, red before the code where they cover new code: `libraryFineSelfService.test.ts` (12) and `libraryFineReports.test.ts` (22). `libraryFineSelfServiceRoutes.test.ts` (38, both permission modes) was written after the routes; I
+  proved it can fail by loosening the reports gate (2 tests failed) and putting it back.
+- Unit suite: **32 failed, 2689 passed (2721)**; failing names identical to the 34 of the baseline, none new. tsc: no line outside the baseline class (the new callback-parameter messages are the missing-client class). eslint clean
+  on every changed and new file. `hills:test` 108/108, `finance:baseline:test` 11/11 (79 inner), `hills:contrast` pass; `hills:ratchets` breach as on `main` (abbreviation 9, em-dash 11); `hills:inventory:check` fails as on `main` (94 files).
+- A first run showed `libraryFineTotals.test.ts` failing to load: my import of the account service pulled in the Prisma client. Fixed with a lazy import (I-443); that suite passes again.
+- No migration, so no SQL trial. The new integration test `libraryFineSelfService.itest.ts` (clearance drops paid, waived and cancelled fines; the ageing equals the balance of 1110; collected equals the recorded payments;
+  "My library fines" scope and masking) is written but **not run**.
+- **Not run:** the integration suite (all P6 itests, needs `TEST_DATABASE_URL`), the `prisma` commands, any screen in a browser (the three new screens have only been type-checked and linted), a Neon trial, the preview build.
+
+Decisions: I-435 to I-443.
+Remains: the borrower notification with payment instructions (I-441), the PARTIALLY_PAID integrity check (I-442), and the end-of-P6 report.

@@ -577,6 +577,65 @@ export async function listMyFines(uid: string) {
   })
 }
 
+// ─── [P6-04] MY LIBRARY FINES, WITH RECEIPTS AND "HOW TO PAY" (spec Part 4 §9.4, Part 5 §4.9) ───
+// One answer for the "My library fines" screen: every fine of the signed-in student or staff member with the receipts
+// that paid it, and, while something is owed, the accounts Finance has flagged to take fines. Only the masked number of
+// an account leaves here; the reference a payer quoted and the person who took the money stay with Finance.
+
+export interface MyFinePayment {
+  id: string; paymentNumber: string; amount: number; method: string; paidAt: string; accountName: string; status: 'RECORDED' | 'REVERSED'
+}
+export interface HowToPayAccount {
+  id: string; displayName: string; providerName: string | null; accountNumberMasked: string | null; supportedMethods: string[]
+}
+export interface HowToPay { instructions: string; allowPartial: boolean; accounts: HowToPayAccount[] }
+
+export async function getMyFinesOverview(uid: string) {
+  const finesV2 = await settingsService.isFinanceV2('fines')
+  const fines = await listMyFines(uid)
+  if (fines.length === 0) return { finesV2, fines: [] as Array<(typeof fines)[number] & { payments: MyFinePayment[] }>, owed: 0, howToPay: null as HowToPay | null }
+
+  const rows = await prisma.libraryFinePayment.findMany({
+    where: { fineId: { in: fines.map((f) => f.id) } },
+    orderBy: { paidAt: 'asc' },
+    select: {
+      id: true, fineId: true, paymentNumber: true, amount: true, method: true, paidAt: true, status: true,
+      financialAccount: { select: { displayName: true } },
+    },
+  })
+  const byFine = new Map<string, MyFinePayment[]>()
+  for (const r of rows) {
+    const list = byFine.get(r.fineId) ?? []
+    list.push({
+      id: r.id, paymentNumber: r.paymentNumber, amount: Number(r.amount), method: r.method,
+      paidAt: r.paidAt.toISOString(), accountName: r.financialAccount.displayName, status: r.status,
+    })
+    byFine.set(r.fineId, list)
+  }
+  const owed = fines.reduce((sum, f) => sum + fineOutstanding(f), 0)
+
+  // The panel needs the new workflow (the counter takes the money) and a balance to pay. Otherwise nothing is shown.
+  let howToPay: HowToPay | null = null
+  if (finesV2 && owed > 0) {
+    // Loaded here, not at the top: the account service pulls in the whole money stack, which a library read need not.
+    const financialAccountService = await import('@/server/services/financialAccountService')
+    const [accounts, instructions, allowPartial] = await Promise.all([
+      financialAccountService.listSelectable({ use: 'RECEIVE_FINES' }),
+      settingsService.get(SETTING_KEYS.LIBRARY_FINES_PAY_INSTRUCTIONS),
+      settingsService.get(SETTING_KEYS.LIBRARY_FINES_ALLOW_PARTIAL),
+    ])
+    howToPay = {
+      instructions: typeof instructions === 'string' ? instructions : '',
+      allowPartial: allowPartial === true,
+      accounts: accounts.map((a) => ({
+        id: a.id, displayName: a.displayName, providerName: a.providerName ?? null,
+        accountNumberMasked: a.accountNumberMasked ?? null, supportedMethods: [...a.supportedMethods],
+      })),
+    }
+  }
+  return { finesV2, fines: fines.map((f) => ({ ...f, payments: byFine.get(f.id) ?? [] })), owed, howToPay }
+}
+
 /** True when the fine is charged to the person behind this auth uid. */
 export async function fineBelongsTo(uid: string, fineId: string): Promise<boolean> {
   const who = await resolveBorrower(uid)

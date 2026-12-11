@@ -63,7 +63,7 @@ import { PrintLetterhead } from '@/components/shared/PrintLetterhead'
 import { formatDate } from '@/lib/reportFormat'
 import { useSelectableAccounts, type SelectableFinancialAccount } from '@/hooks/useFinancialAccounts'
 import {
-  useFinanceLibraryFines, useFinePaymentOptions, useFinePayments, useFinePaymentReceipt, useReceiveFinePayment,
+  useFineReports, useFinanceLibraryFines, useFinePaymentOptions, useFinePayments, useFinePaymentReceipt, useReceiveFinePayment,
   useRequestFinePaymentReversal, useDecideFinePaymentReversal, type ApiFinePayment, type FineListFilters,
 } from '@/hooks/useFinances'
 
@@ -426,6 +426,128 @@ function WaiverInbox() {
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
+// FINE REPORTS [P6-04]: ageing tied to account 1110, collected, waived, owed by staff, and who assessed, collected
+// and approved. Read only.
+// ─────────────────────────────────────────────────────────────────────────────
+
+function ReportTable({ title, rows, total }: { title: string; rows: Array<{ key: string; label: string; count: number; amount: number }>; total?: number }) {
+  return (
+    <div>
+      <h5 className="text-xs font-semibold text-muted mb-1">{title}</h5>
+      {rows.length === 0 ? <p className="text-sm text-muted">None.</p> : (
+        <table className="w-full text-sm">
+          <tbody className="divide-y divide-base">
+            {rows.map((r) => (
+              <tr key={r.key}>
+                <td className="py-1.5 text-body">{PAYMENT_METHOD_LABELS[r.key as keyof typeof PAYMENT_METHOD_LABELS] ?? r.label}</td>
+                <td className="py-1.5 text-right text-muted">{r.count}</td>
+                <td className="py-1.5 text-right font-medium text-body">{formatMWK(r.amount)}</td>
+              </tr>
+            ))}
+            {total !== undefined && (
+              <tr><td className="py-1.5 font-semibold text-body">Total</td><td /><td className="py-1.5 text-right font-semibold text-body">{formatMWK(total)}</td></tr>
+            )}
+          </tbody>
+        </table>
+      )}
+    </div>
+  )
+}
+
+function FineReportsPanel() {
+  const [from, setFrom] = useState('')
+  const [to, setTo] = useState('')
+  const ready = (from === '' && to === '') || (from !== '' && to !== '')
+  const { data, isLoading, isError } = useFineReports({ from, to }, { enabled: ready })
+
+  return (
+    <div className="space-y-4 border border-base rounded-xl p-4">
+      <div className="flex flex-wrap items-end gap-3">
+        <label className="text-xs text-muted">From
+          <input type="date" value={from} onChange={(e) => setFrom(e.target.value)} className={`${INPUT} mt-1`} />
+        </label>
+        <label className="text-xs text-muted">To
+          <input type="date" value={to} onChange={(e) => setTo(e.target.value)} className={`${INPUT} mt-1`} />
+        </label>
+        <p className="text-xs text-muted pb-2">Collected, waived and the listing follow these dates. Leave both empty for all time. Ageing is as of today.</p>
+      </div>
+      {!ready ? <p className="text-sm text-muted">Choose both dates, or clear them.</p>
+        : isLoading ? <p className="text-sm text-muted">Loading the reports...</p>
+        : isError || !data ? <p role="alert" className="text-sm text-muted">The reports could not be loaded.</p>
+        : (
+          <>
+            <div className="grid sm:grid-cols-2 gap-6">
+              <div>
+                <ReportTable title="Owed, by age" rows={data.ageing.buckets} total={data.ageing.booked} />
+                <p className="mt-2 text-xs text-muted">
+                  Account {data.ageing.ledgerAccountCode} holds {data.ageing.ledgerBalance === null ? 'an unknown amount' : formatMWK(data.ageing.ledgerBalance)}.{' '}
+                  {data.ageing.difference === null ? '' : data.ageing.difference === 0 ? 'It agrees with the fines.' : `It differs from the fines by ${formatMWK(Math.abs(data.ageing.difference))}.`}
+                  {data.ageing.unbookedCount > 0 ? ` ${data.ageing.unbookedCount} older fine${data.ageing.unbookedCount === 1 ? '' : 's'} (${formatMWK(data.ageing.unbooked)}) were never booked as owed and are not in the account.` : ''}
+                </p>
+              </div>
+              <ReportTable title="Collected, by account" rows={data.collected.byAccount} total={data.collected.total} />
+              <ReportTable title="Collected, by method" rows={data.collected.byMethod} />
+              <ReportTable title="Collected, by payer" rows={data.collected.byPayerType} />
+            </div>
+
+            <div>
+              <h5 className="text-xs font-semibold text-muted mb-1">Waived ({formatMWK(data.waived.total)})</h5>
+              {data.waived.rows.length === 0 ? <p className="text-sm text-muted">None.</p> : (
+                <ul className="divide-y divide-base text-sm">
+                  {data.waived.rows.map((w) => (
+                    <li key={w.id} className="py-1.5 flex justify-between gap-3">
+                      <span className="min-w-0">
+                        <span className="block text-body">{w.fineNumber ?? w.bookTitle} · {w.borrowerName ?? 'Borrower'}</span>
+                        <span className="block text-xs text-muted">Approved by {w.approvedBy ?? 'unknown'}{w.approvedAt ? ` on ${formatDate(w.approvedAt)}` : ''}. {w.reason}</span>
+                      </span>
+                      <span className="shrink-0 font-medium text-body">{formatMWK(w.amount)}</span>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </div>
+
+            <div>
+              <h5 className="text-xs font-semibold text-muted mb-1">Staff who owe fines (for HR clearance)</h5>
+              {data.outstandingByStaff.length === 0 ? <p className="text-sm text-muted">No staff member owes a fine.</p> : (
+                <ul className="divide-y divide-base text-sm">
+                  {data.outstandingByStaff.map((s) => (
+                    <li key={s.staffId} className="py-1.5 flex justify-between gap-3">
+                      <span className="text-body">{s.staffName} <span className="text-xs text-muted">({s.openFines} fine{s.openFines === 1 ? '' : 's'})</span></span>
+                      <span className="font-medium text-body">{formatMWK(s.outstanding)}</span>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </div>
+
+            <div>
+              <h5 className="text-xs font-semibold text-muted mb-1">Who assessed, collected and approved</h5>
+              {data.oversight.length === 0 ? <p className="text-sm text-muted">No fines in this period.</p> : (
+                <div className="overflow-x-auto">
+                  <table className="w-full text-sm">
+                    <thead><tr className="text-left text-xs text-muted"><th className="py-1 pr-3 font-medium">Fine</th><th className="py-1 pr-3 font-medium">Assessed by</th><th className="py-1 pr-3 font-medium">Collected by</th><th className="py-1 font-medium">Approved by</th></tr></thead>
+                    <tbody className="divide-y divide-base">
+                      {data.oversight.map((o) => (
+                        <tr key={o.id}>
+                          <td className="py-1.5 pr-3 text-body">{o.fineNumber ?? o.bookTitle}<span className="block text-xs text-muted">{o.borrowerName ?? 'Borrower'} · {formatMWK(o.amount)}</span></td>
+                          <td className="py-1.5 pr-3 text-body">{o.assessedBy ?? 'Unknown'}</td>
+                          <td className="py-1.5 pr-3 text-body">{o.collectedBy.join(', ') || 'None'}</td>
+                          <td className="py-1.5 text-body">{o.approvedBy.join(', ') || 'None'}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </div>
+          </>
+        )}
+    </div>
+  )
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
 // THE TAB
 // ─────────────────────────────────────────────────────────────────────────────
 
@@ -446,6 +568,8 @@ export function LibraryFinesTab() {
   const canReceive = finance.can('libraryFine.receivePayment')
   const canReverse = finance.can('libraryFine.reversePayment')
   const canDecide = finance.can('libraryFine.decideReversal')
+  const canSeeReports = finance.can('libraryFine.reports')
+  const [showReports, setShowReports] = useState(false)
 
   const [filters, setFilters] = useState<FineListFilters>({ status: 'OPEN' })
   const [waiverFor, setWaiverFor] = useState<ApiLibraryFine | null>(null)
@@ -479,6 +603,15 @@ export function LibraryFinesTab() {
       </div>
 
       {canDecideWaivers && <WaiverInbox />}
+
+      {canSeeReports && (
+        <div className="space-y-2">
+          <button type="button" className={TEXT_BTN} aria-expanded={showReports} onClick={() => setShowReports((v) => !v)}>
+            {showReports ? 'Hide fine reports' : 'Show fine reports'}
+          </button>
+          {showReports && <FineReportsPanel />}
+        </div>
+      )}
 
       <div className="flex flex-wrap gap-2" role="group" aria-label="Filter the fines">
         <select aria-label="Status" value={filters.status ?? 'OPEN'} onChange={(e) => set({ status: e.target.value })} className={SELECT}>

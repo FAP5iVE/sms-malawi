@@ -18,7 +18,7 @@ import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import type {
   ApiFinanceSummary, ApiInvoice, ApiExpense, ApiScholarship, ApiDebtsSummary,
   ApiStudentCredit, ApiFeeStructure, ApiStudentFeeCommitment, ApiBulkInvoiceResult,
-  ApiStudentBillingStandingResponse, ApiPostingExceptionList, ApiLibraryFine,
+  ApiStudentBillingStandingResponse, ApiPostingExceptionList, ApiLibraryFine, ApiStaffFineClearance, ApiFineReports,
 } from '@shared/types/api'
 import type {
   RecordPaymentInput, CreateExpenseInput, CreateBudgetInput,
@@ -588,6 +588,27 @@ export function useFinanceLibraryFines(filters: FineListFilters) {
       for (const [key, value] of Object.entries(filters)) if (value) params.set(key, value)
       return apiFetch<ApiLibraryFine[]>(`/finances/library-fines?${params}`)
     },
+  })
+}
+
+// [P6-04] HR's clearance view of one staff member, and the Finance fine reports. Both only read.
+export function useStaffFineClearance(staffId: string | undefined, options: { enabled?: boolean } = {}) {
+  return useQuery({
+    queryKey: [...queryKeys.finances.libraryFines(), 'staff-clearance', staffId ?? ''] as const,
+    queryFn: () => apiFetch<ApiStaffFineClearance>(`/finances/library-fines/staff-clearance/${staffId}`),
+    enabled: (options.enabled ?? true) && !!staffId,
+  })
+}
+
+export function useFineReports(range: { from?: string; to?: string }, options: { enabled?: boolean } = {}) {
+  return useQuery({
+    queryKey: [...queryKeys.finances.libraryFines(), 'reports', range.from ?? '', range.to ?? ''] as const,
+    queryFn: () => {
+      const params = new URLSearchParams()
+      if (range.from && range.to) { params.set('from', range.from); params.set('to', range.to) }
+      return apiFetch<ApiFineReports>(`/finances/library-fines/reports?${params}`)
+    },
+    enabled: options.enabled ?? true,
   })
 }
 

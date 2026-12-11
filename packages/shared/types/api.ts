@@ -880,6 +880,53 @@ export interface ApiMyFine {
   waiver: { id: string; status: 'PENDING' | 'APPROVED' | 'REJECTED' | 'WITHDRAWN'; requestKind?: 'WAIVER' | 'CANCEL'; requestedByMe?: boolean; reason: string; reviewNotes: string | null; createdAt: string } | null
 }
 
+/** [P6-04] A receipt that paid part or all of one of the person's fines (GET /library/fines/mine). */
+export interface ApiMyFinePayment {
+  id: string; paymentNumber: string; amount: number; method: string; paidAt: string; accountName: string
+  status: 'RECORDED' | 'REVERSED'
+}
+/** [P6-04] An account Finance has flagged to take fines. Only the masked number is ever sent. */
+export interface ApiHowToPayAccount {
+  id: string; displayName: string; providerName: string | null; accountNumberMasked: string | null; supportedMethods: string[]
+}
+/** [P6-04] "My library fines": the fines with their receipts, what is owed, and, while something is owed, how to pay. */
+export interface ApiMyFinesOverview {
+  finesV2: boolean
+  owed: number
+  fines: Array<ApiMyFine & { payments: ApiMyFinePayment[] }>
+  howToPay: { instructions: string; allowPartial: boolean; accounts: ApiHowToPayAccount[] } | null
+}
+
+/** [P6-04] HR's view of what a staff member still owes the library (GET /finances/library-fines/staff-clearance/:staffId). */
+export interface ApiStaffFineClearance {
+  staffId: string; staffName: string; cleared: boolean; totalOutstanding: number
+  openFines: Array<{
+    id: string; fineNumber: string | null; bookTitle: string; kind: ApiLibraryFineKind; amount: number; amountPaid: number
+    outstanding: number; status: ApiLibraryFineStatus; createdAt: string; requestPending: 'WAIVER' | 'CANCEL' | null
+  }>
+}
+
+/** [P6-04] The fine reports (GET /finances/library-fines/reports). */
+export interface ApiFineReportRow { key: string; label: string; count: number; amount: number }
+export interface ApiFineReports {
+  asOf: string
+  period: { from: string | null; to: string | null }
+  ageing: {
+    buckets: ApiFineReportRow[]; booked: number; unbooked: number; unbookedCount: number
+    ledgerAccountCode: string; ledgerBalance: number | null; difference: number | null
+  }
+  collected: { total: number; byAccount: ApiFineReportRow[]; byMethod: ApiFineReportRow[]; byPayerType: ApiFineReportRow[] }
+  waived: {
+    total: number
+    rows: Array<{ id: string; fineNumber: string | null; borrowerName: string | null; bookTitle: string; amount: number; reason: string; approvedBy: string | null; approvedAt: string | null; requestedBy: string | null }>
+  }
+  outstandingByStaff: Array<{ staffId: string; staffName: string; openFines: number; outstanding: number }>
+  oversight: Array<{
+    id: string; fineNumber: string | null; borrowerName: string | null; bookTitle: string; amount: number; status: string
+    createdAt: string; assessedBy: string | null; collectedBy: string[]; approvedBy: string[]
+  }>
+}
+
 export interface ApiFinanceSummary {
   totalCollected: number
   totalOutstanding: number

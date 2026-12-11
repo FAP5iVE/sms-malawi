@@ -17,10 +17,10 @@
  */
 
 import { useState, type FormEvent } from 'react'
-import { formatMWK } from '@shared/constants/malawi'
+import { formatMWK, PAYMENT_METHOD_LABELS } from '@shared/constants/malawi'
 import type { ApiLibraryFineKind, ApiMyBorrowing, ApiMyFine } from '@shared/types/api'
 import { fineOutstanding } from '@shared/schemas/finance'
-import { useCreateFineWaiver, useMyBorrowings, useMyFines, useRequestFineCancel, useWithdrawFineWaiver } from '@/hooks/useLibrary'
+import { useCreateFineWaiver, useMyBorrowings, useMyFines, useMyFinesOverview, useRequestFineCancel, useWithdrawFineWaiver } from '@/hooks/useLibrary'
 import { useFinanceAccess } from '@/hooks/usePermissions'
 import { Modal, MODAL_BTN_PRIMARY, MODAL_BTN_SECONDARY } from '@/components/shared/Modal'
 
@@ -474,5 +474,74 @@ export function RequestCancelDialog({ fine, onClose }: {
         </p>
       )}
     </Modal>
+  )
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// HOW TO PAY AND MY RECEIPTS [P6-04]: the money side of "My library fines", for students and staff alike.
+// Fines are paid at the Finance office; the library desk does not take money. Only masked numbers are shown.
+// ─────────────────────────────────────────────────────────────────────────────
+
+export function HowToPayPanel() {
+  const { data, isLoading, isError } = useMyFinesOverview()
+  if (isLoading || isError || !data) return null
+
+  const receipts = data.fines.flatMap((f) => f.payments.map((p) => ({ ...p, fineNumber: f.fineNumber, bookTitle: f.bookTitle })))
+  const pay = data.howToPay
+  if (!pay && receipts.length === 0) return null
+
+  return (
+    <div className="space-y-4 pb-4 border-b border-base">
+      {pay && (
+        <section aria-label="How to pay" className="space-y-2">
+          <div>
+            <h3 className="font-heading font-semibold text-sm text-body">How to pay</h3>
+            <p className="text-xs text-muted">
+              You owe {formatMWK(data.owed)}. Pay at the Finance office; the library desk cannot take fine payments.
+              {pay.allowPartial ? ' You may pay part of a fine now and the rest later.' : ' Each fine is paid in full.'}
+            </p>
+          </div>
+          {pay.instructions && <p className="text-sm text-body whitespace-pre-line">{pay.instructions}</p>}
+          {pay.accounts.length === 0 ? (
+            <p className="text-sm text-muted">Ask the Finance office which account to use.</p>
+          ) : (
+            <ul className="divide-y divide-base border border-base rounded-xl">
+              {pay.accounts.map((a) => (
+                <li key={a.id} className="px-3 py-2.5 text-sm">
+                  <span className="block font-medium text-body">{a.displayName}</span>
+                  <span className="block text-xs text-muted">
+                    {[a.providerName, a.accountNumberMasked].filter(Boolean).join(' · ')}
+                    {a.supportedMethods.length > 0 && ` · ${a.supportedMethods.map((m) => PAYMENT_METHOD_LABELS[m as keyof typeof PAYMENT_METHOD_LABELS] ?? m).join(', ')}`}
+                  </span>
+                </li>
+              ))}
+            </ul>
+          )}
+          <p className="text-xs text-muted">Keep your mobile money or bank reference. Finance asks for it and gives you a receipt.</p>
+        </section>
+      )}
+
+      {receipts.length > 0 && (
+        <section aria-label="My fine receipts" className="space-y-2">
+          <h3 className="font-heading font-semibold text-sm text-body">My receipts</h3>
+          <ul className="divide-y divide-base">
+            {receipts.map((r) => (
+              <li key={r.id} className="py-2 flex items-start justify-between gap-3 text-sm">
+                <span className="min-w-0">
+                  <span className="block font-medium text-body">{r.paymentNumber}</span>
+                  <span className="block text-xs text-muted">
+                    {r.fineNumber ? `${r.fineNumber} · ` : ''}{r.bookTitle} · {fmtDate(r.paidAt)} · {r.accountName}
+                  </span>
+                </span>
+                <span className="shrink-0 text-right">
+                  <span className="block font-semibold text-body">{formatMWK(r.amount)}</span>
+                  {r.status === 'REVERSED' && <span className="block text-xs text-tone-coral">Reversed</span>}
+                </span>
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
+    </div>
   )
 }

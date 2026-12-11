@@ -24,7 +24,7 @@ import type {
   CreateRecommendationInput, ReviewRecommendationInput, RejectRecommendationInput,
   CreateFineWaiverInput, RejectFineWaiverInput, CreateDigitalResourceInput,
 } from '@shared/schemas/library'
-import type { ApiResourceRecommendation, ApiFineWaiverRequest, ApiLibraryFine, ApiLibraryConditionEntry, ApiMyBorrowings, ApiMyFine } from '@shared/types/api'
+import type { ApiResourceRecommendation, ApiFineWaiverRequest, ApiLibraryFine, ApiLibraryConditionEntry, ApiMyBorrowings, ApiMyFine, ApiMyFinesOverview } from '@shared/types/api'
 import type { CreateLibraryFineInput } from '@shared/schemas/finance'
 import { apiAction, apiFetch, queryKeys } from '@/lib/api-client'
 import { uploadFileDirectly } from '@/lib/directUpload'
@@ -205,6 +205,15 @@ export function useMyFines(options: { enabled?: boolean } = {}) {
   return useQuery({
     queryKey: queryKeys.library.myFines(),
     queryFn: () => apiFetch<ApiMyFine[]>('/library/my/fines'),
+    enabled: options.enabled ?? true,
+  })
+}
+
+/** [P6-04] "My library fines" with receipts and the How to pay panel. */
+export function useMyFinesOverview(options: { enabled?: boolean } = {}) {
+  return useQuery({
+    queryKey: [...queryKeys.library.myFines(), 'overview'] as const,
+    queryFn: () => apiFetch<ApiMyFinesOverview>('/library/fines/mine'),
     enabled: options.enabled ?? true,
   })
 }

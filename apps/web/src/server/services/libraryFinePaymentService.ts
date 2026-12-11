@@ -30,9 +30,10 @@ import * as auditService from '@/server/services/auditService'
 import { assertDateOpen } from '@/server/services/financialPeriodService'
 import { createMappingResolver } from '@/server/services/accountMappingService'
 import { nextNumber } from '@/server/services/invoiceNumberService'
-import { eq, gt, lte, round2, sub, toNumber, ZERO, money } from '@/lib/money'
+import { add, eq, gt, lte, round2, sub, toNumber, ZERO, money } from '@/lib/money'
 import { schoolDayOf } from '@shared/utils/assignment'
 import { SETTING_KEYS } from '@shared/types/settings'
+import { OPEN_FINE_STATUSES, fineOutstanding } from '@shared/schemas/finance'
 
 export const PAYMENT_NUMBER_KEY = 'LFP'
 
@@ -528,5 +529,225 @@ export async function getPaymentReceipt(paymentId: string) {
       balance: toNumber(sub(row.fine.amount, row.fine.amountPaid)),
       status: row.fine.status,
     },
+  }
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// [P6-04] HR CLEARANCE AND THE FINE REPORTS (spec Part 4 §9.4 point 3, §9.6). Everything below only reads.
+// ─────────────────────────────────────────────────────────────────────────────
+
+export interface StaffClearanceView {
+  staffId: string
+  staffName: string
+  cleared: boolean
+  totalOutstanding: number
+  openFines: Array<{
+    id: string; fineNumber: string | null; bookTitle: string; kind: string; amount: number; amountPaid: number
+    outstanding: number; status: string; createdAt: Date; requestPending: 'WAIVER' | 'CANCEL' | null
+  }>
+}
+
+/**
+ * What a staff member still owes the library, for HR's exit and contract-end checks. It informs. It never deducts, never
+ * clears and never blocks: the decision stays with HR, and payment is taken at the Finance counter.
+ */
+export async function getStaffClearance(staffId: string): Promise<StaffClearanceView> {
+  const staff = await prisma.staffProfile.findUnique({ where: { id: staffId }, select: { id: true, firstName: true, lastName: true } })
+  if (!staff) throw new FinancialError('NOT_FOUND', 404, 'Staff member not found.')
+  const fines = await prisma.libraryFine.findMany({
+    where: { staffId, status: { in: [...OPEN_FINE_STATUSES] } },
+    orderBy: { createdAt: 'asc' },
+    select: {
+      id: true, fineNumber: true, bookTitle: true, kind: true, amount: true, amountPaid: true, status: true, createdAt: true,
+      waiverRequests: { where: { status: 'PENDING' }, select: { id: true, requestKind: true }, take: 1 },
+    },
+  })
+  const openFines = fines.map((f) => ({
+    id: f.id, fineNumber: f.fineNumber, bookTitle: f.bookTitle, kind: f.kind, amount: Number(f.amount), amountPaid: Number(f.amountPaid),
+    outstanding: fineOutstanding(f), status: f.status, createdAt: f.createdAt,
+    requestPending: f.waiverRequests[0] ? (f.waiverRequests[0].requestKind === 'CANCEL' ? 'CANCEL' as const : 'WAIVER' as const) : null,
+  }))
+  const totalOutstanding = toNumber(openFines.reduce((sum, f) => add(sum, f.outstanding), ZERO))
+  return { staffId: staff.id, staffName: `${staff.firstName} ${staff.lastName}`, cleared: openFines.length === 0, totalOutstanding, openFines }
+}
+
+// ── Receivable ageing ──
+
+const AGEING_BUCKETS = [
+  { key: '0-30', label: '0 to 30 days', max: 30 },
+  { key: '31-60', label: '31 to 60 days', max: 60 },
+  { key: '61-90', label: '61 to 90 days', max: 90 },
+  { key: '90+', label: 'Over 90 days', max: Infinity },
+] as const
+
+/**
+ * Open balances by how long they have been booked as owed (PR-23). A fine written before accrual was introduced is not in
+ * account 1110, so it is reported apart and the tie to the ledger stays honest.
+ */
+export function ageFines(
+  fines: ReadonlyArray<{ amount: unknown; amountPaid: unknown; accruedAt: Date | null }>,
+  asOf: Date,
+) {
+  const sums = AGEING_BUCKETS.map(() => ({ count: 0, amount: ZERO }))
+  let booked = ZERO
+  let unbooked = ZERO
+  let unbookedCount = 0
+  for (const f of fines) {
+    const left = sub(money(f.amount as string | number), money((f.amountPaid ?? 0) as string | number))
+    if (!gt(left, ZERO)) continue
+    if (!f.accruedAt) { unbooked = add(unbooked, left); unbookedCount += 1; continue }
+    const days = Math.max(0, Math.floor((asOf.getTime() - f.accruedAt.getTime()) / 86_400_000))
+    const i = AGEING_BUCKETS.findIndex((b) => days <= b.max)
+    sums[i]!.count += 1
+    sums[i]!.amount = add(sums[i]!.amount, left)
+    booked = add(booked, left)
+  }
+  return {
+    buckets: AGEING_BUCKETS.map((b, i) => ({ key: b.key, label: b.label, count: sums[i]!.count, amount: toNumber(sums[i]!.amount) })),
+    booked: toNumber(booked), unbooked: toNumber(unbooked), unbookedCount,
+  }
+}
+
+// ── Collected ──
+
+export interface CollectedRow { key: string; label: string; count: number; amount: number }
+
+function tally(rows: Map<string, { label: string; count: number; amount: ReturnType<typeof money> }>): CollectedRow[] {
+  return [...rows.entries()]
+    .map(([key, v]) => ({ key, label: v.label, count: v.count, amount: toNumber(v.amount) }))
+    .sort((a, b) => b.amount - a.amount || a.label.localeCompare(b.label))
+}
+
+/** What was received, by financial account, by payment method and by payer type. Each way adds up to the same total. */
+export function groupCollected(payments: ReadonlyArray<{
+  amount: unknown; method: string; financialAccountId: string
+  financialAccount: { displayName: string }; fine: { studentId: string | null; staffId: string | null }
+}>) {
+  const byAccount = new Map<string, { label: string; count: number; amount: ReturnType<typeof money> }>()
+  const byMethod = new Map<string, { label: string; count: number; amount: ReturnType<typeof money> }>()
+  const byPayer = new Map<string, { label: string; count: number; amount: ReturnType<typeof money> }>()
+  let total = ZERO
+  const bump = (m: typeof byAccount, key: string, label: string, amount: ReturnType<typeof money>) => {
+    const cur = m.get(key) ?? { label, count: 0, amount: ZERO }
+    m.set(key, { label, count: cur.count + 1, amount: add(cur.amount, amount) })
+  }
+  for (const p of payments) {
+    const amount = money(p.amount as string | number)
+    total = add(total, amount)
+    bump(byAccount, p.financialAccountId, p.financialAccount.displayName, amount)
+    bump(byMethod, p.method, p.method, amount)
+    const payer = p.fine.studentId ? 'STUDENT' : 'STAFF'
+    bump(byPayer, payer, payer === 'STUDENT' ? 'Students' : 'Staff', amount)
+  }
+  return { total: toNumber(total), byAccount: tally(byAccount), byMethod: tally(byMethod), byPayerType: tally(byPayer) }
+}
+
+export interface FineReportRange { from?: Date | undefined; to?: Date | undefined }
+
+/**
+ * The fine reports (spec Part 4 §9.6). Ageing and the staff list are as of now; collected, waived and the oversight
+ * listing cover the period given (all time when none).
+ */
+export async function getFineReports(range: FineReportRange = {}, asOf: Date = new Date()) {
+  const window: { gte?: Date; lte?: Date } | null = range.from || range.to
+    ? { ...(range.from ? { gte: range.from } : {}), ...(range.to ? { lte: range.to } : {}) }
+    : null
+
+  const [openFines, payments, waivers, raised] = await Promise.all([
+    prisma.libraryFine.findMany({
+      where: { status: { in: [...OPEN_FINE_STATUSES] } },
+      select: { id: true, fineNumber: true, studentId: true, staffId: true, amount: true, amountPaid: true, accruedAt: true, status: true },
+    }),
+    prisma.libraryFinePayment.findMany({
+      where: { status: 'RECORDED', ...(window ? { paidAt: window } : {}) },
+      select: {
+        amount: true, method: true, financialAccountId: true,
+        financialAccount: { select: { displayName: true } }, fine: { select: { studentId: true, staffId: true } },
+      },
+    }),
+    prisma.fineWaiverRequest.findMany({
+      where: { status: 'APPROVED', requestKind: 'WAIVER', ...(window ? { reviewedAt: window } : {}) },
+      orderBy: { reviewedAt: 'desc' },
+      take: 500,
+      select: {
+        id: true, approvedAmount: true, reason: true, reviewedByUid: true, reviewedAt: true, requestedByUid: true,
+        fine: { select: { fineNumber: true, studentId: true, staffId: true, bookTitle: true } },
+      },
+    }),
+    prisma.libraryFine.findMany({
+      where: window ? { createdAt: window } : {},
+      orderBy: { createdAt: 'desc' },
+      take: 500,
+      select: {
+        id: true, fineNumber: true, studentId: true, staffId: true, bookTitle: true, amount: true, markedByUid: true, status: true, createdAt: true,
+        payments: { where: { status: 'RECORDED' }, select: { receivedByUid: true } },
+        waiverRequests: { where: { status: 'APPROVED' }, select: { reviewedByUid: true } },
+      },
+    }),
+  ])
+
+  // Names, looked up once: the people who acted by sign-in id, and the borrowers by record id.
+  const uids = new Set<string>()
+  for (const w of waivers) if (w.reviewedByUid) uids.add(w.reviewedByUid)
+  for (const f of raised) {
+    uids.add(f.markedByUid)
+    for (const p of f.payments) uids.add(p.receivedByUid)
+    for (const w of f.waiverRequests) if (w.reviewedByUid) uids.add(w.reviewedByUid)
+  }
+  const staffIds = new Set<string>()
+  const studentIds = new Set<string>()
+  for (const f of [...openFines, ...raised]) { if (f.staffId) staffIds.add(f.staffId); if (f.studentId) studentIds.add(f.studentId) }
+  for (const w of waivers) { if (w.fine.staffId) staffIds.add(w.fine.staffId); if (w.fine.studentId) studentIds.add(w.fine.studentId) }
+
+  const [actors, staffByIdRows, studentRows, receivableCode] = await Promise.all([
+    uids.size ? prisma.staffProfile.findMany({ where: { uid: { in: [...uids] } }, select: { uid: true, firstName: true, lastName: true } }) : [],
+    staffIds.size ? prisma.staffProfile.findMany({ where: { id: { in: [...staffIds] } }, select: { id: true, firstName: true, lastName: true } }) : [],
+    studentIds.size ? prisma.student.findMany({ where: { id: { in: [...studentIds] } }, select: { id: true, firstName: true, lastName: true } }) : [],
+    createMappingResolver().code('AR.FINE'),
+  ])
+  const actorName = new Map<string, string>(actors.map((a: { uid: string; firstName: string; lastName: string }) => [a.uid, `${a.firstName} ${a.lastName}`]))
+  const staffName = new Map<string, string>(staffByIdRows.map((s: { id: string; firstName: string; lastName: string }) => [s.id, `${s.firstName} ${s.lastName}`]))
+  const studentName = new Map<string, string>(studentRows.map((s: { id: string; firstName: string; lastName: string }) => [s.id, `${s.firstName} ${s.lastName}`]))
+  const who = (uid: string | null | undefined) => (uid ? actorName.get(uid) ?? 'Unknown user' : null)
+  const borrower = (f: { studentId: string | null; staffId: string | null }) =>
+    (f.studentId ? studentName.get(f.studentId) : f.staffId ? staffName.get(f.staffId) : undefined) ?? null
+
+  // Ageing, tied to the receivable account.
+  const ageing = ageFines(openFines, asOf)
+  const ledger = await prisma.chartOfAccount.findUnique({ where: { code: receivableCode }, select: { code: true, balance: true } })
+  const ledgerBalance = ledger ? toNumber(money(ledger.balance as unknown as string)) : null
+  const difference = ledgerBalance === null ? null : toNumber(sub(money(ledgerBalance), money(ageing.booked)))
+
+  // Outstanding by staff member, largest first.
+  const staffTotals = new Map<string, { count: number; amount: ReturnType<typeof money> }>()
+  for (const f of openFines) {
+    if (!f.staffId) continue
+    const cur = staffTotals.get(f.staffId) ?? { count: 0, amount: ZERO }
+    staffTotals.set(f.staffId, { count: cur.count + 1, amount: add(cur.amount, sub(money(f.amount as string), money(f.amountPaid as string))) })
+  }
+  const outstandingByStaff = [...staffTotals.entries()]
+    .map(([staffId, v]) => ({ staffId, staffName: staffName.get(staffId) ?? 'Unknown staff member', openFines: v.count, outstanding: toNumber(v.amount) }))
+    .sort((a, b) => b.outstanding - a.outstanding)
+
+  const waivedRows = waivers.map((w) => ({
+    id: w.id, fineNumber: w.fine.fineNumber, borrowerName: borrower(w.fine), bookTitle: w.fine.bookTitle,
+    amount: Number(w.approvedAmount ?? 0), reason: w.reason, approvedBy: who(w.reviewedByUid), approvedAt: w.reviewedAt,
+    requestedBy: who(w.requestedByUid),
+  }))
+
+  return {
+    asOf,
+    period: { from: range.from ?? null, to: range.to ?? null },
+    ageing: { ...ageing, ledgerAccountCode: receivableCode, ledgerBalance, difference },
+    collected: groupCollected(payments),
+    waived: { total: toNumber(waivedRows.reduce((s, r) => add(s, r.amount), ZERO)), rows: waivedRows },
+    outstandingByStaff,
+    oversight: raised.map((f) => ({
+      id: f.id, fineNumber: f.fineNumber, borrowerName: borrower(f), bookTitle: f.bookTitle, amount: Number(f.amount), status: f.status,
+      createdAt: f.createdAt,
+      assessedBy: who(f.markedByUid),
+      collectedBy: [...new Set(f.payments.map((p) => who(p.receivedByUid)).filter((n): n is string => n !== null))],
+      approvedBy: [...new Set(f.waiverRequests.map((w) => who(w.reviewedByUid)).filter((n): n is string => n !== null))],
+    })),
   }
 }

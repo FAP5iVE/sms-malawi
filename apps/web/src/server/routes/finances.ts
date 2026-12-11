@@ -77,7 +77,7 @@ import 'server-only'
 import { Router } from 'express'
 import { rateLimit } from '@/lib/ratelimit'
 import { idempotent } from '@/server/middleware/idempotency'
-import { parseDateRange, parsePageParams } from '@/lib/requestLimits'
+import { parseDateRange, parsePageParams, RequestCostError } from '@/lib/requestLimits'
 import multer from 'multer'
 import { verifyAuth } from '@/lib/verifyAuth'
 import { requireFinancePermission } from '@/server/middleware/verifyPermission'
@@ -1172,6 +1172,28 @@ async function requireFinesV2(): Promise<void> {
   }
 }
 const finePaymentTags = (route: string) => ({ tags: { module: 'finances', route } })
+
+// [P6-04] HR's exit and contract-end check. It informs: nothing is deducted, cleared or blocked here (spec Part 4 §9.4).
+financesRouter.get('/library-fines/staff-clearance/:staffId', verifyAuth, requireFinancePermission('libraryFine.staffClearance'), async (req, res) => {
+  try {
+    return res.json(await libraryFinePaymentService.getStaffClearance(String(req.params.staffId)))
+  } catch (err: unknown) {
+    return sendError(res, err, finePaymentTags('library-fine-staff-clearance'))
+  }
+})
+
+// [P6-04] The fine reports (spec Part 4 §9.6): ageing tied to account 1110, collected, waived, owed by staff, oversight.
+financesRouter.get('/library-fines/reports', verifyAuth, requireFinancePermission('libraryFine.reports'), async (req, res) => {
+  try {
+    const range = parseDateRange(req.query, { optional: true })
+    return res.json(await libraryFinePaymentService.getFineReports(
+      range ? { from: range.from, to: new Date(range.to.getTime() + 24 * 60 * 60 * 1000 - 1) } : {},
+    ))
+  } catch (err: unknown) {
+    if (err instanceof RequestCostError) return res.status(400).json({ error: err.message })
+    return sendError(res, err, finePaymentTags('library-fine-reports'))
+  }
+})
 
 financesRouter.get('/library-fines/payment-options', verifyAuth, requireFinancePermission('libraryFine.list'), async (_req, res) => {
   try {

@@ -326,6 +326,13 @@ libraryRouter.get('/my/fines', verifyAuth, requirePermission('library.viewOwnFin
     return res.json(await libService.listMyFines(req.user!.uid))
   })
 
+// [P6-04] "My library fines": the same person-scoped list with the receipts that paid each fine and, while something is
+// owed, the How to pay panel (accounts flagged RECEIVE_FINES, masked numbers). GET /my/fines above is kept as it was.
+libraryRouter.get('/fines/mine', verifyAuth, requirePermission('library.viewOwnFines'),
+  async (req, res) => {
+    return res.json(await libService.getMyFinesOverview(req.user!.uid))
+  })
+
 // ── FINE WAIVER REQUESTS (registered before GET /:id — see header) ──
 libraryRouter.get('/fine-waivers', verifyAuth, requireFinancePermission('fineWaiver.list'),
   async (req, res) => {

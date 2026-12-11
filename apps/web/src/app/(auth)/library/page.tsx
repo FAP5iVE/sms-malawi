@@ -92,7 +92,7 @@ import { fineOutstanding } from '@shared/schemas/finance'
 import { statusWord } from '@/lib/hills/statusWord'
 import { apiFetch }          from '@/lib/api-client'
 import { usePermissions, useFinanceAccess } from '@/hooks/usePermissions'
-import { MyBorrowingsPanel, FineWaiverRequestPanel, RequestWaiverDialog, RequestCancelDialog, FINE_KIND_LABEL } from '@/components/library/MyLibrary'
+import { MyBorrowingsPanel, FineWaiverRequestPanel, HowToPayPanel, RequestWaiverDialog, RequestCancelDialog, FINE_KIND_LABEL } from '@/components/library/MyLibrary'
 import { useFinePaymentOptions } from '@/hooks/useFinances'
 import { toast } from 'sonner'
 import { DigitalResourceViewer } from '@/components/library/DigitalResourceViewer'
@@ -2080,6 +2080,7 @@ function LibraryContent() {
             <div className="space-y-4">
               {/* [FIX] Was a free-text "Fine ID" box nobody could fill in. The person now picks from
                   the fines charged to them (late, damaged and lost), each with its waiver status. */}
+              <HowToPayPanel />
               <FineWaiverRequestPanel />
 
               {canSeeWaivers && (
