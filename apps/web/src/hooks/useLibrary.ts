@@ -490,4 +490,4 @@ export function useOverdueByClass() {
       students: { studentName: string; bookTitle: string; dueDate: string }[]
     }[]>('/library/reports/overdue-by-class'),
   })
-}
+}

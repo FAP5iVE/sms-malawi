@@ -966,4 +966,4 @@ export async function getCatalogReportStats() {
       availableCount: c._sum.availableCopies ?? 0,
     })),
   }
-}
+}
