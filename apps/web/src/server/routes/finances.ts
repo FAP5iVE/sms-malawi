@@ -82,12 +82,16 @@ import multer from 'multer'
 import { verifyAuth } from '@/lib/verifyAuth'
 import { requireFinancePermission } from '@/server/middleware/verifyPermission'
 import {
-  ApproveExpenseSchema,
+  ApproveExpenseWithAllocationsSchema,
+  CreateExpenseV2Schema,
+  ExpenseEvidenceKindSchema,
+  RejectBudgetSchema,
+  RecordExpensePaymentSchema,
+  DecideExpensePaymentSchema,
   RecordPaymentSchema,
   GenerateInvoiceSchema,
   CreateFeeStructureSchema,
   UpdateFeeStructureSchema,
-  CreateExpenseSchema,
   CreateScholarshipSchema,
   CreateInstallmentPlanSchema,
   CreateLibraryFineSchema,
@@ -103,6 +107,8 @@ import { Prisma, InvoiceStatus, FineStatus } from '@prisma/client'
 import * as feeService from '@/server/services/feeService'
 import * as auditService from '@/server/services/auditService'
 import * as budgetService from '@/server/services/budgetService'
+import * as expenseService from '@/server/services/expenseService'
+import * as expensePaymentService from '@/server/services/expensePaymentService'
 import * as expenseApprovalService from '@/server/services/expenseApprovalService'
 import * as postingRecoveryService from '@/server/services/postingRecoveryService'
 import * as installmentService from '@/server/services/installmentService'
@@ -121,7 +127,7 @@ import { serializeDecimals } from '@/lib/serialize'
 import * as accountingService from '@/server/services/accountingService'
 import * as forecastService from '@/server/services/forecastService'
 import { generateFinancialReport } from '@/server/services/reportExportService'
-import { getSignedViewUrl, uploadFile, assertUploadAllowed, FILE_PREFIX } from '@/lib/storage'
+import { getSignedViewUrl, uploadFile } from '@/lib/storage'
 import { prisma } from '@/lib/prisma'
 import { bulkGenerateInvoices } from '@/server/services/bulkInvoiceService'
 import * as budgetWindowService from '@/server/services/budgetWindowService'
@@ -155,7 +161,11 @@ async function yearFrom(value: unknown): Promise<string> {
 // server will accept (FINANCE_GATES). Any signed-in user; it names no data.
 financesRouter.get('/access', verifyAuth, async (_req, res) => {
   try {
-    return res.json({ permissionsV2: await settingsService.isFinanceV2('permissions') })
+    return res.json({
+      permissionsV2: await settingsService.isFinanceV2('permissions'),
+      // [P4-02] The Expenses screen shows the owed-then-paid flow while this is on.
+      expensesV2: await settingsService.isFinanceV2('expenses'),
+    })
   } catch (err: unknown) {
     return sendError(res, err, { tags: { module: 'finances', route: 'access' } })
   }
@@ -629,24 +639,16 @@ financesRouter.get('/expenses', verifyAuth, requireFinancePermission('expense.vi
   res.json(expenses)
 })
 
+// [P4-02] The row is built from named fields only (it used to be the whole request body); the rules are in expenseService.
 financesRouter.post('/expenses', verifyAuth, requireFinancePermission('expense.create'), async (req, res) => {
-  const parsed = CreateExpenseSchema.safeParse(req.body)
+  const parsed = CreateExpenseV2Schema.safeParse(req.body)
   if (!parsed.success) return res.status(400).json({ errors: parsed.error.flatten() })
-  const expense = await prisma.$transaction(async (tx) => {
-    const created = await tx.expense.create({
-      data: {
-        ...parsed.data,
-        recordedByUid: req.user!.uid,
-        incurredAt: new Date(parsed.data.incurredAt),
-      } as Prisma.ExpenseUncheckedCreateInput,
-    })
-    await auditService.recordFinancial(tx, {
-      action: 'finance.expense_created', entityType: 'Expense', entityId: created.id,
-      actorUid: req.user!.uid, actorRole: req.user!.role, after: created,
-    })
-    return created
-  })
-  res.status(201).json(expense)
+  try {
+    const expense = await expenseService.createExpense(parsed.data, req.user!.uid, req.user!.role)
+    return res.status(201).json(expense)
+  } catch (err: unknown) {
+    return sendError(res, err, { tags: { module: 'finances', route: 'expense-create' } })
+  }
 })
 
 // [R9] Receipt upload — the stored file's id (R2 object key) is saved on
@@ -665,30 +667,15 @@ financesRouter.post(
     // hanging the client's fetch indefinitely.
     try {
       if (!req.file) return res.status(400).json({ error: 'No file uploaded' })
-      assertUploadAllowed(FILE_PREFIX.EXPENSE_RECEIPT, {
-        name: req.file.originalname,
-        mimeType: req.file.mimetype,
-        sizeBytes: req.file.size,
-      })
-      const uploaded = await uploadFile(
-        FILE_PREFIX.EXPENSE_RECEIPT,
-        req.file.buffer,
-        req.file.originalname,
-        req.file.mimetype
+      // [P4-02] The file becomes a new evidence row; the current one is marked superseded, never overwritten (X-08).
+      const kindParsed = ExpenseEvidenceKindSchema.safeParse(req.body?.kind ?? 'RECEIPT')
+      if (!kindParsed.success) return res.status(400).json({ error: 'kind must be RECEIPT, SUPPLIER_INVOICE, DELIVERY_NOTE, APPROVAL_DOC or OTHER.' })
+      const saved = await expenseService.attachExpenseEvidence(
+        String(req.params.id),
+        { buffer: req.file.buffer, originalname: req.file.originalname, mimetype: req.file.mimetype },
+        kindParsed.data, req.user!.uid, req.user!.role,
       )
-      const id = String(req.params.id)
-      // Replacing the proof of an expense is recorded with the replacement: both keys are kept.
-      const expense = await prisma.$transaction(async (tx) => {
-        const before = await tx.expense.findUnique({ where: { id }, select: { receiptKey: true } })
-        const saved = await tx.expense.update({ where: { id }, data: { receiptKey: uploaded.fileId } })
-        await auditService.recordFinancial(tx, {
-          action: 'finance.expense_receipt_attached', entityType: 'Expense', entityId: id,
-          actorUid: req.user!.uid, actorRole: req.user!.role,
-          before: before ?? undefined, after: { receiptKey: saved.receiptKey },
-        })
-        return saved
-      })
-      res.status(201).json({ receiptKey: expense.receiptKey })
+      res.status(201).json({ receiptKey: saved.receiptKey, evidenceId: saved.id, supersededCount: saved.supersededCount })
     } catch (err: unknown) {
       return sendError(res, err, { tags: { module: 'finances', route: 'receipt-upload' } })
     }
@@ -703,13 +690,83 @@ financesRouter.get(
   verifyAuth,
   requireFinancePermission('expenseReceipt.view'),
   async (req, res) => {
-    const expense = await prisma.expense.findUniqueOrThrow({
-      where: { id: String(req.params.id) },
-      select: { receiptKey: true },
-    })
-    if (!expense.receiptKey) return res.status(404).json({ error: 'Receipt not yet uploaded' })
-    const url = await getSignedViewUrl(expense.receiptKey)
+    // [P4-02] The current evidence file (or an older receipt uploaded before evidence rows existed); ?evidenceId= names another.
+    const evidenceId = typeof req.query.evidenceId === 'string' ? req.query.evidenceId : undefined
+    const url = await expenseService.getExpenseEvidenceUrl(String(req.params.id), evidenceId)
+    if (!url) return res.status(404).json({ error: 'Receipt not yet uploaded' })
     res.json({ url })
+  }
+)
+
+// ── EXPENSE PAYMENT VOUCHERS [P4-03] (replaces PATCH /expenses/:id/mark-paid while finance.v2.expenses is on)
+// multipart: the form fields (amount, method, financialAccountId, reference, paidAt, payeeName?, evidenceKind?) and the file `evidence`.
+financesRouter.post(
+  '/expenses/:id/payments',
+  verifyAuth,
+  requireFinancePermission('expensePayment.record'),
+  upload.single('evidence'),
+  idempotent(),
+  async (req, res) => {
+    try {
+      if (!req.file) return res.status(400).json({ error: 'Attach the proof of payment (transfer slip, wallet message or signed cash voucher).' })
+      const parsed = RecordExpensePaymentSchema.safeParse(req.body ?? {})
+      if (!parsed.success) return res.status(400).json({ errors: parsed.error.flatten() })
+      const idempotency = await financialIdempotency(req, 'expensePayment.record')
+      const payment = await expensePaymentService.recordExpensePayment(
+        String(req.params.id), parsed.data,
+        { buffer: req.file.buffer, originalname: req.file.originalname, mimetype: req.file.mimetype },
+        req.user!.uid, req.user!.role, { idempotency },
+      )
+      return res.status(replayAwareStatus(res, idempotency, 201)).json(payment)
+    } catch (err: unknown) {
+      return sendError(res, err, { tags: { module: 'finances', route: 'expense-payment-record' } })
+    }
+  },
+)
+
+financesRouter.get('/expenses/:id/payments', verifyAuth, requireFinancePermission('expensePayment.view'), async (req, res) => {
+  res.json(await expensePaymentService.listExpensePayments(String(req.params.id)))
+})
+
+financesRouter.get('/expense-payments', verifyAuth, requireFinancePermission('expensePayment.view'), async (req, res) => {
+  const status = String(req.query.status ?? 'PENDING_APPROVAL')
+  if (!['PENDING_APPROVAL', 'RECORDED', 'REJECTED', 'REVERSED'].includes(status)) {
+    return res.status(400).json({ error: 'status must be PENDING_APPROVAL, RECORDED, REJECTED or REVERSED.' })
+  }
+  return res.json(await expensePaymentService.listPaymentsByStatus(status as 'PENDING_APPROVAL' | 'RECORDED' | 'REJECTED' | 'REVERSED'))
+})
+
+financesRouter.post('/expense-payments/:id/approve', verifyAuth, requireFinancePermission('expensePayment.approve'), idempotent(), async (req, res) => {
+  try {
+    const idempotency = await financialIdempotency(req, 'expensePayment.approve')
+    const payment = await expensePaymentService.approveExpensePayment(String(req.params.id), req.user!.uid, req.user!.role, { idempotency })
+    return res.status(replayAwareStatus(res, idempotency)).json(payment)
+  } catch (err: unknown) {
+    return sendError(res, err, { tags: { module: 'finances', route: 'expense-payment-approve' } })
+  }
+})
+
+financesRouter.post('/expense-payments/:id/reject', verifyAuth, requireFinancePermission('expensePayment.approve'), idempotent(), async (req, res) => {
+  const parsed = DecideExpensePaymentSchema.safeParse(req.body ?? {})
+  if (!parsed.success) return res.status(400).json({ errors: parsed.error.flatten() })
+  try {
+    const idempotency = await financialIdempotency(req, 'expensePayment.reject')
+    const payment = await expensePaymentService.rejectExpensePayment(
+      String(req.params.id), parsed.data.reason ?? '', req.user!.uid, req.user!.role, { idempotency },
+    )
+    return res.status(replayAwareStatus(res, idempotency)).json(payment)
+  } catch (err: unknown) {
+    return sendError(res, err, { tags: { module: 'finances', route: 'expense-payment-reject' } })
+  }
+})
+
+// [P4-02] Every evidence file of an expense, current and superseded.
+financesRouter.get(
+  '/expenses/:id/evidence',
+  verifyAuth,
+  requireFinancePermission('expenseReceipt.view'),
+  async (req, res) => {
+    res.json(await expenseService.listExpenseEvidence(String(req.params.id)))
   }
 )
 
@@ -724,17 +781,17 @@ financesRouter.patch(
   requireFinancePermission('expense.approve'),
   idempotent(),
   async (req, res) => {
-    const parsed = ApproveExpenseSchema.safeParse(req.body ?? {})
+    const parsed = ApproveExpenseWithAllocationsSchema.safeParse(req.body ?? {})
     if (!parsed.success) return res.status(400).json({ errors: parsed.error.flatten() })
     // paidImmediately decides which ledger account the approval posts
     // against: Cash (already paid) or Accounts Payable (owed). Defaults to
     // true so callers that don't send it keep approval = paid.
-    const { paidImmediately = true, budgetOverrideReason } = parsed.data
+    const { paidImmediately = true, budgetOverrideReason, allocations } = parsed.data
     try {
       const idempotency = await financialIdempotency(req, 'expense.approve')
       const expense = await expenseApprovalService.approveExpense(
         String(req.params.id), req.user!.uid, req.user!.role, paidImmediately,
-        { budgetOverrideReason, superUser: req.user!.superUser === true, idempotency },
+        { budgetOverrideReason, superUser: req.user!.superUser === true, idempotency, ...(allocations ? { allocations } : {}) },
       )
       return res.status(replayAwareStatus(res, idempotency)).json(expense)
     } catch (err: unknown) {
@@ -868,8 +925,64 @@ financesRouter.post('/budget', verifyAuth, requireFinancePermission('budget.mana
   if (!parsed.success) {
     return res.status(400).json({ error: parsed.error.errors[0]?.message ?? 'Invalid budget data.' })
   }
-  const budget = await budgetService.createBudget(parsed.data, req.user!.uid)
-  res.status(201).json(budget)
+  try {
+    const budget = await budgetService.createBudget(parsed.data, req.user!.uid, req.user!.role)
+    res.status(201).json(budget)
+  } catch (err: unknown) {
+    return sendError(res, err, { tags: { module: 'finances', route: 'budget-create' } })
+  }
+})
+
+// [P4-01] The single position (allocated, committed, spent, available for every line) and one line's drill-down.
+// `GET /budget` answers with the same function; this path is the name the plan gives it.
+financesRouter.get('/budget/position', verifyAuth, requireFinancePermission('budget.view'), async (req, res) => {
+  const { term } = req.query
+  const academicYear = await yearFrom(req.query.academicYear)
+  const rows = await budgetService.budgetPosition(academicYear, term ? { term: Number(term) } : {})
+  res.json({ academicYear, term: term ? Number(term) : null, rows })
+})
+
+financesRouter.get('/budget/:id/detail', verifyAuth, requireFinancePermission('budget.view'), async (req, res) => {
+  try {
+    res.json(await budgetService.getBudgetDetail(String(req.params.id)))
+  } catch (err: unknown) {
+    return sendError(res, err, { tags: { module: 'finances', route: 'budget-detail' } })
+  }
+})
+
+// [P4-01] SM-22: DRAFT → SUBMITTED (Finance), SUBMITTED → APPROVED or REJECTED (High Rank, not the creator or submitter).
+financesRouter.post('/budget/:id/submit', verifyAuth, requireFinancePermission('budget.submit'), idempotent(), async (req, res) => {
+  try {
+    const idempotency = await financialIdempotency(req, 'budget.submit')
+    const budget = await budgetService.submitBudget(String(req.params.id), req.user!.uid, req.user!.role, { idempotency })
+    return res.status(replayAwareStatus(res, idempotency)).json(budget)
+  } catch (err: unknown) {
+    return sendError(res, err, { tags: { module: 'finances', route: 'budget-submit' } })
+  }
+})
+
+financesRouter.post('/budget/:id/approve', verifyAuth, requireFinancePermission('budget.approve'), idempotent(), async (req, res) => {
+  try {
+    const idempotency = await financialIdempotency(req, 'budget.approve')
+    const budget = await budgetService.approveBudget(String(req.params.id), req.user!.uid, req.user!.role, { idempotency })
+    return res.status(replayAwareStatus(res, idempotency)).json(budget)
+  } catch (err: unknown) {
+    return sendError(res, err, { tags: { module: 'finances', route: 'budget-approve' } })
+  }
+})
+
+financesRouter.post('/budget/:id/reject', verifyAuth, requireFinancePermission('budget.approve'), idempotent(), async (req, res) => {
+  const parsed = RejectBudgetSchema.safeParse(req.body ?? {})
+  if (!parsed.success) return res.status(400).json({ errors: parsed.error.flatten() })
+  try {
+    const idempotency = await financialIdempotency(req, 'budget.reject')
+    const budget = await budgetService.rejectBudget(
+      String(req.params.id), req.user!.uid, req.user!.role, parsed.data.reason, { idempotency },
+    )
+    return res.status(replayAwareStatus(res, idempotency)).json(budget)
+  } catch (err: unknown) {
+    return sendError(res, err, { tags: { module: 'finances', route: 'budget-reject' } })
+  }
 })
 
 // ── ACCOUNTING LEDGER

@@ -52,7 +52,7 @@ import {
   useReconcileAdvance,
   useWriteOffAdvance,
 } from '@/hooks/useAssets'
-import type { ApiAsset, ApiAssetAssignment, ApiAssetRequest } from '@shared/types/api'
+import type { ApiAsset, ApiAssetAdvance, ApiAssetAssignment, ApiAssetRequest } from '@shared/types/api'
 import { formatMWK } from '@shared/constants/malawi'
 import {
   Boxes,
@@ -76,6 +76,7 @@ import {
 import { InventoryOperationsTab } from '@/components/assets/InventoryOperationsTab'
 import { StocktakesTab } from '@/components/assets/StocktakesTab'
 import { LocationsTab } from '@/components/assets/LocationsTab'
+import { RecordAdvanceV2Dialog, ReconcileAdvanceDialog } from '@/components/assets/AdvanceDialogsV2'
 import { Modal, MODAL_BTN_PRIMARY, MODAL_BTN_SECONDARY } from '@/components/shared/Modal'
 
 const CATEGORIES = [
@@ -1194,14 +1195,19 @@ function RequestsTab() {
 }
 
 function AdvancesPanel() {
+  const finance = useFinanceAccess()
   const { data: approvedRequests } = useAssetRequests({ status: 'APPROVED' })
-  const { data: pendingAdvances } = useAdvances('PENDING')
+  // [P4-08] While finance.v2.expenses is on, partly accounted-for advances are outstanding too.
+  const { data: advanceRows } = useAdvances(finance.expensesV2 ? undefined : 'PENDING')
+  const pendingAdvances = finance.expensesV2
+    ? advanceRows?.filter((a) => a.status === 'PENDING' || a.status === 'PARTIALLY_RECONCILED')
+    : advanceRows
   const [advancingRequestId, setAdvancingRequestId] = useState<string | null>(null)
+  const [accountingFor, setAccountingFor] = useState<ApiAssetAdvance | null>(null)
   const reconcile = useReconcileAdvance()
   const writeOff = useWriteOffAdvance()
   // [P1-10] With finance.v2.permissions off these are the permission checks used before.
   const { can } = usePermissions()
-  const finance = useFinanceAccess()
   const canRecord = finance.offers('advance.record', can('assets.manageAdvances'))
   const canReconcile = finance.offers('advance.reconcile', can('assets.manageAdvances'))
   const canWriteOff = finance.offers('advance.writeOff', can('assets.manageAdvances'))
@@ -1262,9 +1268,22 @@ function AdvancesPanel() {
               <p className="text-muted">
                 {a.assetRequest?.title ?? 'Request deleted'} · advanced{' '}
                 {new Date(a.advancedAt).toLocaleDateString()}
+                {a.financialAccountId
+                  ? ` · ${formatMWK(Number(a.amount) - Number(a.expendedTotal ?? 0) - Number(a.returnedTotal ?? 0) - Number(a.writtenOffTotal ?? 0))} still to account for`
+                  : ''}
               </p>
             </div>
-            {(canReconcile || canWriteOff) && (
+            {a.financialAccountId && (canReconcile || canWriteOff) && (
+              <button
+                type="button"
+                onClick={() => setAccountingFor(a)}
+                className="text-tone-teal font-semibold min-h-11 px-1 shrink-0"
+                aria-label={`Account for the advance to ${a.supplier}`}
+              >
+                Account for
+              </button>
+            )}
+            {!a.financialAccountId && (canReconcile || canWriteOff) && (
               <div className="flex items-center gap-3 shrink-0">
                 {canReconcile && (
                   <button
@@ -1292,10 +1311,15 @@ function AdvancesPanel() {
         ))}
       </div>
 
-      {advancingRequestId && (
-        <RecordAdvanceModal
-          requestId={advancingRequestId}
-          onClose={() => setAdvancingRequestId(null)}
+      {advancingRequestId && (finance.expensesV2
+        ? <RecordAdvanceV2Dialog requestId={advancingRequestId} onClose={() => setAdvancingRequestId(null)} />
+        : <RecordAdvanceModal requestId={advancingRequestId} onClose={() => setAdvancingRequestId(null)} />)}
+      {accountingFor && (
+        <ReconcileAdvanceDialog
+          advance={accountingFor}
+          canReconcile={canReconcile}
+          canWriteOff={canWriteOff && can('finance.approveAdvanceWriteOff')}
+          onClose={() => setAccountingFor(null)}
         />
       )}
     </div>

@@ -352,7 +352,7 @@ const FINANCE_KEYS = [
 settingsRouter
   .route('/finance')
   .get(requireRole(['admin', 'finance']), async (req, res) => {
-    const [scalars, payeBrackets, pensionPercent, loanInterestRate] = await Promise.all([
+    const [scalars, payeBrackets, pensionPercent, loanInterestRate, expenseEvidenceThreshold] = await Promise.all([
       readSettings(FINANCE_KEYS),
       settingsService.get(SETTING_KEYS.FINANCE_PAYE_BRACKETS),
       settingsService.get(SETTING_KEYS.FINANCE_PENSION_PERCENT),
@@ -365,8 +365,10 @@ settingsRouter
       // readSettings/writeSettings helpers) since payeBrackets is a real
       // JSON array, matching the pattern already used for /settings/school.
       settingsService.get(SETTING_KEYS.STAFF_LOAN_INTEREST_RATE),
+      // [P4-02] An expense above this amount needs its receipt before approval (while finance.v2.expenses is on).
+      settingsService.get(SETTING_KEYS.FINANCE_EXPENSE_EVIDENCE_THRESHOLD),
     ])
-    return res.json({ ...scalars, payeBrackets, pensionPercent, loanInterestRate })
+    return res.json({ ...scalars, payeBrackets, pensionPercent, loanInterestRate, expenseEvidenceThreshold })
   })
   .patch(requireFinancePermission('financeConfig.manage'), async (req, res) => {
     const body = req.body as Record<string, unknown>
@@ -380,6 +382,10 @@ settingsRouter
     if (body.pensionPercent !== undefined) typed.push([SETTING_KEYS.FINANCE_PENSION_PERCENT, Number(body.pensionPercent)])
     if (body.loanInterestRate !== undefined) {
       typed.push([SETTING_KEYS.STAFF_LOAN_INTEREST_RATE, Number(body.loanInterestRate)])
+    }
+    // [P4-02]
+    if (body.expenseEvidenceThreshold !== undefined) {
+      typed.push([SETTING_KEYS.FINANCE_EXPENSE_EVIDENCE_THRESHOLD, Number(body.expenseEvidenceThreshold)])
     }
     try {
       // [P1-11] These values decide what people are charged and paid: the change and its audit row (old and new

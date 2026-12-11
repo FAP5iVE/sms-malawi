@@ -120,6 +120,8 @@ export interface UseFinanceAccessReturn {
   retry: () => void
   /** True when `finance.v2.permissions` is on. */
   permissionsV2: boolean
+  /** [P4-02] True when `finance.v2.expenses` is on: approval books the expense as owed; payment is a separate step. */
+  expensesV2: boolean
   /** May the signed-in person do this finance action? The server decides the same way. */
   can: (gate: FinanceGate) => boolean
   /**
@@ -146,7 +148,7 @@ export function useFinanceAccess(): UseFinanceAccessReturn {
   const signedIn = initialized && !!role
   const query = useQuery({
     queryKey: queryKeys.finances.access(),
-    queryFn: () => apiFetch<{ permissionsV2: boolean }>('/finances/access'),
+    queryFn: () => apiFetch<{ permissionsV2: boolean; expensesV2?: boolean }>('/finances/access'),
     // The guardian portal has no finance screens and may not call this.
     enabled: signedIn && role !== 'parent',
     staleTime: 60_000,
@@ -171,6 +173,7 @@ export function useFinanceAccess(): UseFinanceAccessReturn {
     isError: query.isError && v2 === undefined,
     retry: () => { void query.refetch() },
     permissionsV2: v2 === true,
+    expensesV2: query.data?.expensesV2 === true,
     can,
     offers,
   }

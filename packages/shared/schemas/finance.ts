@@ -585,3 +585,146 @@ export const OpeningBalanceDecisionSchema = z.object({
 
 export const OpeningBalanceListQuerySchema = z.object({ accountId: z.string().min(1) })
 
+
+// ─── [P4] Spending, budgets, procurement. New schemas are appended in this one block. ───────────────────────
+
+/** [P4-01] One budget line's share of an approved expense. */
+export const ExpenseBudgetShareSchema = z.object({
+  budgetId: z.string().min(1),
+  amount: moneyInput(),
+})
+
+/**
+ * [P4-01] Approving an expense: the old fields, plus the budget line(s) charged. The shares must add up to the expense
+ * (the server checks). Without `allocations` the budget line named on the expense, or the one matching line, is used.
+ */
+export const ApproveExpenseWithAllocationsSchema = ApproveExpenseSchema.extend({
+  allocations: z.array(ExpenseBudgetShareSchema).min(1).max(10).optional(),
+})
+export type ApproveExpenseWithAllocationsInput = z.infer<typeof ApproveExpenseWithAllocationsSchema>
+
+/** [P4-01] Rejecting a submitted budget line needs a reason. */
+export const RejectBudgetSchema = z.object({
+  reason: z.string().trim().min(1, 'Give a reason.').max(500),
+})
+
+/**
+ * [P4-02] Recording an expense: the old fields plus the budget line, who is owed and the no-purchase-order (emergency) route.
+ * The server builds the row from these fields only; nothing else in the request body reaches the database.
+ */
+export const CreateExpenseV2Schema = CreateExpenseSchema.extend({
+  budgetId: z.string().min(1).optional(),
+  supplierId: z.string().min(1).optional(),
+  payeeName: z.string().trim().min(1).max(200).optional(),
+  purchaseOrderId: z.string().min(1).optional(),
+  goodsReceiptId: z.string().min(1).optional(),
+  supplierInvoiceNumber: z.string().trim().min(1).max(100).optional(),
+  emergency: z.boolean().optional(),
+  emergencyReason: z.string().trim().min(1).max(500).optional(),
+}).refine((v) => !v.emergency || !!v.emergencyReason, {
+  message: 'Give the reason this was bought without a purchase order.',
+  path: ['emergencyReason'],
+})
+export type CreateExpenseV2Input = z.infer<typeof CreateExpenseV2Schema>
+
+export const ExpenseEvidenceKindSchema = z.enum(['RECEIPT', 'SUPPLIER_INVOICE', 'DELIVERY_NOTE', 'APPROVAL_DOC', 'OTHER'])
+export type ExpenseEvidenceKind = z.infer<typeof ExpenseEvidenceKindSchema>
+
+/** [P4-03] The evidence of a payment: what proves the money left (transfer slip, wallet SMS, signed cash voucher). */
+export const ExpensePaymentEvidenceKindSchema = z.enum(['BANK_SLIP', 'MOBILE_MONEY_SMS', 'RECEIPT', 'APPROVAL_DOC', 'OTHER'])
+
+/** A multipart form sends numbers as text, so the amount is turned into a number before it is checked. */
+const numberFromForm = (value: unknown) =>
+  typeof value === 'string' && value.trim() !== '' ? Number(value) : value
+
+/**
+ * [P4-03] A payment voucher: what is paid, from which payment account, how, with which reference and when. The file that proves it
+ * is sent with the form (field `evidence`). Cheques are handled in a later phase (P7), so CHEQUE is not offered here.
+ */
+export const RecordExpensePaymentSchema = z.object({
+  amount: z.preprocess(numberFromForm, moneyInput()),
+  method: PaymentMethodSchema.refine((m) => m !== 'CHEQUE', 'Cheque payments are not supported yet.'),
+  financialAccountId: z.string().min(1, 'Choose the payment account the money leaves from.'),
+  reference: z.string().trim().max(100).optional(),
+  paidAt: z.string().refine((v) => !Number.isNaN(Date.parse(v)), 'Enter the date of the payment.'),
+  payeeName: z.string().trim().min(1).max(200).optional(),
+  evidenceKind: ExpensePaymentEvidenceKindSchema.default('BANK_SLIP'),
+})
+export type RecordExpensePaymentInput = z.infer<typeof RecordExpensePaymentSchema>
+
+export const DecideExpensePaymentSchema = z.object({
+  reason: z.string().trim().max(500).optional(),
+})
+
+/** [P4-06] A line the supplier billed, against the purchase order line it belongs to. */
+export const SupplierInvoiceLineSchema = z.object({
+  purchaseOrderLineId: z.string().min(1).optional(),
+  description: z.string().trim().min(1).max(300),
+  quantity: z.number().positive(),
+  unitPrice: z.number().min(0),
+})
+
+const jsonFromForm = (value: unknown) => {
+  if (typeof value !== 'string') return value
+  try { return JSON.parse(value) as unknown } catch { return value }
+}
+
+/**
+ * [P4-06] Recording a supplier invoice. Sent as a form so the invoice file can travel with it (field `evidence`, optional):
+ * `lines` is JSON text. The tax is the one amount the supplier billed (VAT is not modelled, OQ-07).
+ */
+export const RecordSupplierInvoiceSchema = z.object({
+  supplierId: z.string().min(1),
+  invoiceNumber: z.string().trim().min(1).max(100),
+  invoiceDate: z.string().refine((v) => !Number.isNaN(Date.parse(v)), 'Enter the invoice date.'),
+  dueDate: z.string().refine((v) => !Number.isNaN(Date.parse(v)), 'Enter a valid due date.').optional(),
+  purchaseOrderId: z.string().min(1),
+  goodsReceiptId: z.string().min(1).optional(),
+  tax: z.preprocess(numberFromForm, z.number().min(0).optional()),
+  lines: z.preprocess(jsonFromForm, z.array(SupplierInvoiceLineSchema).min(1).max(100)),
+})
+export type RecordSupplierInvoiceFormInput = z.infer<typeof RecordSupplierInvoiceSchema>
+
+export const SupplierInvoiceReasonSchema = z.object({ reason: z.string().trim().min(1, 'Give a reason.').max(500) })
+export const ApproveSupplierInvoiceSchema = z.object({ acceptVarianceReason: z.string().trim().max(500).optional() })
+
+export const SupplierPaymentDetailSchema = z.object({
+  method: z.enum(['BANK_TRANSFER', 'AIRTEL_MONEY', 'TNM_MPAMBA']),
+  providerName: z.string().trim().min(1).max(100),
+  accountName: z.string().trim().min(1).max(200),
+  accountNumber: z.string().trim().min(5).max(40),
+})
+
+/**
+ * [P4-08] Paying an advance to a supplier (a form: the proof of payment travels with it as the file `evidence`, which is mandatory).
+ * The payment account and method say where the money left from; the supplier is a real supplier record.
+ */
+export const RecordAdvanceV2Schema = z.object({
+  supplierId: z.string().min(1, 'Choose the supplier.'),
+  amount: z.preprocess(numberFromForm, moneyInput()),
+  financialAccountId: z.string().min(1, 'Choose the payment account the money leaves from.'),
+  method: PaymentMethodSchema.refine((m) => m !== 'CHEQUE', 'Cheque payments are not supported yet.'),
+  paymentReference: z.string().trim().max(100).optional(),
+  purchaseOrderId: z.string().min(1).optional(),
+  evidenceKind: ExpensePaymentEvidenceKindSchema.default('BANK_SLIP'),
+  notes: z.string().trim().max(500).optional(),
+})
+export type RecordAdvanceV2Input = z.infer<typeof RecordAdvanceV2Schema>
+
+/**
+ * [P4-08] One itemised closing step of an advance: what was spent (optionally against an approved expense), what came back and to
+ * which payment account, and what is written off. A write-off needs High Rank and a reason.
+ */
+export const ReconcileAdvanceItemsSchema = z.object({
+  actualExpenditure: moneyInput({ allowZero: true }).optional(),
+  expenseId: z.string().min(1).optional(),
+  returnedAmount: moneyInput({ allowZero: true }).optional(),
+  returnAccountId: z.string().min(1).optional(),
+  returnReference: z.string().trim().max(100).optional(),
+  writtenOffAmount: moneyInput({ allowZero: true }).optional(),
+  writeOffReason: z.string().trim().max(500).optional(),
+  notes: z.string().trim().max(500).optional(),
+}).refine((v) => (v.actualExpenditure ?? 0) + (v.returnedAmount ?? 0) + (v.writtenOffAmount ?? 0) > 0, {
+  message: 'Enter an amount spent, returned or written off.',
+})
+export type ReconcileAdvanceItemsInput = z.infer<typeof ReconcileAdvanceItemsSchema>

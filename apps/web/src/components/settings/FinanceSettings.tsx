@@ -59,18 +59,21 @@ function FinanceGeneralSettings() {
   const [payeBrackets, setPayeBrackets] = useState<PayeBracket[]>([])
   const [pensionPercent, setPensionPercent] = useState(5)
   const [loanInterestRate, setLoanInterestRate] = useState(0)
+  // [P4-02] An expense above this amount needs its receipt before approval.
+  const [expenseEvidenceThreshold, setExpenseEvidenceThreshold] = useState(50000)
   const [loading, setLoading] = useState(true)
   const [saving,  setSaving]  = useState(false)
   const [saved,   setSaved]   = useState(false)
   const [error,   setError]   = useState<string | null>(null)
 
   useEffect(() => {
-    apiFetch<Partial<FinanceConfig> & { payeBrackets?: PayeBracket[]; pensionPercent?: number; loanInterestRate?: number }>('/settings/finance')
+    apiFetch<Partial<FinanceConfig> & { payeBrackets?: PayeBracket[]; pensionPercent?: number; loanInterestRate?: number; expenseEvidenceThreshold?: number }>('/settings/finance')
       .then((d) => {
         setConfig((p) => ({ ...p, ...d }))
         if (d.payeBrackets) setPayeBrackets(d.payeBrackets)
         if (d.pensionPercent !== undefined) setPensionPercent(d.pensionPercent)
         if (d.loanInterestRate !== undefined) setLoanInterestRate(d.loanInterestRate)
+        if (d.expenseEvidenceThreshold !== undefined) setExpenseEvidenceThreshold(d.expenseEvidenceThreshold)
       })
       .catch((e) => setError(e instanceof Error ? e.message : 'Failed to load'))
       .finally(() => setLoading(false))
@@ -99,7 +102,7 @@ function FinanceGeneralSettings() {
     try {
       await apiFetch('/settings/finance', {
         method: 'PATCH',
-        body: JSON.stringify({ ...config, payeBrackets, pensionPercent, loanInterestRate }),
+        body: JSON.stringify({ ...config, payeBrackets, pensionPercent, loanInterestRate, expenseEvidenceThreshold }),
       })
       setSaved(true); setTimeout(() => setSaved(false), 3000)
     } catch (err) {
@@ -174,6 +177,12 @@ function FinanceGeneralSettings() {
               <label className="block text-xs font-heading font-semibold text-muted mb-1.5">Staff loan interest rate (%)</label>
               <input type="number" min={0} max={100} value={loanInterestRate} onChange={(e) => setLoanInterestRate(Number(e.target.value))} className={inputCls} />
               <p className="text-xs text-muted mt-1">Annual rate applied to new loans. 0 = interest-free.</p>
+            </div>
+            {/* [P4-02] Expenses: evidence rule */}
+            <div>
+              <label className="block text-xs font-heading font-semibold text-muted mb-1.5">Expense evidence required above (MWK)</label>
+              <input type="number" min={0} value={expenseEvidenceThreshold} onChange={(e) => setExpenseEvidenceThreshold(Number(e.target.value))} className={inputCls} />
+              <p className="text-xs text-muted mt-1">An expense above this amount needs its receipt or supplier invoice attached before it can be approved.</p>
             </div>
           </div>
         </div>

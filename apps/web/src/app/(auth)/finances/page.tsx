@@ -65,6 +65,7 @@ import { ForecastPanel }         from '@/components/finances/ForecastPanel'
 import { AccountingLedgerTab }   from '@/components/finances/AccountingLedgerTab'
 import { DebtsLoansTab }         from '@/components/finances/DebtsLoansTab'
 import { ProcurementWorkspace, PROCUREMENT_TABS } from '@/components/finances/ProcurementWorkspace'
+import { SupplierInvoicesTab }   from '@/components/finances/SupplierInvoicesTab'
 import { formatMWK }             from '@shared/constants/malawi'
 import { Banknote, TrendingDown, TrendingUp, PieChart, TriangleAlert } from 'lucide-react'
 import { ModuleTabs }            from '@/components/shared/ModuleTabs'
@@ -89,11 +90,13 @@ type Tab =
   | 'procurement'
   // Moved here from Procurement's sub-tabs: the calendar half of the budget.
   | 'windows'
+  // [P4-06] Supplier invoices and the three-way match.
+  | 'supplierInvoices'
 
 /** Every ?tab= value this page knows. */
 const TAB_IDS: readonly Tab[] = [
   'invoices', 'expenses', 'payroll', 'budget', 'feeStructure', 'financeFeeStructure', 'bulkInvoiceGenerator',
-  'scholarships', 'fines', 'reports', 'forecast', 'ledger', 'debts', 'procurement', 'windows',
+  'scholarships', 'fines', 'reports', 'forecast', 'ledger', 'debts', 'procurement', 'windows', 'supplierInvoices',
 ]
 
 type GroupId =
@@ -217,6 +220,7 @@ function FinancesContent() {
       id: 'spending', label: 'Spending', leaves: [
         { id: 'expenses', label: 'Expenses',       show: shows('expense.view', wasFinanceOrHighRank) },
         { id: 'debts',    label: 'Debts and loans',  show: shows('expense.view', wasFinance) },
+        { id: 'supplierInvoices', label: 'Supplier invoices', show: shows('supplierInvoice.view', wasFinanceOrHighRank) },
       ],
     },
     {
@@ -397,6 +401,7 @@ function FinancesContent() {
       {/* Tab content */}
       {currentLeaf === 'invoices'     && <InvoicesTab      academicYear={YEAR} term={TERM} />}
       {currentLeaf === 'expenses'     && <ExpensesTab      academicYear={YEAR} term={TERM} />}
+      {currentLeaf === 'supplierInvoices' && <SupplierInvoicesTab />}
       {/* [PRODUCTION FIX] PayrollTab now mounts the full Payroll workspace
          (Runs & Approvals / Salary Structure & Allowances / My Pay /
          Financial Insights & Trends / PAYE & Pension Settings — see

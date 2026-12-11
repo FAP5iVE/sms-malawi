@@ -171,7 +171,8 @@ export async function billing(academicYear: string, term: number | null) {
 export async function loadBudgetPosition(academicYear: string, term: number | null): Promise<BudgetPosition> {
   const [budgets, expenses] = await Promise.all([
     prisma.budget.findMany({
-      where: { academicYear },
+      // [P4-01] Only lines that take spending count as allocated (a draft or rejected line does not).
+      where: { academicYear, approvalStatus: 'APPROVED' },
       select: { category: true, term: true, allocated: true },
     }),
     prisma.expense.findMany({

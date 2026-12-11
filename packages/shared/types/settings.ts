@@ -263,6 +263,18 @@ export const SETTING_KEYS = {
   // Pending flag-change proposals: { [module]: FinanceV2Proposal }.
   FINANCE_V2_PROPOSALS:           'finance.v2.proposals',
 
+  // ── [P4] Expenses and procurement. New keys are added in this one block.
+  // An expense above this amount (MWK) needs its receipt or invoice before it can be approved (A1-F8, EV-A).
+  FINANCE_EXPENSE_EVIDENCE_THRESHOLD: 'finance.expense.evidenceThreshold',
+  // A payment voucher above this amount (MWK) waits for High Rank. 0 = every payment needs one approver (OQ-05, D-18).
+  FINANCE_EXPENSE_PAYMENT_APPROVAL_THRESHOLD: 'finance.expensePayment.approvalThreshold',
+  // Three-way match tolerances (percent) for supplier invoices: how far the invoiced quantity and price may differ from what was
+  // received and ordered before the invoice is DISPUTED instead of MATCHED.
+  PROCUREMENT_MATCH_QTY_TOLERANCE_PERCENT: 'procurement.match.qtyTolerancePercent',
+  PROCUREMENT_MATCH_PRICE_TOLERANCE_PERCENT: 'procurement.match.priceTolerancePercent',
+  // Advances to a supplier against one purchase order may total at most this percent of the order's value (A1-EV-B).
+  ASSETS_ADVANCE_MAX_PERCENT_OF_ORDER: 'assets.advance.maxPercentOfRequest',
+
   // ── Library
   LIBRARY_LOAN_PERIOD_STUDENT:    'library_loan_period_student',
   LIBRARY_LOAN_PERIOD_STAFF:      'library_loan_period_staff',
@@ -450,6 +462,12 @@ export interface SettingValueMap {
   readonly [SETTING_KEYS.STAFF_LOAN_INTEREST_RATE]:  number // annual percentage
   readonly [SETTING_KEYS.RECEIPT_PREFIX]:            string
   readonly [SETTING_KEYS.FINANCE_FISCAL_YEAR_START_MONTH]: number // 1–12
+  // [P4] Expenses and procurement
+  readonly [SETTING_KEYS.FINANCE_EXPENSE_EVIDENCE_THRESHOLD]: number // MWK; an expense above it needs evidence
+  readonly [SETTING_KEYS.FINANCE_EXPENSE_PAYMENT_APPROVAL_THRESHOLD]: number // MWK; a payment above it needs approval
+  readonly [SETTING_KEYS.PROCUREMENT_MATCH_QTY_TOLERANCE_PERCENT]: number // %
+  readonly [SETTING_KEYS.PROCUREMENT_MATCH_PRICE_TOLERANCE_PERCENT]: number // %
+  readonly [SETTING_KEYS.ASSETS_ADVANCE_MAX_PERCENT_OF_ORDER]: number // %
 
   // ── Finance — v2 rollout flags
   readonly [SETTING_KEYS.FINANCE_V2_LEDGER_ENGINE]:     boolean
@@ -918,6 +936,44 @@ export const SETTING_META: { readonly [K in SettingKey]: SettingMeta<K> } = {
     isPublic: false,
     description: 'Month (1-12) the fiscal year starts in. Fixed once the first financial periods are generated.',
     defaultValue: 1,
+  },
+
+  // [P4] Expenses and procurement
+  [SETTING_KEYS.FINANCE_EXPENSE_EVIDENCE_THRESHOLD]: {
+    key: SETTING_KEYS.FINANCE_EXPENSE_EVIDENCE_THRESHOLD,
+    category: SETTING_CATEGORIES.FINANCE,
+    isPublic: false,
+    description: 'An expense above this amount (MWK) needs a receipt or supplier invoice attached before it can be approved. Applies while finance.v2.expenses is ON. Proposed default 50,000 (not yet confirmed by the owner).',
+    defaultValue: 50000,
+  },
+  [SETTING_KEYS.FINANCE_EXPENSE_PAYMENT_APPROVAL_THRESHOLD]: {
+    key: SETTING_KEYS.FINANCE_EXPENSE_PAYMENT_APPROVAL_THRESHOLD,
+    category: SETTING_CATEGORIES.FINANCE,
+    isPublic: false,
+    description: 'A payment voucher above this amount (MWK) waits for High Rank to approve it before money is booked as paid; the person who prepared it cannot approve it. 0 means every payment needs one approver (the owner\'s answer to OQ-05); a higher number lets small payments through and is how a second-approval limit can be added later (D-18). Applies while finance.v2.expenses is ON.',
+    defaultValue: 0,
+  },
+  [SETTING_KEYS.PROCUREMENT_MATCH_QTY_TOLERANCE_PERCENT]: {
+    key: SETTING_KEYS.PROCUREMENT_MATCH_QTY_TOLERANCE_PERCENT,
+    category: SETTING_CATEGORIES.FINANCE,
+    isPublic: false,
+    description: 'How many percent the quantity on a supplier invoice may exceed what was received and accepted (and not yet invoiced) before the invoice is DISPUTED. Proposed default 0 (strict); the owner has not given a figure.',
+    defaultValue: 0,
+  },
+  [SETTING_KEYS.PROCUREMENT_MATCH_PRICE_TOLERANCE_PERCENT]: {
+    key: SETTING_KEYS.PROCUREMENT_MATCH_PRICE_TOLERANCE_PERCENT,
+    category: SETTING_CATEGORIES.FINANCE,
+    isPublic: false,
+    description: 'How many percent the unit price on a supplier invoice may differ from the price on the purchase order before the invoice is DISPUTED. Proposed default 0 (strict); the owner has not given a figure.',
+    defaultValue: 0,
+  },
+
+  [SETTING_KEYS.ASSETS_ADVANCE_MAX_PERCENT_OF_ORDER]: {
+    key: SETTING_KEYS.ASSETS_ADVANCE_MAX_PERCENT_OF_ORDER,
+    category: SETTING_CATEGORIES.FINANCE,
+    isPublic: false,
+    description: 'Advances paid to a supplier against one purchase order may add up to at most this percent of the order\'s value. Proposed default 100 (the whole order); the owner has not given a figure. Advances not tied to an order have no cap.',
+    defaultValue: 100,
   },
 
   [SETTING_KEYS.FINANCE_V2_LEDGER_ENGINE]: {

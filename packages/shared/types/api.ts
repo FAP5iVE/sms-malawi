@@ -574,6 +574,31 @@ export interface ApiExpense {
    *  approval (paid immediately) or later via PATCH .../mark-paid. */
   paidAt?: string | null
   paidByUid?: string | null
+  // [P4-02/03] Budget line, supplier, emergency purchase and payment progress. Money fields may arrive as text.
+  budgetId?: string | null
+  supplierId?: string | null
+  payeeName?: string | null
+  emergency?: boolean
+  paymentStatus?: 'UNPAID' | 'PARTIALLY_PAID' | 'PAID'
+  paidTotal?: number | string
+  heldTotal?: number | string
+}
+
+/** [P4-03] A payment voucher (GET /finances/expense-payments, GET /finances/expenses/:id/payments). */
+export interface ApiExpensePayment {
+  id: string
+  voucherNumber: string
+  payeeName: string
+  amount: number | string
+  method: string
+  financialAccountId: string
+  reference: string | null
+  paidAt: string
+  status: 'PENDING_APPROVAL' | 'RECORDED' | 'REJECTED' | 'REVERSED'
+  preparedByUid: string
+  approvedByUid: string | null
+  decisionReason: string | null
+  allocations: Array<{ expenseId: string; amount: number | string }>
 }
 
 /** GET /finances/debts */
@@ -1419,6 +1444,12 @@ export interface ApiAssetAdvance {
   createdAt: string
   updatedAt: string
   assetRequest?: { title: string; department?: string }
+  // [P4-08] Advances paid from a payment account (version 2). Money fields may arrive as text.
+  financialAccountId?: string | null
+  supplierId?: string | null
+  expendedTotal?: number | string
+  returnedTotal?: number | string
+  writtenOffTotal?: number | string
 }
 
 export interface ApiDigitalResource {

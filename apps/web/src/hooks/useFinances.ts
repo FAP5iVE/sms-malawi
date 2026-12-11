@@ -16,12 +16,12 @@
 'use client'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import type {
-  ApiFinanceSummary, ApiInvoice, ApiExpense, ApiScholarship, ApiDebtsSummary,
+  ApiFinanceSummary, ApiInvoice, ApiExpense, ApiExpensePayment, ApiScholarship, ApiDebtsSummary,
   ApiStudentCredit, ApiFeeStructure, ApiStudentFeeCommitment, ApiBulkInvoiceResult,
   ApiStudentBillingStandingResponse, ApiPostingExceptionList,
 } from '@shared/types/api'
 import type {
-  RecordPaymentInput, CreateExpenseInput, CreateBudgetInput,
+  RecordPaymentInput, CreateExpenseV2Input, CreateBudgetInput,
   CreateFeeStructureInput, UpdateFeeStructureInput, GenerateInvoiceInput,
   AddInvoiceLineItemInput, CreateStudentFeeCommitmentInput,
   UpdateStudentFeeCommitmentInput, BulkGenerateInvoicesInput,
@@ -230,7 +230,7 @@ export function useCreateExpense() {
   const qc = useQueryClient()
   return useMutation({
     meta: { successMessage: 'Expense created', failureTitle: 'Could not create expense' },
-    mutationFn: (data: CreateExpenseInput) =>
+    mutationFn: (data: CreateExpenseV2Input) =>
       apiFetch<ApiExpense>('/finances/expenses', {
         method: 'POST',
         body: JSON.stringify(data),
@@ -286,12 +286,14 @@ export function useApproveExpense() {
   const qc = useQueryClient()
   return useMutation({
     meta: { successMessage: 'Expense approved', failureTitle: 'Could not approve expense' },
-    mutationFn: ({ expenseId, paidImmediately = true, budgetOverrideReason }: {
+    mutationFn: ({ expenseId, paidImmediately = true, budgetOverrideReason, allocations }: {
       expenseId: string; paidImmediately?: boolean; budgetOverrideReason?: string
+      /** [P4-01] The budget line(s) charged, adding up to the expense. */
+      allocations?: Array<{ budgetId: string; amount: number }>
     }) =>
       apiAction<ApiExpense>(`expense-approve:${expenseId}`, `/finances/expenses/${expenseId}/approve`, {
         method: 'PATCH',
-        body:   JSON.stringify({ paidImmediately, budgetOverrideReason }),
+        body:   JSON.stringify({ paidImmediately, budgetOverrideReason, ...(allocations ? { allocations } : {}) }),
       }),
     // [P1-08] Also after a refusal: "already approved" means this list is out of date.
     onSettled: () => {
@@ -359,6 +361,11 @@ export interface BudgetLine {
   remaining: number
   /** allocated − committed − spent: what a new requisition can still draw on. */
   available: number
+  /** [P4-01] SM-22. Only an APPROVED line takes spending. */
+  approvalStatus: 'DRAFT' | 'SUBMITTED' | 'APPROVED' | 'REJECTED'
+  decisionReason: string | null
+  /** Σ expense allocations on the line; equals `spent` once history is repaired. */
+  allocationsTotal: number
 }
 
 // Budget vs Actual for the viewing year/term. A term includes the full-year budgets too.
@@ -385,6 +392,86 @@ export function useCreateBudget() {
     onSuccess: () => qc.invalidateQueries({ queryKey: queryKeys.finances.all() }),
   })
 }
+
+// [P4-03] Payment vouchers. A voucher is prepared (with its proof), then approved by someone else, then it is booked.
+export function useExpensePaymentList(status: ApiExpensePayment['status'], enabled = true) {
+  return useQuery({
+    queryKey: [...queryKeys.finances.all(), 'expense-payments', status],
+    enabled,
+    queryFn: () => apiFetch<ApiExpensePayment[]>(`/finances/expense-payments?status=${status}`),
+  })
+}
+
+export interface RecordExpensePaymentVars {
+  expenseId: string
+  amount: number
+  method: string
+  financialAccountId: string
+  reference?: string
+  paidAt: string
+  payeeName?: string
+  evidenceKind: string
+  evidence: File
+}
+
+export function useRecordExpensePayment() {
+  const qc = useQueryClient()
+  return useMutation({
+    meta: { successMessage: 'Payment prepared', failureTitle: 'Could not record the payment' },
+    mutationFn: (vars: RecordExpensePaymentVars) => {
+      const form = new FormData()
+      form.append('amount', String(vars.amount))
+      form.append('method', vars.method)
+      form.append('financialAccountId', vars.financialAccountId)
+      if (vars.reference) form.append('reference', vars.reference)
+      form.append('paidAt', vars.paidAt)
+      if (vars.payeeName) form.append('payeeName', vars.payeeName)
+      form.append('evidenceKind', vars.evidenceKind)
+      form.append('evidence', vars.evidence)
+      return apiAction<ApiExpensePayment>(`expense-payment:${vars.expenseId}`, `/finances/expenses/${vars.expenseId}/payments`, {
+        method: 'POST', body: form,
+      })
+    },
+    onSettled: () => {
+      qc.invalidateQueries({ queryKey: queryKeys.finances.all() })
+      qc.invalidateQueries({ queryKey: queryKeys.finances.debts() })
+    },
+  })
+}
+
+function usePaymentDecision(step: 'approve' | 'reject', success: string, failure: string) {
+  const qc = useQueryClient()
+  return useMutation({
+    meta: { successMessage: success, failureTitle: failure },
+    mutationFn: (vars: { paymentId: string; reason?: string }) =>
+      apiAction(`expense-payment-${step}:${vars.paymentId}`, `/finances/expense-payments/${vars.paymentId}/${step}`, {
+        method: 'POST', body: JSON.stringify(step === 'reject' ? { reason: vars.reason ?? '' } : {}),
+      }),
+    onSettled: () => {
+      qc.invalidateQueries({ queryKey: queryKeys.finances.all() })
+      qc.invalidateQueries({ queryKey: queryKeys.finances.debts() })
+    },
+  })
+}
+export const useApproveExpensePayment = () => usePaymentDecision('approve', 'Payment approved and booked', 'Could not approve the payment')
+export const useRejectExpensePayment = () => usePaymentDecision('reject', 'Payment rejected', 'Could not reject the payment')
+
+/** [P4-01] Budget approval (SM-22). Finance submits a draft line; High Rank, not its creator, approves or rejects it. */
+function useBudgetStep(step: 'submit' | 'approve' | 'reject', success: string, failure: string) {
+  const qc = useQueryClient()
+  return useMutation({
+    meta: { successMessage: success, failureTitle: failure },
+    mutationFn: (vars: { budgetId: string; reason?: string }) =>
+      apiAction(`budget-${step}:${vars.budgetId}`, `/finances/budget/${vars.budgetId}/${step}`, {
+        method: 'POST',
+        ...(step === 'reject' ? { body: JSON.stringify({ reason: vars.reason ?? '' }) } : {}),
+      }),
+    onSettled: () => qc.invalidateQueries({ queryKey: queryKeys.finances.all() }),
+  })
+}
+export const useSubmitBudget = () => useBudgetStep('submit', 'Budget sent for approval', 'Could not send the budget for approval')
+export const useApproveBudget = () => useBudgetStep('approve', 'Budget approved', 'Could not approve the budget')
+export const useRejectBudget = () => useBudgetStep('reject', 'Budget rejected', 'Could not reject the budget')
 
 /** GET /finances/fee-structures — [PRODUCTION FIX 2026-07-28] Both routes
  *  already existed and worked; there was no frontend hook or UI consuming

@@ -36,6 +36,10 @@ import {
   RecordAdvanceSchema, ReconcileAdvanceSchema, WriteOffAdvanceSchema,
 } from '@shared/schemas/assets'
 import * as assetService from '@/server/services/assetService'
+import * as assetAdvanceService from '@/server/services/assetAdvanceService'
+import * as settingsService from '@/server/services/settingsService'
+import { ReconcileAdvanceItemsSchema, RecordAdvanceV2Schema } from '@shared/schemas/finance'
+import multer from 'multer'
 import { sendError } from '@/server/lib/sendError'
 
 export const assetsRouter = Router()
@@ -106,6 +110,7 @@ assetsRouter.patch('/requests/:id/reject', verifyAuth, requirePermission('assets
   })
 
 // ── PROCUREMENT ADVANCES (R21) ──
+const advanceUpload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 10 * 1024 * 1024 } })
 assetsRouter.get('/advances', verifyAuth, requirePermission('assets.viewAdvances'),
   async (req, res) => {
     const { status } = req.query as Record<string, string>
@@ -120,13 +125,53 @@ assetsRouter.get('/requests/:id/advances', verifyAuth, requirePermission('assets
   })
 
 assetsRouter.post('/requests/:id/advances', verifyAuth, requireFinancePermission('advance.record'),
+  advanceUpload.single('evidence'),
   async (req, res) => {
     if (!req.user) return res.status(401).json({ error: 'Not authenticated.' })
     const requestId = getRequiredRouteParam(req.params.id)
     if (!requestId) return res.status(400).json({ error: 'Request id is required.' })
+    // [P4-08] While finance.v2.expenses is on an advance is paid from a payment account with proof of payment and booked at once.
+    if (await settingsService.isFinanceV2('expenses')) {
+      const v2 = RecordAdvanceV2Schema.safeParse(req.body ?? {})
+      if (!v2.success) return res.status(400).json({ errors: v2.error.flatten() })
+      try {
+        const advance = await assetAdvanceService.recordAdvanceV2(
+          requestId, v2.data,
+          req.file ? { buffer: req.file.buffer, originalname: req.file.originalname, mimetype: req.file.mimetype } : undefined,
+          req.user.uid, req.user.role,
+        )
+        return res.status(201).json(advance)
+      } catch (err) {
+        return sendError(res, err, { tags: { module: 'assets', route: 'advance-record-v2' } })
+      }
+    }
     const parsed = RecordAdvanceSchema.safeParse(req.body)
     if (!parsed.success) return res.status(400).json({ errors: parsed.error.flatten() })
     return res.status(201).json(await assetService.recordAdvance(requestId, parsed.data, req.user.uid, req.user.role))
+  })
+
+// [P4-08] The itemised closing steps of an advance paid from a payment account (spent, returned, written off).
+assetsRouter.get('/advances/:id/reconciliations', verifyAuth, requirePermission('assets.viewAdvances'),
+  async (req, res) => {
+    const advanceId = getRequiredRouteParam(req.params.id)
+    if (!advanceId) return res.status(400).json({ error: 'Advance id is required.' })
+    return res.json(await assetAdvanceService.listAdvanceReconciliations(advanceId))
+  })
+
+assetsRouter.post('/advances/:id/reconciliations', verifyAuth, requireFinancePermission('advance.reconcileItems'), idempotent(),
+  async (req, res) => {
+    if (!req.user) return res.status(401).json({ error: 'Not authenticated.' })
+    const advanceId = getRequiredRouteParam(req.params.id)
+    if (!advanceId) return res.status(400).json({ error: 'Advance id is required.' })
+    const parsed = ReconcileAdvanceItemsSchema.safeParse(req.body ?? {})
+    if (!parsed.success) return res.status(400).json({ errors: parsed.error.flatten() })
+    try {
+      const idempotency = await financialIdempotency(req, 'asset.advance_reconcile_items')
+      const out = await assetAdvanceService.reconcileAdvanceItems(advanceId, parsed.data, req.user.uid, req.user.role, { idempotency })
+      return res.status(replayAwareStatus(res, idempotency, 201)).json(out)
+    } catch (err) {
+      return sendError(res, err, { tags: { module: 'assets', route: 'advance-reconcile-items' } })
+    }
   })
 
 assetsRouter.patch('/advances/:id/reconcile', verifyAuth, requireFinancePermission('advance.reconcile'), idempotent(),

@@ -825,10 +825,35 @@ model Expense {
   goodsReceipt  GoodsReceipt?  @relation(fields: [goodsReceiptId], references: [id])
   commitments   BudgetCommitment[]
 
+  // [P4-01] the budget line the recorder intends this expense for, and what approval actually charged.
+  budgetId           String?
+  budget             Budget?  @relation(fields: [budgetId], references: [id])
+  budgetAllocations  ExpenseBudgetAllocation[]
+
+  // [P4-02] expense lifecycle v2: who is owed when there is no supplier record, and the no-purchase-order (emergency) route.
+  payeeName          String?
+  emergency          Boolean  @default(false)
+  emergencyReason    String?
+  version            Int      @default(0)
+
+  // [P4-03] What has been paid: the sum of RECORDED vouchers, and what vouchers waiting for approval hold. A new voucher can
+  // take only `amount - paidTotal - heldTotal` (the database refuses more). Expenses paid in version 1 are PAID with paidTotal = amount.
+  paymentStatus      ExpensePaidStatus @default(UNPAID)
+  paidTotal          Decimal  @default(0) @db.Decimal(12, 2)
+  heldTotal          Decimal  @default(0) @db.Decimal(12, 2)
+  paymentAllocations ExpensePaymentAllocation[]
+  budgetConsumptions BudgetConsumption[]  // [P4-04]
+  advanceReconciliations AssetAdvanceReconciliation[]  // [P4-08]
+
+  // [P4-06] The supplier invoice whose approval created this expense (one expense per invoice).
+  supplierInvoiceId  String?  @unique
+  supplierInvoice    SupplierInvoice? @relation("InvoiceExpense", fields: [supplierInvoiceId], references: [id])
+
   @@index([academicYear, term])
   @@index([category])
   @@index([supplierId])
   @@index([purchaseOrderId])
+  @@index([budgetId])
   @@map("expenses")
 }
 
@@ -957,9 +982,23 @@ model Budget {
   requisitions   PurchaseRequisition[]
   requisitionLines PurchaseRequisitionLine[]
 
+  // [P4-01] approval (SM-22) and the exact allocations. Every existing budget is APPROVED; the database default stays
+  // APPROVED so the previous application version keeps creating usable budgets. UQ-14 lives in the migration (a partial
+  // unique expression index plus a trigger), which Prisma cannot express.
+  approvalStatus  BudgetApprovalStatus @default(APPROVED)
+  submittedByUid  String?
+  submittedAt     DateTime?
+  approvedByUid   String?
+  approvedAt      DateTime?
+  decisionReason  String?
+  version         Int                  @default(0)
+  expenses            Expense[]
+  expenseAllocations  ExpenseBudgetAllocation[]
+
   @@index([academicYear])
   @@index([departmentId])
   @@index([budgetWindowId])
+  @@index([approvalStatus])
   @@map("budgets")
 }
 
@@ -1257,6 +1296,10 @@ model FinancialAccount {
   @@index([category, status])
   @@index([status])
   @@index([settlementAccountId])
+  expensePayments ExpensePayment[]  // [P4-03]
+  assetAdvances AssetAdvance[]  // [P4-08]
+  advanceReturns AssetAdvanceReconciliation[] @relation("AdvanceReturnAccount")  // [P4-08]
+
   @@map("financial_accounts")
 }
 
@@ -1356,6 +1399,7 @@ enum FinancialSourceType {
   PAYROLL_RUN
   LIBRARY_FINE
   OPENING_BALANCE // [P2-06]
+  ASSET_ADVANCE   // [P4-08]
 }
 
 enum PartyType {
@@ -1585,6 +1629,10 @@ model FinancialTransaction {
   @@unique([sourceType, sourceId, eventKey])
   @@index([status, nextRetryAt])
   @@index([occurredAt])
+  expensePayments ExpensePayment[]  // [P4-03]
+  assetAdvances AssetAdvance[]  // [P4-08]
+  advanceReconciliations AssetAdvanceReconciliation[] @relation("AdvanceReconciliationTransaction")  // [P4-08]
+
   @@map("financial_transactions")
 }
 
@@ -1692,6 +1740,11 @@ model FinancialEvidence {
 
   @@index([ownerType, ownerId])
   @@index([supersededById])
+  expensePayments ExpensePayment[]  // [P4-03]
+  supplierInvoices SupplierInvoice[]  // [P4-06]
+  assetAdvances AssetAdvance[]  // [P4-08]
+  advanceReconciliations AssetAdvanceReconciliation[] @relation("AdvanceReconciliationEvidence")  // [P4-08]
+
   @@map("financial_evidence")
 }
 
@@ -3071,7 +3124,7 @@ enum AssetRequestStatus {
 model AssetAdvance {
   id              String             @id @default(cuid())
   assetRequestId  String
-  assetRequest    AssetRequest       @relation(fields: [assetRequestId], references: [id], onDelete: Cascade)
+  assetRequest    AssetRequest       @relation(fields: [assetRequestId], references: [id], onDelete: Restrict)  // [P4-08] was Cascade
   supplier        String
   amount          Decimal            @db.Decimal(12, 2)   // MWK
   advancedByUid   String
@@ -3083,8 +3136,30 @@ model AssetAdvance {
   createdAt       DateTime           @default(now())
   updatedAt       DateTime           @updatedAt
 
+  // [P4-08] Advances v2 (A1-EV-B, OP-16/17; X-43; PR-14/15; INV-18). Rows recorded in version 1 have none of these.
+  financialAccountId     String?
+  method                 PaymentMethod?
+  paymentReference       String?
+  referenceNormalized    String?
+  evidenceId             String?
+  supplierId             String?
+  purchaseOrderId        String?
+  financialTransactionId String?
+  expendedTotal          Decimal  @default(0) @db.Decimal(12, 2)
+  returnedTotal          Decimal  @default(0) @db.Decimal(12, 2)
+  writtenOffTotal        Decimal  @default(0) @db.Decimal(12, 2)
+  version                Int      @default(0)
+
+  financialAccount     FinancialAccount?     @relation(fields: [financialAccountId], references: [id])
+  evidence             FinancialEvidence?    @relation(fields: [evidenceId], references: [id])
+  supplierRef          Supplier?             @relation(fields: [supplierId], references: [id])
+  purchaseOrder        PurchaseOrder?        @relation(fields: [purchaseOrderId], references: [id])
+  financialTransaction FinancialTransaction? @relation(fields: [financialTransactionId], references: [id])
+  reconciliations      AssetAdvanceReconciliation[]
+
   @@index([assetRequestId])
   @@index([status])
+  @@index([supplierId])
   @@map("asset_advances")
 }
 
@@ -3092,6 +3167,7 @@ enum AssetAdvanceStatus {
   PENDING
   RECONCILED
   WRITTEN_OFF
+  PARTIALLY_RECONCILED  // [P4-08] SM-14
 }
 // ═══════════════════════════════════════════════════════════════════
 // R22 — Assets/Inventory/Procurement redesign (additive domain)
@@ -3259,6 +3335,16 @@ model BudgetCommitment {
   // instead: check for an existing RESERVED/COMMITTED commitment against the same
   // purchaseRequisitionId or purchaseOrderId inside the same transaction that
   // creates a new one.
+  // [P4-04] What expenses have used and what was given back. What a commitment still holds is
+  // amount - consumedAmount - releasedAmount. UQ-11/UQ-12 (one active commitment per requisition and per purchase order) are
+  // partial unique indexes in the migration, which Prisma cannot express.
+  consumedAmount Decimal   @default(0) @db.Decimal(12, 2)
+  releasedAmount Decimal   @default(0) @db.Decimal(12, 2)
+  releaseReason  String?
+  releasedByUid  String?
+  releasedAt     DateTime?
+  consumptions   BudgetConsumption[]
+
   @@index([budgetId, status])
   @@index([purchaseRequisitionId])
   @@index([purchaseOrderId])
@@ -3388,6 +3474,11 @@ model Supplier {
   quotations     Quotation[]
   purchaseOrders PurchaseOrder[]
   expenses       Expense[]
+
+  expensePayments ExpensePayment[]  // [P4-03]
+  supplierInvoices SupplierInvoice[]  // [P4-06]
+  paymentDetails   SupplierPaymentDetail[]  // [P4-06]
+  assetAdvances    AssetAdvance[]  // [P4-08]
 
   @@map("suppliers")
 }
@@ -3529,6 +3620,8 @@ model PurchaseOrder {
   expenses            Expense[]
   commitments         BudgetCommitment[]
   assets              Asset[]
+  supplierInvoices    SupplierInvoice[]  // [P4-06]
+  assetAdvances       AssetAdvance[]  // [P4-08]
 
   @@index([purchaseRequisitionId])
   @@index([supplierId])
@@ -3555,6 +3648,7 @@ model PurchaseOrderLine {
   purchaseOrder           PurchaseOrder            @relation(fields: [purchaseOrderId], references: [id], onDelete: Cascade)
   purchaseRequisitionLine PurchaseRequisitionLine? @relation(fields: [purchaseRequisitionLineId], references: [id])
   goodsReceiptLines       GoodsReceiptLine[]
+  supplierInvoiceLines    SupplierInvoiceLine[]  // [P4-06]
 
   @@index([purchaseOrderId])
   @@index([purchaseRequisitionLineId])
@@ -3584,6 +3678,7 @@ model GoodsReceipt {
   purchaseOrder PurchaseOrder      @relation(fields: [purchaseOrderId], references: [id])
   lines         GoodsReceiptLine[]
   expenses      Expense[]
+  supplierInvoices SupplierInvoice[]  // [P4-06]
 
   @@index([purchaseOrderId])
   @@index([receivedAt])
@@ -4113,4 +4208,245 @@ model GuardianAccessLog {
   @@index([studentId, createdAt])
   @@index([createdAt])
   @@map("guardian_access_logs")
+}
+
+// ═══════════════════════════════════════════════════════════════════
+// [P4] Finance hardening, phase P4 (expenses, budgets, procurement, supplier invoices, advances).
+// New enums and models only; everything is appended below this line, in task order. Changes to existing models
+// (Budget, Expense, ...) are in place and carry a "[P4-nn]" comment.
+// ═══════════════════════════════════════════════════════════════════
+
+/// [P4-01] SM-22. A budget line takes spending only when APPROVED.
+enum BudgetApprovalStatus {
+  DRAFT
+  SUBMITTED
+  APPROVED
+  REJECTED
+}
+
+/// [P4-01] UQ-31. Which budget line carries how much of an approved expense. Written once at approval, never changed or deleted.
+model ExpenseBudgetAllocation {
+  id           String   @id @default(cuid())
+  expenseId    String
+  budgetId     String
+  amount       Decimal  @db.Decimal(12, 2)
+  createdByUid String
+  createdAt    DateTime @default(now())
+
+  expense Expense @relation(fields: [expenseId], references: [id])
+  budget  Budget  @relation(fields: [budgetId], references: [id])
+
+  @@unique([expenseId, budgetId])
+  @@index([budgetId])
+  @@map("expense_budget_allocations")
+}
+
+/// [P4-03] SM-05. Where an approved expense stands on payment.
+enum ExpensePaidStatus {
+  UNPAID
+  PARTIALLY_PAID
+  PAID
+}
+
+/// [P4-03] A payment voucher. PENDING_APPROVAL until High Rank approves (never the preparer), then RECORDED (booked: PR-12).
+enum ExpensePaymentStatus {
+  PENDING_APPROVAL
+  RECORDED
+  REJECTED
+  REVERSED
+}
+
+/// [P4-03] A payment voucher (A1-F9). Never deleted; what it pays is fixed once written (migration trigger).
+model ExpensePayment {
+  id                     String               @id @default(cuid())
+  voucherNumber          String               @unique
+  supplierId             String?
+  payeeName              String
+  amount                 Decimal              @db.Decimal(12, 2)
+  method                 PaymentMethod
+  financialAccountId     String
+  reference              String?
+  referenceNormalized    String?
+  paidAt                 DateTime
+  status                 ExpensePaymentStatus @default(PENDING_APPROVAL)
+  preparedByUid          String
+  approvedByUid          String?
+  approvedAt             DateTime?
+  decisionReason         String?
+  evidenceId             String
+  financialTransactionId String?
+  reversedAt             DateTime?
+  reversedByUid          String?
+  reversalReason         String?
+  createdAt              DateTime             @default(now())
+  updatedAt              DateTime             @updatedAt
+
+  supplier             Supplier?                  @relation(fields: [supplierId], references: [id])
+  financialAccount     FinancialAccount           @relation(fields: [financialAccountId], references: [id])
+  evidence             FinancialEvidence          @relation(fields: [evidenceId], references: [id])
+  financialTransaction FinancialTransaction?      @relation(fields: [financialTransactionId], references: [id])
+  allocations          ExpensePaymentAllocation[]
+
+  @@index([status])
+  @@index([financialAccountId])
+  @@index([supplierId])
+  @@map("expense_payments")
+}
+
+/// [P4-03] Which expense a voucher pays and how much. Written once; never changed or deleted.
+model ExpensePaymentAllocation {
+  id               String   @id @default(cuid())
+  expensePaymentId String
+  expenseId        String
+  amount           Decimal  @db.Decimal(12, 2)
+  createdAt        DateTime @default(now())
+
+  payment ExpensePayment @relation(fields: [expensePaymentId], references: [id])
+  expense Expense        @relation(fields: [expenseId], references: [id])
+
+  @@unique([expensePaymentId, expenseId])
+  @@index([expenseId])
+  @@map("expense_payment_allocations")
+}
+
+/// [P4-04] One expense using part of a commitment. Written once; never changed or deleted.
+model BudgetConsumption {
+  id           String   @id @default(cuid())
+  commitmentId String
+  expenseId    String
+  amount       Decimal  @db.Decimal(12, 2)
+  createdByUid String
+  createdAt    DateTime @default(now())
+
+  commitment BudgetCommitment @relation(fields: [commitmentId], references: [id])
+  expense    Expense          @relation(fields: [expenseId], references: [id])
+
+  @@unique([commitmentId, expenseId])
+  @@index([expenseId])
+  @@map("budget_consumptions")
+}
+
+/// [P4-06] SM-07. A supplier's invoice and where it stands.
+enum SupplierInvoiceStatus {
+  RECEIVED
+  MATCHED
+  DISPUTED
+  APPROVED
+  PAID
+  VOID
+}
+
+/// [P4-06] A supplier's invoice (A1-F7, A2-MC-08). Totals are stored as billed: VAT and withholding tax are not modelled (OQ-07).
+model SupplierInvoice {
+  id                      String                @id @default(cuid())
+  supplierId              String
+  invoiceNumber           String
+  invoiceNumberNormalized String
+  invoiceDate             DateTime
+  dueDate                 DateTime?
+  purchaseOrderId         String?
+  goodsReceiptId          String?
+  subtotal                Decimal               @db.Decimal(12, 2)
+  tax                     Decimal               @default(0) @db.Decimal(12, 2)
+  total                   Decimal               @db.Decimal(12, 2)
+  status                  SupplierInvoiceStatus @default(RECEIVED)
+  matchResult             Json?
+  matchedAt               DateTime?
+  disputeReason           String?
+  acceptedVarianceReason  String?
+  recordedByUid           String
+  approvedByUid           String?
+  approvedAt              DateTime?
+  evidenceId              String?
+  version                 Int                   @default(0)
+  createdAt               DateTime              @default(now())
+  updatedAt               DateTime              @updatedAt
+
+  supplier      Supplier              @relation(fields: [supplierId], references: [id])
+  purchaseOrder PurchaseOrder?        @relation(fields: [purchaseOrderId], references: [id])
+  goodsReceipt  GoodsReceipt?         @relation(fields: [goodsReceiptId], references: [id])
+  evidence      FinancialEvidence?    @relation(fields: [evidenceId], references: [id])
+  lines         SupplierInvoiceLine[]
+  expense       Expense?              @relation("InvoiceExpense")
+
+  @@index([status])
+  @@index([purchaseOrderId])
+  @@map("supplier_invoices")
+}
+
+/// [P4-06] One billed line, against the order line it belongs to.
+model SupplierInvoiceLine {
+  id                  String   @id @default(cuid())
+  supplierInvoiceId   String
+  purchaseOrderLineId String?
+  description         String
+  quantity            Decimal  @db.Decimal(12, 2)
+  unitPrice           Decimal  @db.Decimal(12, 2)
+  lineTotal           Decimal  @db.Decimal(12, 2)
+
+  invoice           SupplierInvoice    @relation(fields: [supplierInvoiceId], references: [id])
+  purchaseOrderLine PurchaseOrderLine? @relation(fields: [purchaseOrderLineId], references: [id])
+
+  @@index([supplierInvoiceId])
+  @@index([purchaseOrderLineId])
+  @@map("supplier_invoice_lines")
+}
+
+/// [P4-06] X-46. Where a supplier is paid. The number is stored encrypted; a new detail waits for another person's approval.
+enum SupplierPaymentDetailStatus {
+  PENDING_APPROVAL
+  ACTIVE
+  RETIRED
+}
+
+model SupplierPaymentDetail {
+  id               String                      @id @default(cuid())
+  supplierId       String
+  method           PaymentMethod
+  providerName     String
+  accountName      String
+  accountNumberEnc String
+  last4            String
+  fingerprint      String
+  status           SupplierPaymentDetailStatus @default(PENDING_APPROVAL)
+  createdByUid     String
+  approvedByUid    String?
+  approvedAt       DateTime?
+  retiredByUid     String?
+  retiredAt        DateTime?
+  createdAt        DateTime                    @default(now())
+
+  supplier Supplier @relation(fields: [supplierId], references: [id])
+
+  @@index([supplierId])
+  @@map("supplier_payment_details")
+}
+
+/// [P4-08] One itemised closing step of an advance (A1-EV-B): spent (optionally against an approved expense), returned to a payment
+/// account, written off (High Rank, with a reason). Written once; never changed or deleted.
+model AssetAdvanceReconciliation {
+  id                     String   @id @default(cuid())
+  advanceId              String
+  actualExpenditure      Decimal  @default(0) @db.Decimal(12, 2)
+  returnedAmount         Decimal  @default(0) @db.Decimal(12, 2)
+  returnAccountId        String?
+  returnReference        String?
+  writtenOffAmount       Decimal  @default(0) @db.Decimal(12, 2)
+  writeOffReason         String?
+  expenseId              String?
+  notes                  String?
+  preparedByUid          String
+  approvedByUid          String?
+  evidenceId             String?
+  financialTransactionId String?
+  createdAt              DateTime @default(now())
+
+  advance              AssetAdvance          @relation(fields: [advanceId], references: [id])
+  returnAccount        FinancialAccount?     @relation("AdvanceReturnAccount", fields: [returnAccountId], references: [id])
+  expense              Expense?              @relation(fields: [expenseId], references: [id])
+  evidence             FinancialEvidence?    @relation("AdvanceReconciliationEvidence", fields: [evidenceId], references: [id])
+  financialTransaction FinancialTransaction? @relation("AdvanceReconciliationTransaction", fields: [financialTransactionId], references: [id])
+
+  @@index([advanceId])
+  @@map("asset_advance_reconciliations")
 }

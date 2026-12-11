@@ -1850,6 +1850,15 @@ export const FINANCE_GATES = {
   'fineWaiver.list':       { permissions: ['finance.viewLibraryFines'], before: anyOf('library.waiveFine', 'finance.waiveFine') },
   'fineWaiver.requestForOthers': { permissions: ['library.requestFineWaiver'], before: anyOf('library.waiveFine', 'finance.waiveFine') },
   'fineWaiver.decide':     { permissions: ['finance.approveFineWaiver'], before: anyOf('library.waiveFine', 'finance.waiveFine') },
+  // [P4] Spending, budgets, procurement. New rows are appended here, one block, so the three phases merge cleanly.
+  'budget.submit':         { permissions: ['finance.manageBudget'], before: roles('admin', 'high_rank', 'finance') },
+  'budget.approve':        { permissions: ['finance.approveBudget'], before: roles('admin', 'high_rank') },
+  'expensePayment.view':   { permissions: ['finance.viewExpenses'], before: roles('admin', 'high_rank', 'finance') },
+  'expensePayment.record': { permissions: ['finance.recordExpensePayment'], before: roles('admin', 'finance') },
+  'expensePayment.approve': { permissions: ['finance.approveExpensePayment'], before: roles('admin', 'high_rank') },
+  'supplierInvoice.view':  { permissions: ['finance.manageSupplierInvoices'], before: roles('admin', 'high_rank', 'finance') },
+  // Itemised closing of an advance: Finance records what was spent or returned; High Rank writes off (the service checks which).
+  'advance.reconcileItems': { permissions: ['assets.manageAdvances', 'finance.approveAdvanceWriteOff'], before: anyOf('assets.manageAdvances') },
 } as const satisfies Record<string, FinanceGateRule>
 
 export type FinanceGate = keyof typeof FINANCE_GATES
