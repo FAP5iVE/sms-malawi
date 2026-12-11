@@ -135,3 +135,26 @@ Verification:
 
 Decisions: I-435 to I-443.
 Remains: the borrower notification with payment instructions (I-441), the PARTIALLY_PAID integrity check (I-442), and the end-of-P6 report.
+
+## P6 handoff for P5-08 (staff fine payroll deduction; built by the P5 chat, stays OFF, OQ-12, D-23)
+
+Nothing for P5-08 is built here. The fine model is ready to receive it as follows.
+- **Fine** (`library_fines`): `fineNumber` (key `LFN`), `amount`, `amountPaid`, `status` `PENDING | PARTIALLY_PAID | PAID | WAIVED | CANCELLED`, `accruedAt` (set when PR-23 booked the fine as owed), `paidAt`, `clearedByUid`,
+  `version`. CHK-12 ties `status` to `amountPaid`; a trigger keeps `amountPaid` between 0 and `amount`. A deduction must be applied by a claim: `updateMany` where `id`, `status` and `amountPaid` are as read under the fine's row lock,
+  moving to `PARTIALLY_PAID` or `PAID`, count 1 or 409.
+- **Payment** (`library_fine_payments`): one row per deduction, `source = PAYROLL_DEDUCTION` (enum `LibraryFinePaymentSource`, already present), `payslipId` (plain text, no foreign key, so P5 can point at its own payslip
+  table), `paymentNumber` from `nextNumber(tx, 'LFP', year)`, `receivedByUid` the payroll user, `financialAccountId` required, `method` required (the P5 chat must choose; proposed, not yet confirmed: `BANK_TRANSFER`
+  with the payslip number as the `reference`, because the table refuses a non-cash payment with no reference and keeps references unique per account namespace while RECORDED).
+- **Posting:** PR-24, the same as a counter payment: type `LIBRARY_FINE_PAYMENT`, `sourceType LIBRARY_FINE`, `eventKey PAYMENT:<payment id>`, Dr the receiving account's ledger account, Cr 1110 (`AR.FINE`) when the fine has
+  `accruedAt`, else 4300. Reversal is `reverseAndPost` with type `LIBRARY_FINE_PAYMENT_REVERSAL` (enum value added in `20270105030000`) and goes through the same Finance-asks, High-Rank-decides flow.
+- **Guards that apply:** SoD-07 (nobody receives payment of their own fine; the payroll runner must not be the debtor), `assertDateOpen`, the fine row lock first, then the payment, then the counter, then the ledger accounts, audit last.
+- **Consent:** `FineDeductionConsent` does not exist. A deduction needs the staff member's recorded consent before any code may create a `PAYROLL_DEDUCTION` row; the screens in P6-04 only show what is owed (HR clearance, My fines) and never deduct.
+- **Fine reports** already count payments of any source (collected by account, method and payer type), so a deduction appears there without a change.
+
+## End of P6 (2026-12-11)
+
+Final review: done by me alone, as the owner asked for no agents (a self-review is weaker than a fresh reviewer). It found and fixed:
+- three library files that are CRLF on main had been rewritten with LF in earlier commits (whole-file diffs, certain merge conflicts); restored (`db648b8`). The branch now changes 60 files with the real edits only.
+- the new fine reports gate was named `libraryFine.reports`, one letter from the existing `libraryFine.report`; renamed `libraryFine.fineReports` (`e7fe359`).
+- the first preview build failed its type check on three errors my workspace could not see (no Prisma client): the approvals hub did not select `amountPaid` for a fine waiver (a real bug: "Already paid" would have shown 0), and two Decimal casts. Fixed in `5135d39`; the preview build of that commit succeeded.
+Not found wrong: the receive and reversal paths (claims, lock order, SoD-07, SoD-02, audit last) were read again against the rules. They were not run against a database.
