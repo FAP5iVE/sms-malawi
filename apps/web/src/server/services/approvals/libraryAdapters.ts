@@ -39,7 +39,7 @@ const STRING_STATUS: Record<ApprovalStatus, readonly string[]> = {
 // ─── FINE WAIVERS ─────────────────────────────────────────
 
 const waiverInclude = {
-  fine: { select: { bookTitle: true, studentId: true, staffId: true, amount: true, reason: true } },
+  fine: { select: { bookTitle: true, studentId: true, staffId: true, amount: true, amountPaid: true, reason: true } },
 } satisfies Prisma.FineWaiverRequestInclude
 
 type WaiverRow = Prisma.FineWaiverRequestGetPayload<{ include: typeof waiverInclude }>

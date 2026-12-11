@@ -723,7 +723,7 @@ export async function getFineReports(range: FineReportRange = {}, asOf: Date = n
   for (const f of openFines) {
     if (!f.staffId) continue
     const cur = staffTotals.get(f.staffId) ?? { count: 0, amount: ZERO }
-    staffTotals.set(f.staffId, { count: cur.count + 1, amount: add(cur.amount, sub(money(f.amount as string), money(f.amountPaid as string))) })
+    staffTotals.set(f.staffId, { count: cur.count + 1, amount: add(cur.amount, sub(money(f.amount), money(f.amountPaid))) })
   }
   const outstandingByStaff = [...staffTotals.entries()]
     .map(([staffId, v]) => ({ staffId, staffName: staffName.get(staffId) ?? 'Unknown staff member', openFines: v.count, outstanding: toNumber(v.amount) }))
