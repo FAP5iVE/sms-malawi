@@ -1856,7 +1856,7 @@ export const FINANCE_GATES = {
   'libraryFine.requestCancel': { permissions: ['library.applyFine'], before: roles('library') },
   // [P6-04] HR's exit check of a staff member's open fines, and the Finance fine reports. Both only read.
   'libraryFine.staffClearance': unchanged('finance.viewLibraryFines', 'hr.viewAnyProfile'),
-  'libraryFine.reports':   { permissions: ['finance.viewReports'], before: roles('admin', 'high_rank', 'finance') },
+  'libraryFine.fineReports':   { permissions: ['finance.viewReports'], before: roles('admin', 'high_rank', 'finance') },
   // [P6-02] The new payment workflow (finance.v2.fines): Finance receives and asks for a reversal, High Rank decides.
   'libraryFine.receivePayment': { permissions: ['finance.receiveLibraryFine'], before: roles('finance') },
   'libraryFine.reversePayment': { permissions: ['finance.reversePayment'], before: roles('finance') },

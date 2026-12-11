@@ -119,7 +119,7 @@ What was built:
 - `GET /library/fines/mine`: the person's own fines with receipts, what is owed and the How to pay panel (accounts flagged `RECEIVE_FINES`, masked numbers, instructions text). `GET /library/my/fines` is unchanged.
 - `GET /finances/library-fines/staff-clearance/:staffId` (HR, Finance, High Rank, Library; reads only) and `GET /finances/library-fines/reports` (admin, High Rank, Finance): ageing tied to account 1110, collected by account,
   method and payer type, waived with approver, staff who owe, assessor/collector/approver listing. Pure helpers `ageFines` and `groupCollected` are exported and tested on their own.
-- Gates `libraryFine.staffClearance` and `libraryFine.reports`; security docs regenerated.
+- Gates `libraryFine.staffClearance` and `libraryFine.fineReports`; security docs regenerated.
 - Screens: "How to pay" and "My receipts" on the Library page (borrowings, waivers tab); "Library clearance" on the HR staff profile; "Show fine reports" on the Finance fines tab with a date range.
 - Types in `packages/shared/types/api.ts`, hooks `useMyFinesOverview`, `useStaffFineClearance`, `useFineReports`.
 

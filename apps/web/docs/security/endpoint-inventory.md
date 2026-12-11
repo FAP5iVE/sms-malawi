@@ -131,11 +131,11 @@ A student token passes `verifyAuth`; any mutation that is reachable without a ga
 | `libraryFine.assess` | admin, library | library | `library.applyFine` |
 | `libraryFine.clearClosed` | library | library | `library.applyFine` |
 | `libraryFine.decideReversal` | high_rank | high_rank | `finance.approveReversal` |
+| `libraryFine.fineReports` | admin, high_rank, finance | high_rank, finance | `finance.viewReports` |
 | `libraryFine.list` | high_rank, finance, library | high_rank, finance, library | `finance.viewLibraryFines` |
 | `libraryFine.receive` | finance | finance | `finance.receiveLibraryFine` |
 | `libraryFine.receivePayment` | finance | finance | `finance.receiveLibraryFine` |
 | `libraryFine.report` | admin, high_rank, library | high_rank, finance, library | `finance.viewLibraryFines` |
-| `libraryFine.reports` | admin, high_rank, finance | high_rank, finance | `finance.viewReports` |
 | `libraryFine.requestCancel` | library | library | `library.applyFine` |
 | `libraryFine.reversePayment` | finance | high_rank, finance | `finance.reversePayment` |
 | `libraryFine.staffClearance` | admin, high_rank, finance, library, hr | admin, high_rank, finance, library, hr | `finance.viewLibraryFines`, `hr.viewAnyProfile` |
@@ -527,7 +527,7 @@ Columns: **Client IDs** = path params plus `body` / `query` when the handler rea
 | ● | POST | `/api/finances/library-fines/payments/:id/reversal-requests` | `requireFinancePermission(libraryFine.reversePayment)` |  | :id, body |
 | ● | POST | `/api/finances/library-fines/payments/:id/reversal-requests/approve` | `requireFinancePermission(libraryFine.decideReversal)` |  | :id |
 | ● | POST | `/api/finances/library-fines/payments/:id/reversal-requests/reject` | `requireFinancePermission(libraryFine.decideReversal)` |  | :id, body |
-|  | GET | `/api/finances/library-fines/reports` | `requireFinancePermission(libraryFine.reports)` |  | query |
+|  | GET | `/api/finances/library-fines/reports` | `requireFinancePermission(libraryFine.fineReports)` |  | query |
 |  | GET | `/api/finances/library-fines/staff-clearance/:staffId` | `requireFinancePermission(libraryFine.staffClearance)` |  | :staffId |
 | ● | POST | `/api/finances/payments` | `requireFinancePermission(payment.record)` |  | body |
 |  | GET | `/api/finances/payments/:id/receipt` | `requireFinancePermission(receipt.view)` |  | :id |

@@ -568,7 +568,7 @@ export function LibraryFinesTab() {
   const canReceive = finance.can('libraryFine.receivePayment')
   const canReverse = finance.can('libraryFine.reversePayment')
   const canDecide = finance.can('libraryFine.decideReversal')
-  const canSeeReports = finance.can('libraryFine.reports')
+  const canSeeReports = finance.can('libraryFine.fineReports')
   const [showReports, setShowReports] = useState(false)
 
   const [filters, setFilters] = useState<FineListFilters>({ status: 'OPEN' })

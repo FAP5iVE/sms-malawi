@@ -1183,7 +1183,7 @@ financesRouter.get('/library-fines/staff-clearance/:staffId', verifyAuth, requir
 })
 
 // [P6-04] The fine reports (spec Part 4 §9.6): ageing tied to account 1110, collected, waived, owed by staff, oversight.
-financesRouter.get('/library-fines/reports', verifyAuth, requireFinancePermission('libraryFine.reports'), async (req, res) => {
+financesRouter.get('/library-fines/reports', verifyAuth, requireFinancePermission('libraryFine.fineReports'), async (req, res) => {
   try {
     const range = parseDateRange(req.query, { optional: true })
     return res.json(await libraryFinePaymentService.getFineReports(
