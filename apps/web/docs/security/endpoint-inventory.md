@@ -8,9 +8,9 @@ Every server entry point, extracted from source by `test/security/endpointInvent
 
 | Measure | Count |
 |---|---:|
-| Express endpoints (mounted under `/api`) | 697 |
-| — mutations (non-GET) | 338 |
-| — with a role/permission gate | 608 (308 mutations) |
+| Express endpoints (mounted under `/api`) | 704 |
+| — mutations (non-GET) | 343 |
+| — with a role/permission gate | 615 (313 mutations) |
 | — signed-in only, with a declared policy | 64 |
 | — public (no identity) | 25 |
 | — declared `cron-or-admin` | 1 |
@@ -171,6 +171,10 @@ A student token passes `verifyAuth`; any mutation that is reachable without a ga
 | `sponsor.manage` | admin, finance | finance | `finance.manageSponsors` |
 | `sponsor.payment` | admin, finance | finance | `finance.recordPayment`, `finance.manageSponsors` |
 | `sponsor.view` | admin, high_rank, finance | high_rank, finance | `finance.viewScholarships`, `finance.manageSponsors` |
+| `sponsorRefund.approve` | admin, high_rank | high_rank | `finance.approveRefund` |
+| `sponsorRefund.pay` | admin, finance | finance | `finance.payRefund` |
+| `sponsorRefund.request` | admin, finance | finance | `finance.manageRefunds` |
+| `sponsorRefund.view` | admin, high_rank, finance | high_rank, finance | `finance.manageRefunds`, `finance.approveRefund`, `finance.payRefund` |
 | `summary.view` | admin, high_rank, finance | admin, high_rank, finance | `finance.viewSummary` |
 
 ## Express endpoints
@@ -554,11 +558,18 @@ Columns: **Client IDs** = path params plus `body` / `query` when the handler rea
 | ● | POST | `/api/finances/scholarships/:id/submit` | `requireFinancePermission(scholarship.submit)` |  | :id |
 | ● | POST | `/api/finances/scholarships/:id/withdraw` | `requireFinancePermission(scholarship.submit)` |  | :id |
 | ● | POST | `/api/finances/sponsor-payments/:id/allocate` | `requireFinancePermission(sponsor.payment)` |  | :id, body |
+|  | GET | `/api/finances/sponsor-refunds` | `requireFinancePermission(sponsorRefund.view)` |  | query |
+| ● | POST | `/api/finances/sponsor-refunds` | `requireFinancePermission(sponsorRefund.request)` |  | body |
+| ● | POST | `/api/finances/sponsor-refunds/:id/approve` | `requireFinancePermission(sponsorRefund.approve)` |  | :id, body |
+| ● | POST | `/api/finances/sponsor-refunds/:id/cancel` | `requireFinancePermission(sponsorRefund.request)` |  | :id |
+| ● | POST | `/api/finances/sponsor-refunds/:id/pay` | `requireFinancePermission(sponsorRefund.pay)` |  | :id, body |
+| ● | POST | `/api/finances/sponsor-refunds/:id/reject` | `requireFinancePermission(sponsorRefund.approve)` |  | :id, body |
 |  | GET | `/api/finances/sponsors` | `requireFinancePermission(sponsor.view)` |  | — |
 | ● | POST | `/api/finances/sponsors` | `requireFinancePermission(sponsor.manage)` |  | body |
 |  | GET | `/api/finances/sponsors/:id` | `requireFinancePermission(sponsor.view)` |  | :id |
 | ● | PATCH | `/api/finances/sponsors/:id` | `requireFinancePermission(sponsor.manage)` |  | :id, body |
 | ● | POST | `/api/finances/sponsors/:id/payments` | `requireFinancePermission(sponsor.payment)` |  | :id, body |
+|  | GET | `/api/finances/statements/:studentId` | `requireFinancePermission(balance.view)` |  | :studentId, query |
 |  | GET | `/api/finances/summary` | `requireFinancePermission(summary.view)` |  | query |
 | ● | POST | `/api/finances/transactions/:id/retry-posting` | `requireFinancePermission(exception.resolve)` |  | :id |
 

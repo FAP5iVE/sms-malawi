@@ -10,12 +10,16 @@
  *   - reverseInstallmentAllocations: a payment reversal takes its allocations back; the instalment goes back to PENDING,
  *     OVERDUE (if its day has passed) or PARTIAL. Allocation rows are marked reversed, never deleted.
  *   - splitPlan: the amounts of a new plan; they add up to the plan total to the cent (INV-23).
+ *   - resyncInstallmentPlan [P3-F2, I-159]: when the invoice changes after the plan was made (credit note, added fee, late
+ *     penalty, void) the unpaid instalments are re-sized, in proportion, so what is still owed on them equals the invoice balance.
  *   No ledger posting: a plan divides a receivable that is already on the books (A1-GL-05).
  *   The caller holds the invoice row lock, so two payments on one invoice never allocate at the same time; each change to an
  *   instalment is still a conditional update on the paid amount it read, so a stale read fails instead of overwriting.
  */
 
 import 'server-only'
+import { addDays } from 'date-fns'
+import * as auditService from '@/server/services/auditService'
 import { add, eq, gt, gte, lt, min, round2, sub, sum, toNumber, ZERO, type MoneyLike } from '@/lib/money'
 import { FinancialError, type FinancialTx } from '@/server/lib/financialUnitOfWork'
 
@@ -128,3 +132,117 @@ export function planAddsUp(totalAmount: MoneyLike, installments: ReadonlyArray<{
 }
 
 export const installmentRemaining = (i: { amount: MoneyLike; paidAmount: MoneyLike }): number => toNumber(sub(i.amount, i.paidAmount))
+
+// ─── [P3-F2, I-159] KEEPING THE PLAN IN STEP WITH THE INVOICE ────────────────
+
+export interface ResyncStep { installmentId: string; newAmount: ReturnType<typeof round2> }
+
+/**
+ * What the unpaid instalments should look like so that what is owed on them adds up to the invoice balance.
+ * Money already paid on an instalment is never touched. The change is shared out in proportion to what each still owes, to the
+ * cent, the last one taking the remainder (so a credit note on a three-way plan shrinks all three, not just one). If nothing is
+ * left unpaid on the plan but the invoice now owes money (a fee added after the plan was paid off), one new instalment is asked for.
+ */
+export function planResync(
+  installments: ReadonlyArray<{ id: string; dueDate: Date; amount: MoneyLike; paidAmount: MoneyLike }>,
+  targetBalance: MoneyLike,
+): { steps: ResyncStep[]; addAmount: ReturnType<typeof round2> } {
+  const target = lt(targetBalance, ZERO) ? ZERO : round2(targetBalance)
+  const owedNow = sum(installments.map((i) => sub(i.amount, i.paidAmount)))
+  if (eq(owedNow, target)) return { steps: [], addAmount: ZERO }
+  const open = [...installments]
+    .filter((i) => gt(sub(i.amount, i.paidAmount), ZERO))
+    .sort((a, b) => a.dueDate.getTime() - b.dueDate.getTime() || a.id.localeCompare(b.id))
+  if (open.length === 0) return { steps: [], addAmount: target }
+  const steps: ResyncStep[] = []
+  let given = ZERO
+  open.forEach((i, idx) => {
+    const owed = sub(i.amount, i.paidAmount)
+    const share = idx === open.length - 1
+      ? sub(target, given)
+      : round2(owed.mul(target).div(owedNow).toDecimalPlaces(2, 1)) // ROUND_DOWN
+    given = add(given, share)
+    const newAmount = add(i.paidAmount, share)
+    if (!eq(newAmount, i.amount)) steps.push({ installmentId: i.id, newAmount })
+  })
+  return { steps, addAmount: ZERO }
+}
+
+/** Days after the last due date (or today, if later) that a newly needed instalment falls due. */
+export const RESYNC_NEW_INSTALMENT_DAYS = 14
+
+/**
+ * Applies planResync inside the caller's transaction (the caller holds the invoice lock). `targetBalance` is the invoice
+ * balance after the change. Does nothing when the invoice has no plan. Every change is a conditional update on the amounts
+ * that were read, so a stale read fails instead of overwriting.
+ */
+export async function resyncInstallmentPlan(
+  tx: FinancialTx,
+  invoiceId: string,
+  targetBalance: MoneyLike,
+  ctx: { actorUid: string; actorRole: string; now: Date },
+): Promise<{ changed: boolean }> {
+  const plan = await tx.installmentPlan.findUnique({ where: { invoiceId }, include: { installments: true } })
+  if (!plan) return { changed: false }
+  const { steps, addAmount } = planResync(plan.installments, targetBalance)
+  if (steps.length === 0 && !gt(addAmount, ZERO)) return { changed: false }
+
+  const stale = () => new FinancialError('STATE_CONFLICT', 409, 'An instalment changed while the invoice was being changed. Nothing was saved; please try again.')
+  const before = plan.installments.map((i) => ({ id: i.id, amount: toNumber(i.amount), paidAmount: toNumber(i.paidAmount), status: i.status }))
+  type Money = ReturnType<typeof round2>
+  const after = new Map<string, Money>(plan.installments.map((i): [string, Money] => [i.id, round2(i.amount)]))
+  const removed: string[] = []
+
+  for (const step of steps) {
+    const row = plan.installments.find((i) => i.id === step.installmentId)
+    if (!row) continue
+    const guard = { id: row.id, amount: round2(row.amount).toFixed(2), paidAmount: round2(row.paidAmount).toFixed(2) }
+    const cleared = eq(step.newAmount, row.paidAmount)
+    if (cleared && !gt(row.paidAmount, ZERO)) {
+      // Nothing was ever paid on it and nothing is owed any more.
+      const history = await tx.installmentAllocation.count({ where: { installmentId: row.id } })
+      if (history === 0) {
+        const gone = await tx.installment.deleteMany({ where: guard })
+        if (gone.count !== 1) throw stale()
+        after.delete(row.id)
+        removed.push(row.id)
+        continue
+      }
+    }
+    const moved = await tx.installment.updateMany({
+      where: guard,
+      data: {
+        amount: step.newAmount.toFixed(2),
+        ...(cleared ? { status: 'PAID' as const, paidAt: ctx.now } : {}),
+      },
+    })
+    if (moved.count !== 1) throw stale()
+    after.set(row.id, step.newAmount)
+  }
+
+  let addedId: string | null = null
+  if (gt(addAmount, ZERO)) {
+    const last = plan.installments.reduce((m, i) => (i.dueDate.getTime() > m.getTime() ? i.dueDate : m), ctx.now)
+    const created = await tx.installment.create({
+      data: {
+        planId: plan.id, amount: addAmount.toFixed(2), status: 'PENDING',
+        dueDate: addDays(last.getTime() > ctx.now.getTime() ? last : ctx.now, RESYNC_NEW_INSTALMENT_DAYS),
+      },
+    })
+    addedId = created.id
+    after.set(created.id, addAmount)
+  }
+
+  const total = sum([...after.values()])
+  await tx.installmentPlan.update({ where: { id: plan.id }, data: { totalAmount: total.toFixed(2) } })
+  await auditService.recordFinancial(tx, {
+    action: 'finance.installment_plan_resynced', entityType: 'InstallmentPlan', entityId: plan.id,
+    actorUid: ctx.actorUid, actorRole: ctx.actorRole,
+    before: { totalAmount: toNumber(plan.totalAmount), installments: before },
+    after: {
+      invoiceId, invoiceBalance: toNumber(round2(targetBalance)), totalAmount: toNumber(total),
+      resized: steps.map((s) => ({ id: s.installmentId, amount: toNumber(s.newAmount) })), removed, added: addedId,
+    },
+  })
+  return { changed: true }
+}

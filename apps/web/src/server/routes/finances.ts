@@ -87,7 +87,7 @@ import {
   RecordPaymentSchema,
   RecordPaymentV2Schema,
   ApplyCreditSchema,
-  ReversalRequestSchema, RequestRefundSchema, RefundDecisionSchema, PayRefundSchema,
+  ReversalRequestSchema, RequestRefundSchema, RefundDecisionSchema, PayRefundSchema, RequestSponsorRefundSchema,
   CreateScholarshipV2Schema, ScholarshipDecisionSchema, EndScholarshipSchema, SponsorSchema, UpdateSponsorSchema, RecordSponsorPaymentSchema, AllocateSponsorPaymentSchema, // [P3-08]
   CreditNoteRequestSchema,
   GenerateInvoiceSchema,
@@ -113,6 +113,8 @@ import * as reversals from '@/server/services/receivablesReversalService'
 import * as refunds from '@/server/services/refundService'
 import * as scholarshipsV2 from '@/server/services/scholarshipService' // [P3-08]
 import * as sponsors from '@/server/services/sponsorService' // [P3-08]
+import * as sponsorRefunds from '@/server/services/sponsorRefundService' // [P3-F3]
+import { generateStatement } from '@/server/services/studentStatementService' // [P3-F4]
 import { ensureReceiptV2 } from '@/server/services/receiptV2Service' // [P3-10]
 import { generateRefundVoucher } from '@/server/services/refundVoucherService'
 import * as algolia from '@/server/services/algoliaService'
@@ -544,7 +546,7 @@ financesRouter.post(
     try {
       await requireReceivablesV2('Reversing a payment')
       const request = await reversals.requestPaymentReversal(
-        { paymentId: String(req.params.id), reason: parsed.data.reason }, req.user!.uid, req.user!.role,
+        { paymentId: String(req.params.id), reason: parsed.data.reason, refund: parsed.data.refund ?? null }, req.user!.uid, req.user!.role,
       )
       return res.status(201).json(serializeDecimals(request))
     } catch (err: unknown) {
@@ -848,6 +850,29 @@ financesRouter.get('/credits/:studentId/refunds', verifyAuth, requireFinancePerm
     return res.json(serializeDecimals(refunds))
   } catch (err: unknown) {
     return sendError(res, err, { tags: { module: 'finances', route: 'credit-refunds' } })
+  }
+})
+
+// [P3-F4] A printable statement of account for one term (I-165). A student gets their own; finance staff pick the student.
+// Same access as the balance it prints (balance.view). Read only; nothing is stored.
+financesRouter.get('/statements/:studentId', verifyAuth, requireFinancePermission('balance.view'), async (req, res) => {
+  try {
+    await requireReceivablesV2('The statement of account')
+    let studentId = String(req.params.studentId)
+    if (req.user!.role === 'student') {
+      // The URL is ignored for a student: they can only ever print their own.
+      const own = await studentService.resolveStudentFromUid(req.user!.uid)
+      if (!own) return res.status(403).json({ error: 'No student record linked to your account.' })
+      studentId = own.id
+    }
+    const termRaw = Number(req.query.term)
+    if (!Number.isInteger(termRaw) || termRaw < 1 || termRaw > 3) return res.status(400).json({ error: 'Choose term 1, 2 or 3.' })
+    const { pdf, filename } = await generateStatement(studentId, await yearFrom(req.query.academicYear), termRaw)
+    res.setHeader('Content-Type', 'application/pdf')
+    res.setHeader('Content-Disposition', `inline; filename="${filename}"`)
+    return res.send(pdf)
+  } catch (err: unknown) {
+    return sendError(res, err, { tags: { module: 'finances', route: 'statement-pdf' } })
   }
 })
 
@@ -1300,6 +1325,71 @@ financesRouter.post('/sponsors/:id/payments', verifyAuth, requireFinancePermissi
     const saved = await sponsors.recordSponsorPayment(String(req.params.id), parsed.data, req.user!.uid, req.user!.role, { idempotency })
     return res.status(replayAwareStatus(res, idempotency, 201)).json(serializeDecimals(saved))
   } catch (err: unknown) { return sendError(res, err, awardTag('sponsor-payment')) }
+})
+
+// [P3-F3] Giving a sponsor's advance back. Request (Finance) -> approve (High Rank, not the requester) -> pay (not the approver).
+financesRouter.get('/sponsor-refunds', verifyAuth, requireFinancePermission('sponsorRefund.view'), async (req, res) => {
+  try {
+    const sponsorId = typeof req.query.sponsorId === 'string' && req.query.sponsorId ? req.query.sponsorId : undefined
+    const status = typeof req.query.status === 'string' && req.query.status ? req.query.status : undefined
+    const rows = await sponsorRefunds.listSponsorRefunds({ ...(sponsorId ? { sponsorId } : {}), ...(status ? { status } : {}) })
+    return res.json(serializeDecimals(rows.map((r) => ({
+      ...r,
+      sponsorName: r.sponsor.name,
+      paymentNumber: r.sponsorPayment.paymentNumber,
+      financialAccountName: r.financialAccount.displayName,
+      sponsor: undefined, sponsorPayment: undefined, financialAccount: undefined,
+    }))))
+  } catch (err: unknown) { return sendError(res, err, awardTag('sponsor-refund-list')) }
+})
+
+financesRouter.post('/sponsor-refunds', verifyAuth, requireFinancePermission('sponsorRefund.request'), async (req, res) => {
+  const parsed = RequestSponsorRefundSchema.safeParse(req.body ?? {})
+  if (!parsed.success) return res.status(400).json({ errors: parsed.error.flatten() })
+  try {
+    await requireReceivablesV2('A sponsor refund')
+    const idempotency = await refundIdempotency(req, 'sponsorRefund.request')
+    const refund = await sponsorRefunds.requestSponsorRefund(parsed.data, req.user!.uid, req.user!.role, { idempotency })
+    return res.status(replayAwareStatus(res, idempotency, 201)).json(serializeDecimals(refund))
+  } catch (err: unknown) { return sendError(res, err, awardTag('sponsor-refund-request')) }
+})
+
+financesRouter.post('/sponsor-refunds/:id/approve', verifyAuth, requireFinancePermission('sponsorRefund.approve'), async (req, res) => {
+  const parsed = RefundDecisionSchema.safeParse(req.body ?? {})
+  if (!parsed.success) return res.status(400).json({ errors: parsed.error.flatten() })
+  try {
+    await requireReceivablesV2('A sponsor refund')
+    const idempotency = await refundIdempotency(req, 'sponsorRefund.approve')
+    const refund = await sponsorRefunds.approveSponsorRefund(String(req.params.id), req.user!.uid, req.user!.role, parsed.data.notes, { idempotency })
+    return res.status(replayAwareStatus(res, idempotency, 200)).json(serializeDecimals(refund))
+  } catch (err: unknown) { return sendError(res, err, awardTag('sponsor-refund-approve')) }
+})
+
+financesRouter.post('/sponsor-refunds/:id/reject', verifyAuth, requireFinancePermission('sponsorRefund.approve'), async (req, res) => {
+  const parsed = RefundDecisionSchema.safeParse(req.body ?? {})
+  if (!parsed.success) return res.status(400).json({ errors: parsed.error.flatten() })
+  try {
+    await requireReceivablesV2('A sponsor refund')
+    return res.json(serializeDecimals(await sponsorRefunds.rejectSponsorRefund(String(req.params.id), req.user!.uid, req.user!.role, parsed.data.notes ?? '')))
+  } catch (err: unknown) { return sendError(res, err, awardTag('sponsor-refund-reject')) }
+})
+
+financesRouter.post('/sponsor-refunds/:id/cancel', verifyAuth, requireFinancePermission('sponsorRefund.request'), async (req, res) => {
+  try {
+    await requireReceivablesV2('A sponsor refund')
+    return res.json(serializeDecimals(await sponsorRefunds.cancelSponsorRefund(String(req.params.id), req.user!.uid, req.user!.role)))
+  } catch (err: unknown) { return sendError(res, err, awardTag('sponsor-refund-cancel')) }
+})
+
+financesRouter.post('/sponsor-refunds/:id/pay', verifyAuth, requireFinancePermission('sponsorRefund.pay'), async (req, res) => {
+  const parsed = PayRefundSchema.safeParse(req.body ?? {})
+  if (!parsed.success) return res.status(400).json({ errors: parsed.error.flatten() })
+  try {
+    await requireReceivablesV2('A sponsor refund')
+    const idempotency = await refundIdempotency(req, 'sponsorRefund.pay')
+    const refund = await sponsorRefunds.paySponsorRefund({ refundId: String(req.params.id), ...parsed.data }, req.user!.uid, req.user!.role, { idempotency })
+    return res.status(replayAwareStatus(res, idempotency, 200)).json(serializeDecimals(refund))
+  } catch (err: unknown) { return sendError(res, err, awardTag('sponsor-refund-pay')) }
 })
 
 financesRouter.post('/sponsor-payments/:id/allocate', verifyAuth, requireFinancePermission('sponsor.payment'), async (req, res) => {

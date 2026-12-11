@@ -22,7 +22,7 @@
  */
 
 import 'server-only'
-import type { FinancialTransactionType } from '@prisma/client'
+import type { FinancialTransactionType, PaymentMethod } from '@prisma/client'
 import { logger } from '@/lib/logger'
 import { add, eq, gt, lte, round2, sub, sum, toNumber, ZERO, type MoneyLike } from '@/lib/money'
 import { FinancialError, runFinancialTransaction } from '@/server/lib/financialUnitOfWork'
@@ -32,7 +32,8 @@ import {
   journalLinesFrom, receivablesCodes, recognitionPlan, type PlanContext,
 } from '@/server/services/invoiceAccrualService'
 import { assertFeeLinesAddUp, storedStatusAfter } from '@/server/services/invoiceAdjustmentService'
-import { reverseInstallmentAllocations } from '@/server/services/installmentReconciliationService' // [P3-09]
+import { resyncInstallmentPlan, reverseInstallmentAllocations } from '@/server/services/installmentReconciliationService' // [P3-09]
+import { assertRefundAccount, openRefundForReversal, REFUND_METHODS, type RefundAccountReader } from '@/server/services/refundService' // [P3-F1]
 import { voidChargeForInvoice } from '@/server/services/sponsorService'
 import * as auditService from '@/server/services/auditService'
 import * as algolia from '@/server/services/algoliaService'
@@ -157,7 +158,8 @@ export function creditNoteLine(
 // ─────────────────────────────────────────────────────────────────────────────
 
 export async function requestPaymentReversal(
-  data: { paymentId: string; reason: string },
+  // [P3-F1, I-140] `refund`: also pay the money back to the payer, by this method from this account, once the reversal is approved.
+  data: { paymentId: string; reason: string; refund?: { method: string; financialAccountId: string } | null },
   actorUid: string,
   actorRole: string,
 ) {
@@ -177,10 +179,21 @@ export async function requestPaymentReversal(
     if (payment.status !== 'RECORDED') {
       throw new FinancialError('ALREADY_REVERSED', 409, `Payment ${payment.paymentNumber} has already been reversed.`)
     }
+    if (data.refund) {
+      if (!REFUND_METHODS.includes(data.refund.method)) {
+        throw new FinancialError('VALIDATION_ERROR', 422, 'Choose how the money will be paid back.')
+      }
+      await assertRefundAccount(tx as unknown as RefundAccountReader, data.refund.financialAccountId, data.refund.method)
+    }
     let created
     try {
       created = await tx.paymentReversalRequest.create({
-        data: { paymentId: payment.id, reason, requestedByUid: actorUid },
+        data: {
+          paymentId: payment.id, reason, requestedByUid: actorUid,
+          ...(data.refund
+            ? { refundMethod: data.refund.method as PaymentMethod, refundAccountId: data.refund.financialAccountId }
+            : {}),
+        },
       })
     } catch (err) {
       if (isUniqueViolation(err)) {
@@ -190,7 +203,7 @@ export async function requestPaymentReversal(
     }
     await auditService.recordFinancial(tx, {
       action: 'finance.payment_reversal_requested', entityType: 'Payment', entityId: payment.id, actorUid, actorRole,
-      after: { requestId: created.id, paymentNumber: payment.paymentNumber, amount: toNumber(payment.amount) }, reason,
+      after: { requestId: created.id, paymentNumber: payment.paymentNumber, amount: toNumber(payment.amount), refundToPayer: !!data.refund }, reason,
     })
     return created
   })
@@ -340,6 +353,18 @@ export async function approvePaymentReversal(
     })
     await assertFeeLinesAddUp(tx, invoice.id)
 
+    // [P3-F1, I-140] The money goes back to the payer: put it on hand as owed, and open the refund for a third person to pay.
+    let refund: { refundId: string; refundNumber: string } | null = null
+    if (found.refundMethod && found.refundAccountId) {
+      const opened = await openRefundForReversal(tx, {
+        payment: { id: payment.id, amount: payment.amount, financialAccountId: payment.financialAccountId, paymentNumber: payment.paymentNumber },
+        studentId: invoice.studentId, method: found.refundMethod, refundAccountId: found.refundAccountId,
+        reason: `Payment ${payment.paymentNumber ?? payment.id} reversed: ${found.reason}`.slice(0, 500),
+        requestedByUid: found.requestedByUid, approverUid, approverRole, now,
+      })
+      refund = { refundId: opened.refundId, refundNumber: opened.refundNumber }
+    }
+
     await auditService.recordFinancial(tx, {
       action: 'finance.payment_reversed', entityType: 'Payment', entityId: payment.id,
       actorUid: approverUid, actorRole: approverRole, financialTransactionId: reversal.transactionId,
@@ -350,7 +375,7 @@ export async function approvePaymentReversal(
       },
       reason: found.reason,
     })
-    return { invoiceId: invoice.id, status, balance: newBalance, paymentId: payment.id, reversalTransactionId: reversal.transactionId }
+    return { invoiceId: invoice.id, status, balance: newBalance, paymentId: payment.id, reversalTransactionId: reversal.transactionId, refund }
   })
   logger.info({ event: 'payment_reversal.approved', requestId, paymentId: result.paymentId, approverUid })
   void algolia.updateInvoice({ objectID: result.invoiceId, status: result.status, balance: Number(result.balance) })
@@ -540,6 +565,8 @@ export async function approveInvoiceAdjustment(
         },
       })
       if (voided.count !== 1) throw new FinancialError('STATE_CONFLICT', 409, 'This invoice has already been voided.')
+      // [P3-F2, I-159] Nothing is owed on a void invoice, so its unpaid instalments go.
+      await resyncInstallmentPlan(tx, invoice.id, ZERO, { actorUid: approverUid, actorRole: approverRole, now })
       // [P3-08] What a sponsor owes on this invoice goes with it; refused when the sponsor has already paid on it.
       const sponsorCharge = await voidChargeForInvoice(tx, invoice.id, now)
 
@@ -614,6 +641,8 @@ export async function approveInvoiceAdjustment(
         version: { increment: 1 },
       },
     })
+    // [P3-F2, I-159] The unpaid instalments shrink with the fee.
+    await resyncInstallmentPlan(tx, invoice.id, newBalance, { actorUid: approverUid, actorRole: approverRole, now })
 
     let transactionId: string | null = null
     if (posts && target.revenueMappingKey) {

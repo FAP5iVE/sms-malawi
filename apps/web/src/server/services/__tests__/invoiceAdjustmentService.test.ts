@@ -61,7 +61,8 @@ interface InvoiceRow {
   subtotal: Decimal; totalAmount: Decimal; paidAmount: Decimal; balance: Decimal; latePenalty: Decimal; version: number
 }
 
-interface Store { invoices: InvoiceRow[]; lines: LineRow[]; fee: Record<string, unknown> | null; failCreate?: { code: string } }
+interface PlanRow { id: string; totalAmount: Decimal; installments: Array<{ id: string; dueDate: Date; amount: Decimal; paidAmount: Decimal; status: string }> }
+interface Store { invoices: InvoiceRow[]; lines: LineRow[]; fee: Record<string, unknown> | null; failCreate?: { code: string }; plan?: PlanRow }
 
 function inv(id: string, over: Partial<InvoiceRow> = {}): InvoiceRow {
   return {
@@ -99,6 +100,30 @@ function makeTx(store: Store, hook?: () => void) {
   return {
     $queryRaw: vi.fn(async () => []),
     feeStructure: { findUnique: vi.fn(async () => store.fee) },
+    // [P3-F2] An instalment plan, when the test gives the invoice one.
+    installmentPlan: {
+      findUnique: vi.fn(async () => (store.plan ? { ...store.plan, installments: store.plan.installments.map((i) => ({ ...i })) } : null)),
+      update: vi.fn(async ({ data }: { data: { totalAmount: string } }) => { store.plan!.totalAmount = dec(data.totalAmount); return {} }),
+    },
+    installment: {
+      updateMany: vi.fn(async ({ where, data }: { where: { id: string }; data: { amount: string; status?: string } }) => {
+        const i = store.plan?.installments.find((x) => x.id === where.id)
+        if (!i) return { count: 0 }
+        i.amount = dec(data.amount); if (data.status) i.status = data.status
+        return { count: 1 }
+      }),
+      deleteMany: vi.fn(async ({ where }: { where: { id: string } }) => {
+        const n = store.plan?.installments.length ?? 0
+        if (store.plan) store.plan.installments = store.plan.installments.filter((x) => x.id !== where.id)
+        return { count: n - (store.plan?.installments.length ?? 0) }
+      }),
+      create: vi.fn(async ({ data }: { data: { amount: string; dueDate: Date } }) => {
+        const row = { id: `new-${store.plan!.installments.length}`, dueDate: data.dueDate, amount: dec(data.amount), paidAmount: dec(0), status: 'PENDING' }
+        store.plan!.installments.push(row)
+        return row
+      }),
+    },
+    installmentAllocation: { count: vi.fn(async () => 0) },
     invoice: {
       findUnique: vi.fn(async ({ where }: { where: { id: string } }) => {
         const i = find(where.id)
@@ -212,6 +237,23 @@ describe('addInvoiceLineV2 (§2.3, PR-09)', () => {
     expect(h.audit).toHaveBeenCalledTimes(1)
   })
 
+  it('an instalment plan on the invoice grows with the added fee, in proportion, and still adds up (I-159)', async () => {
+    const store = setup({
+      plan: {
+        id: 'pl1', totalAmount: dec(1000),
+        installments: [
+          { id: 'i1', dueDate: new Date('2026-12-15'), amount: dec(500), paidAmount: dec(0), status: 'PENDING' },
+          { id: 'i2', dueDate: new Date('2027-01-15'), amount: dec(500), paidAmount: dec(0), status: 'PENDING' },
+        ],
+      },
+    })
+    await addInvoiceLineV2({ invoiceId: '1', feeStructureId: 'fee-lab' }, 'u1', 'admin', NOW)
+    const amounts = store.plan!.installments.map((i) => i.amount.toFixed(2))
+    expect(amounts).toEqual(['625.25', '625.25'])
+    expect(store.plan!.totalAmount.toFixed(2)).toBe('1250.50')
+    expect(h.audit).toHaveBeenCalledTimes(2) // the plan change and the invoice edit
+  })
+
   it('defers the revenue when the invoice recognition day has not come', async () => {
     setup({}, { recognitionDate: new Date('2027-01-10T00:00:00.000Z') })
     await addInvoiceLineV2({ invoiceId: '1', feeStructureId: 'fee-lab' }, 'u1', 'admin', NOW)
@@ -289,6 +331,16 @@ describe('applyLatePenaltiesV2 (§2.4, PR-08)', () => {
     // a second run finds nothing to penalise
     expect(await applyLatePenaltiesV2(0.1, NOW)).toBe(0)
     expect(store.lines.filter((l) => l.kind === 'LATE_PENALTY')).toHaveLength(1)
+  })
+
+  it('an instalment plan grows with the penalty (I-159)', async () => {
+    const store: Store = {
+      invoices: [inv('1')], lines: [baseLine('1')], fee: null,
+      plan: { id: 'pl1', totalAmount: dec(1000), installments: [{ id: 'i1', dueDate: new Date('2026-10-01'), amount: dec(1000), paidAmount: dec(0), status: 'OVERDUE' }] },
+    }
+    run(store)
+    await applyLatePenaltiesV2(0.1, NOW)
+    expect(store.plan!.installments[0]!.amount.toFixed(2)).toBe('1100.00')
   })
 
   it('works the penalty out from the balance, so a part-paid invoice is charged on what is left', async () => {

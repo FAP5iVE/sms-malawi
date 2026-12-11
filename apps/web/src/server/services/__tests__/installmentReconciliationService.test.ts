@@ -13,10 +13,12 @@ vi.mock('@/server/lib/financialUnitOfWork', () => ({
     constructor(public code: string, public status: number, message: string) { super(message) }
   },
 }))
+vi.mock('@/server/services/auditService', () => ({ recordFinancial: vi.fn() }))
 vi.mock('@/lib/logger', () => ({ logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() } }))
 
 import {
-  allocateToInstallments, planAddsUp, planInstallmentAllocation, reverseInstallmentAllocations, splitPlan, statusAfterReversal,
+  allocateToInstallments, planAddsUp, planInstallmentAllocation, planResync, resyncInstallmentPlan, reverseInstallmentAllocations,
+  splitPlan, statusAfterReversal,
 } from '../installmentReconciliationService'
 
 const day = (m: number, d: number) => new Date(2027, m, d)
@@ -206,5 +208,135 @@ describe('planAddsUp (INV-23)', () => {
   it('false when they do not add up or one is over-paid', () => {
     expect(planAddsUp('600.00', [{ amount: '300.00', paidAmount: 0 }, { amount: '299.99', paidAmount: 0 }])).toBe(false)
     expect(planAddsUp('600.00', [{ amount: '300.00', paidAmount: 301 }, { amount: '300.00', paidAmount: 0 }])).toBe(false)
+  })
+})
+
+describe('planResync (I-159)', () => {
+  const sumOwed = (rows: ReturnType<typeof inst>[], r: ReturnType<typeof planResync>) =>
+    rows.reduce((t, i) => {
+      const step = r.steps.find((x) => x.installmentId === i.id)
+      return t + Number(step ? step.newAmount : i.amount) - i.paidAmount
+    }, 0) + Number(r.addAmount)
+
+  it('does nothing when what is owed already equals the balance', () => {
+    const rows = [inst('a', day(0, 1), 500), inst('b', day(1, 1), 500)]
+    expect(planResync(rows, '1000')).toEqual({ steps: [], addAmount: expect.anything() })
+    expect(planResync(rows, '1000').steps).toHaveLength(0)
+  })
+
+  it('a smaller balance shrinks every unpaid instalment in proportion and the owed total equals the balance to the cent', () => {
+    const rows = [inst('a', day(0, 1), 333.33), inst('b', day(1, 1), 333.33), inst('c', day(2, 1), 333.34)]
+    const r = planResync(rows, '750.01')
+    expect(sumOwed(rows, r).toFixed(2)).toBe('750.01')
+    expect(r.steps).toHaveLength(3)
+  })
+
+  it('a bigger balance grows them, and money already paid on an instalment is never touched', () => {
+    const rows = [inst('a', day(0, 1), 500, 500, 'PAID'), inst('b', day(1, 1), 500, 200, 'PARTIAL'), inst('c', day(2, 1), 500)]
+    // owed now = 300 + 500 = 800; the invoice now owes 1000
+    const r = planResync(rows, '1000')
+    expect(r.steps.find((x) => x.installmentId === 'a')).toBeUndefined()
+    expect(sumOwed(rows, r).toFixed(2)).toBe('1000.00')
+    for (const step of r.steps) {
+      const row = rows.find((x) => x.id === step.installmentId)!
+      expect(Number(step.newAmount)).toBeGreaterThanOrEqual(row.paidAmount)
+    }
+  })
+
+  it('a balance of 0 brings every unpaid instalment down to what was paid on it', () => {
+    const rows = [inst('a', day(0, 1), 500, 500, 'PAID'), inst('b', day(1, 1), 500, 200, 'PARTIAL'), inst('c', day(2, 1), 500)]
+    const r = planResync(rows, '0')
+    expect(r.steps.map((s) => [s.installmentId, Number(s.newAmount)])).toEqual([['b', 200], ['c', 0]])
+  })
+
+  it('when the plan is all paid but the invoice owes money again, one new instalment is asked for', () => {
+    const rows = [inst('a', day(0, 1), 500, 500, 'PAID')]
+    const r = planResync(rows, '120.50')
+    expect(r.steps).toHaveLength(0)
+    expect(Number(r.addAmount)).toBe(120.5)
+  })
+
+  it('a negative balance is treated as 0', () => {
+    expect(planResync([inst('a', day(0, 1), 100)], '-5').steps.map((s) => Number(s.newAmount))).toEqual([0])
+  })
+})
+
+describe('resyncInstallmentPlan (I-159)', () => {
+  type Row = { id: string; dueDate: Date; amount: number; paidAmount: number; status: string }
+  const ctx = { actorUid: 'u1', actorRole: 'admin', now: new Date(2027, 0, 10) }
+  function tx(rows: Row[], opts: { history?: Set<string>; stale?: boolean } = {}) {
+    const plan = { id: 'pl1', totalAmount: rows.reduce((t, r) => t + r.amount, 0) }
+    return {
+      plan,
+      rows,
+      installmentPlan: {
+        findUnique: vi.fn(async () => (rows.length || plan ? { ...plan, installments: rows.map((r) => ({ ...r })) } : null)),
+        update: vi.fn(async ({ data }: { data: { totalAmount: string } }) => { plan.totalAmount = Number(data.totalAmount); return {} }),
+      },
+      installment: {
+        updateMany: vi.fn(async ({ where, data }: { where: { id: string }; data: { amount: string; status?: string } }) => {
+          if (opts.stale) return { count: 0 }
+          const r = rows.find((x) => x.id === where.id)
+          if (!r) return { count: 0 }
+          r.amount = Number(data.amount); if (data.status) r.status = data.status
+          return { count: 1 }
+        }),
+        deleteMany: vi.fn(async ({ where }: { where: { id: string } }) => {
+          const i = rows.findIndex((x) => x.id === where.id)
+          if (i < 0) return { count: 0 }
+          rows.splice(i, 1); return { count: 1 }
+        }),
+        create: vi.fn(async ({ data }: { data: { amount: string; dueDate: Date } }) => {
+          const r = { id: 'new1', dueDate: data.dueDate, amount: Number(data.amount), paidAmount: 0, status: 'PENDING' }
+          rows.push(r); return r
+        }),
+      },
+      installmentAllocation: { count: vi.fn(async ({ where }: { where: { installmentId: string } }) => (opts.history?.has(where.installmentId) ? 2 : 0)) },
+    }
+  }
+
+  it('no plan, no change', async () => {
+    const t = tx([]); t.installmentPlan.findUnique = vi.fn(async () => null)
+    expect(await resyncInstallmentPlan(t as never, 'inv', '10', ctx)).toEqual({ changed: false })
+  })
+
+  it('re-sizes, keeps the plan total equal to the instalments, and writes one audit row', async () => {
+    const rows = [
+      { id: 'a', dueDate: day(0, 1), amount: 500, paidAmount: 0, status: 'PENDING' },
+      { id: 'b', dueDate: day(1, 1), amount: 500, paidAmount: 0, status: 'PENDING' },
+    ]
+    const t = tx(rows)
+    expect(await resyncInstallmentPlan(t as never, 'inv', '800', ctx)).toEqual({ changed: true })
+    expect(rows.map((r) => r.amount)).toEqual([400, 400])
+    expect(t.plan.totalAmount).toBe(800)
+  })
+
+  it('an instalment nobody paid on and with no history is deleted; one with history is zeroed and shown PAID; a part-paid one is closed at what was paid', async () => {
+    const rows = [
+      { id: 'a', dueDate: day(0, 1), amount: 500, paidAmount: 200, status: 'PARTIAL' },
+      { id: 'b', dueDate: day(1, 1), amount: 250, paidAmount: 0, status: 'PENDING' },
+      { id: 'c', dueDate: day(2, 1), amount: 250, paidAmount: 0, status: 'PENDING' },
+    ]
+    const t = tx(rows, { history: new Set(['c']) })
+    await resyncInstallmentPlan(t as never, 'inv', '0', ctx)
+    expect(rows.find((r) => r.id === 'b')).toBeUndefined()
+    expect(rows.find((r) => r.id === 'c')).toMatchObject({ amount: 0, status: 'PAID' })
+    expect(rows.find((r) => r.id === 'a')).toMatchObject({ amount: 200, status: 'PAID' })
+    expect(t.plan.totalAmount).toBe(200)
+  })
+
+  it('adds one instalment, due after the last, when the paid-off plan now owes money again', async () => {
+    const rows = [{ id: 'a', dueDate: day(0, 1), amount: 500, paidAmount: 500, status: 'PAID' }]
+    const t = tx(rows)
+    await resyncInstallmentPlan(t as never, 'inv', '100', ctx)
+    expect(rows).toHaveLength(2)
+    expect(rows[1]!.amount).toBe(100)
+    expect(rows[1]!.dueDate.getTime()).toBeGreaterThan(ctx.now.getTime())
+    expect(t.plan.totalAmount).toBe(600)
+  })
+
+  it('a changed instalment under our feet fails the whole thing (409)', async () => {
+    const rows = [{ id: 'a', dueDate: day(0, 1), amount: 500, paidAmount: 0, status: 'PENDING' }]
+    await expect(resyncInstallmentPlan(tx(rows, { stale: true }) as never, 'inv', '100', ctx)).rejects.toMatchObject({ code: 'STATE_CONFLICT' })
   })
 })

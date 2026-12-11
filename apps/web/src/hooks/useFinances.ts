@@ -17,7 +17,7 @@
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import type {
   ApiFinanceSummary, ApiInvoice, ApiExpense, ApiScholarship, ApiDebtsSummary,
-  ApiStudentCredit, ApiRefund, ApiStudentRefund, ApiSponsor, ApiSponsorStatement, ApiInstallmentPlan, ApiFeeStructure, ApiStudentFeeCommitment, ApiBulkInvoiceResult,
+  ApiStudentCredit, ApiRefund, ApiStudentRefund, ApiSponsor, ApiSponsorRefund, ApiSponsorStatement, ApiInstallmentPlan, ApiFeeStructure, ApiStudentFeeCommitment, ApiBulkInvoiceResult,
   ApiStudentBillingStandingResponse, ApiPostingExceptionList,
 } from '@shared/types/api'
 import type {
@@ -596,10 +596,10 @@ function useAdjustmentRequest<V>(opts: {
 }
 
 export const useRequestPaymentReversal = () =>
-  useAdjustmentRequest<{ paymentId: string; reason: string }>({
+  useAdjustmentRequest<{ paymentId: string; reason: string; refund?: { method: string; financialAccountId: string } | null }>({
     key: (v) => `payment-reversal:${v.paymentId}`,
     path: (v) => `/finances/payments/${v.paymentId}/reversal-requests`,
-    body: (v) => ({ reason: v.reason }),
+    body: (v) => ({ reason: v.reason, ...(v.refund ? { refund: v.refund } : {}) }),
     success: 'Reversal sent for approval',
     failure: 'Could not request the reversal',
   })
@@ -820,6 +820,76 @@ export const useAllocateSponsorPayment = () =>
     body: (v) => ({ allocations: v.allocations }),
     success: 'Sponsor money allocated',
     failure: 'Could not allocate the sponsor money',
+  })
+
+// ─── [P3-F3] Giving a sponsor's advance back ─────────────────────────────────
+
+export function useSponsorRefunds(sponsorId: string | null) {
+  return useQuery({
+    queryKey: ['finances', 'sponsors', 'refunds', sponsorId ?? 'none'] as const,
+    enabled: !!sponsorId,
+    queryFn: () => apiFetch<ApiSponsorRefund[]>(`/finances/sponsor-refunds?sponsorId=${encodeURIComponent(sponsorId ?? '')}`),
+  })
+}
+
+function useSponsorRefundMutation<V>(opts: { key: (v: V) => string; path: (v: V) => string; body: (v: V) => unknown; success: string; failure: string }) {
+  const qc = useQueryClient()
+  return useMutation({
+    meta: { successMessage: opts.success, failureTitle: opts.failure, affectsRisk: true },
+    mutationFn: (v: V) => apiAction<ApiSponsorRefund>(opts.key(v), opts.path(v), { method: 'POST', body: JSON.stringify(opts.body(v)) }),
+    onSuccess: async () => {
+      await Promise.all([
+        qc.invalidateQueries({ queryKey: sponsorKeys.all }),
+        qc.invalidateQueries({ queryKey: queryKeys.approvals.all }),
+        qc.invalidateQueries({ queryKey: queryKeys.finances.all() }),
+      ])
+    },
+  })
+}
+
+export const useRequestSponsorRefund = () =>
+  useSponsorRefundMutation<{ sponsorPaymentId: string; amount: number; method: string; financialAccountId: string; reason: string }>({
+    key: (v) => `sponsor-refund-request:${v.sponsorPaymentId}`,
+    path: () => '/finances/sponsor-refunds',
+    body: (v) => v,
+    success: 'Refund sent for approval',
+    failure: 'Could not request the refund',
+  })
+
+export const useApproveSponsorRefund = () =>
+  useSponsorRefundMutation<{ id: string; notes?: string }>({
+    key: (v) => `sponsor-refund-approve:${v.id}`,
+    path: (v) => `/finances/sponsor-refunds/${v.id}/approve`,
+    body: (v) => (v.notes ? { notes: v.notes } : {}),
+    success: 'Refund approved',
+    failure: 'Could not approve the refund',
+  })
+
+export const useRejectSponsorRefund = () =>
+  useSponsorRefundMutation<{ id: string; notes: string }>({
+    key: (v) => `sponsor-refund-reject:${v.id}`,
+    path: (v) => `/finances/sponsor-refunds/${v.id}/reject`,
+    body: (v) => ({ notes: v.notes }),
+    success: 'Refund rejected',
+    failure: 'Could not reject the refund',
+  })
+
+export const useCancelSponsorRefund = () =>
+  useSponsorRefundMutation<{ id: string }>({
+    key: (v) => `sponsor-refund-cancel:${v.id}`,
+    path: (v) => `/finances/sponsor-refunds/${v.id}/cancel`,
+    body: () => ({}),
+    success: 'Refund request withdrawn',
+    failure: 'Could not withdraw the refund request',
+  })
+
+export const usePaySponsorRefund = () =>
+  useSponsorRefundMutation<{ id: string; reference?: string; paidAt?: string; financialAccountId?: string; method?: string }>({
+    key: (v) => `sponsor-refund-pay:${v.id}`,
+    path: (v) => `/finances/sponsor-refunds/${v.id}/pay`,
+    body: ({ id: _id, ...rest }) => rest,
+    success: 'Refund paid',
+    failure: 'Could not record the refund payment',
   })
 
 // ─── [P3-09] Instalment plans ────────────────────────────────────────────────

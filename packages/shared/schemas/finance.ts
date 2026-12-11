@@ -662,6 +662,11 @@ export type ApplyCreditInput = z.infer<typeof ApplyCreditSchema>
 /** Why a payment is being reversed or an invoice voided. The service trims it and checks the length. */
 export const ReversalRequestSchema = z.object({
   reason: z.string().trim().min(1).max(500),
+  /** [P3-F1] Also pay the money back to the payer once the reversal is approved. */
+  refund: z.object({
+    method: z.enum(['CASH', 'BANK_TRANSFER', 'CHEQUE', 'AIRTEL_MONEY', 'TNM_MPAMBA']),
+    financialAccountId: z.string().min(1),
+  }).optional(),
 })
 export type ReversalRequestInput = z.infer<typeof ReversalRequestSchema>
 
@@ -701,6 +706,16 @@ export const PayRefundSchema = z.object({
   method: z.enum(REFUND_METHODS).optional(),
 })
 export type PayRefundInput = z.infer<typeof PayRefundSchema>
+
+// [P3-F3] Giving a sponsor's advance back.
+export const RequestSponsorRefundSchema = z.object({
+  sponsorPaymentId: z.string().min(1),
+  amount: moneyInput(),
+  method: z.enum(REFUND_METHODS),
+  financialAccountId: z.string().min(1),
+  reason: z.string().trim().min(1).max(500),
+})
+export type RequestSponsorRefundInput = z.infer<typeof RequestSponsorRefundSchema>
 
 // ─── [P3-08] Scholarships with approval, and sponsors ────────────────────────
 

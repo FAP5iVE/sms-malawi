@@ -1870,6 +1870,11 @@ export const FINANCE_GATES = {
   'sponsor.view':        { permissions: ['finance.viewScholarships', 'finance.manageSponsors'], before: roles('admin', 'high_rank', 'finance') },
   'sponsor.manage':      { permissions: ['finance.manageSponsors'], before: roles('admin', 'finance') },
   'sponsor.payment':     { permissions: ['finance.recordPayment', 'finance.manageSponsors'], before: roles('admin', 'finance') },
+  // [P3-F3] Giving a sponsor's advance back: same three roles and permissions as a student refund (Finance asks and pays, High Rank approves).
+  'sponsorRefund.view':    { permissions: ['finance.manageRefunds', 'finance.approveRefund', 'finance.payRefund'], before: roles('admin', 'high_rank', 'finance') },
+  'sponsorRefund.request': { permissions: ['finance.manageRefunds'], before: roles('admin', 'finance') },
+  'sponsorRefund.approve': { permissions: ['finance.approveRefund'], before: roles('admin', 'high_rank') },
+  'sponsorRefund.pay':     { permissions: ['finance.payRefund'], before: roles('admin', 'finance') },
 } as const satisfies Record<string, FinanceGateRule>
 
 export type FinanceGate = keyof typeof FINANCE_GATES

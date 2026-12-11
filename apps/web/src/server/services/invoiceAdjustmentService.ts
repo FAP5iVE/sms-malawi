@@ -31,6 +31,7 @@ import * as financialRegister from '@/server/services/financialRegisterService'
 import { createMappingResolver, revenueKeyForFee } from '@/server/services/accountMappingService'
 import { dayToDate, receivablesCodes, recognitionPlan } from '@/server/services/invoiceAccrualService'
 import * as auditService from '@/server/services/auditService'
+import { resyncInstallmentPlan } from '@/server/services/installmentReconciliationService' // [P3-F2]
 import * as algolia from '@/server/services/algoliaService'
 import { schoolDayOf } from '@shared/utils/assignment'
 import { derivedInvoiceStatus } from '@/lib/invoiceStatus'
@@ -154,6 +155,9 @@ export async function addInvoiceLineV2(
       },
     })
 
+    // [P3-F2, I-159] An instalment plan on this invoice grows with it.
+    await resyncInstallmentPlan(tx, invoice.id, newBalance, { actorUid, actorRole, now })
+
     if (posts) {
       const resolver = createMappingResolver(tx)
       const codes = await receivablesCodes(resolver, [key])
@@ -238,6 +242,8 @@ export async function applyLatePenaltiesV2(rate: number, now: Date = new Date())
           },
         })
         if (claim.count !== 1) return null
+        // [P3-F2, I-159] An instalment plan on this invoice grows with the penalty.
+        await resyncInstallmentPlan(tx, id, add(invoice.balance, penalty), { actorUid: LATE_PENALTY_ACTOR_V2, actorRole: 'system', now })
 
         const posts = invoice.recognitionStatus !== 'NOT_POSTED'
         const line = await tx.invoiceLineItem.create({

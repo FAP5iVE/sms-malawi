@@ -11,13 +11,20 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { Decimal } from '@prisma/client/runtime/library'
 
-const h = vi.hoisted(() => ({ recordAndPost: vi.fn(), reverseAndPost: vi.fn(), audit: vi.fn(), runTx: vi.fn() }))
+const h = vi.hoisted(() => ({
+  recordAndPost: vi.fn(), reverseAndPost: vi.fn(), audit: vi.fn(), runTx: vi.fn(), openRefund: vi.fn(), refundAccount: vi.fn(),
+}))
 
 vi.mock('server-only', () => ({}))
 vi.mock('@/lib/prisma', () => ({ prisma: {} }))
 vi.mock('@/lib/logger', () => ({ logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() } }))
 vi.mock('@/server/services/auditService', () => ({ recordFinancial: h.audit }))
 vi.mock('@/server/services/financialRegisterService', () => ({ recordAndPost: h.recordAndPost, reverseAndPost: h.reverseAndPost }))
+// [P3-F1] The refund itself is tested in refundService.test.ts; here only that the reversal asks for it, once, in the same transaction.
+vi.mock('@/server/services/refundService', async () => {
+  const actual = await vi.importActual<typeof import('../refundService')>('../refundService')
+  return { ...actual, openRefundForReversal: h.openRefund, assertRefundAccount: h.refundAccount }
+})
 vi.mock('@/server/services/algoliaService', () => ({ updateInvoice: vi.fn() }))
 vi.mock('@/server/services/financialPeriodService', () => ({ assertDateOpen: vi.fn() }))
 vi.mock('@/server/services/invoiceNumberService', () => ({ nextNumber: vi.fn(), nextInvoiceNumber: vi.fn() }))
@@ -73,6 +80,7 @@ interface World {
   creditClaim: number; used: Array<{ amount: Decimal; invoice: { invoiceNumber: string } }>; original: { id: string; journalEntryId: string | null; status: string } | null
   appCount: number; uniqueOnCreate?: boolean
   charge?: { id: string; sponsorId: string; status: string; paidAmount: Decimal } | null
+  plan?: { id: string; totalAmount: Decimal; installments: Array<{ id: string; dueDate: Date; amount: Decimal; paidAmount: Decimal; status: string }> }
 }
 
 const line = (id: string, over: Partial<Line> = {}): Line => ({
@@ -173,7 +181,26 @@ function makeTx(w: World) {
     },
     creditApplication: { findMany: vi.fn(async () => w.used), count: vi.fn(async () => w.appCount) },
     financialTransaction: { findFirst: vi.fn(async () => w.original) },
-    installmentAllocation: { findMany: vi.fn(async () => []) }, // [P3-09] nothing allocated to instalments here
+    installmentAllocation: { findMany: vi.fn(async () => []), count: vi.fn(async () => 0) }, // [P3-09] nothing allocated to instalments here
+    installmentPlan: {
+      // [P3-F2] An instalment plan only when the test gives the invoice one; it is re-sized when the invoice changes.
+      findUnique: vi.fn(async () => (w.plan ? { ...w.plan, installments: w.plan.installments.map((i) => ({ ...i })) } : null)),
+      update: vi.fn(async ({ data }: { data: { totalAmount: string } }) => { w.plan!.totalAmount = dec(data.totalAmount); return {} }),
+    },
+    installment: {
+      updateMany: vi.fn(async ({ where, data }: { where: { id: string }; data: { amount: string; status?: string } }) => {
+        const i = w.plan?.installments.find((x) => x.id === where.id)
+        if (!i) return { count: 0 }
+        i.amount = dec(data.amount); if (data.status) i.status = data.status
+        return { count: 1 }
+      }),
+      deleteMany: vi.fn(async ({ where }: { where: { id: string } }) => {
+        const n = w.plan!.installments.length
+        w.plan!.installments = w.plan!.installments.filter((x) => x.id !== where.id)
+        return { count: n - w.plan!.installments.length }
+      }),
+      create: vi.fn(),
+    },
     sponsorCharge: {
       findUnique: vi.fn(async () => (w.charge ? { ...w.charge } : null)),
       updateMany: vi.fn(async ({ where, data }: { where: { status: string }; data: Record<string, unknown> }) => {
@@ -191,6 +218,7 @@ const net = (plan: { lines: Array<{ accountCode: string; debit?: number | string
   plan.lines.filter((l) => l.accountCode === code).reduce((s, l) => s + Number(l.debit ?? 0) - Number(l.credit ?? 0), 0)
 
 beforeEach(() => {
+  h.openRefund.mockReset(); h.refundAccount.mockReset().mockResolvedValue(undefined)
   vi.clearAllMocks()
   h.recordAndPost.mockResolvedValue({ transactionId: 'ft-new', transactionNumber: 'TXN-1', journalEntryId: 'je-new' })
   h.reverseAndPost.mockResolvedValue({ transactionId: 'ft-rev', transactionNumber: 'TXN-2', journalEntryId: 'je-rev' })
@@ -271,6 +299,70 @@ describe('requesting a payment reversal', () => {
     await expect(requestPaymentReversal({ paymentId: 'p1', reason: 'no' }, 'u', 'finance')).rejects.toMatchObject({ code: 'VALIDATION_ERROR' })
     run(world({ payments: [pay()], uniqueOnCreate: true }))
     await expect(requestPaymentReversal({ paymentId: 'p1', reason: 'Bounced cheque' }, 'u', 'finance')).rejects.toMatchObject({ code: 'STATE_CONFLICT' })
+  })
+})
+
+describe('a reversal that asks for the money back (I-140)', () => {
+  const payment = (): Pay => ({
+    id: 'p1', invoiceId: 'inv-1', status: 'RECORDED', paymentNumber: 'PMT-2026-000001', amount: dec(400), creditAmount: dec(0),
+    financialAccountId: 'fa-1', allocations: [{ lineItemId: 'l1', appliedAmount: dec(400) }], studentCredits: [],
+  })
+  const setup = (reqOver: Record<string, unknown> = {}) => {
+    const w = world({
+      inv: { ...world().inv, status: 'PARTIAL', paidAmount: dec(400), balance: dec(600) },
+      lines: [line('l1', { paidAmount: dec(400), balance: dec(600) })],
+      payments: [payment()],
+      payReq: [{ id: 'rq1', paymentId: 'p1', status: 'REQUESTED', requestedByUid: 'fin-1', reason: 'Wrong student', ...reqOver } as Req],
+    })
+    h.runTx.mockImplementation(async (fn: (tx: unknown) => unknown) => fn(makeTx(w)))
+    return w
+  }
+
+  it('stores how and from where on the request, after checking the account can pay refunds', async () => {
+    const w = setup(); w.payReq.length = 0
+    await requestPaymentReversal({ paymentId: 'p1', reason: 'Wrong student', refund: { method: 'BANK_TRANSFER', financialAccountId: 'acc-9' } }, 'fin-1', 'finance')
+    expect(h.refundAccount).toHaveBeenCalledWith(expect.anything(), 'acc-9', 'BANK_TRANSFER')
+    expect(w.payReq[0]).toMatchObject({ refundMethod: 'BANK_TRANSFER', refundAccountId: 'acc-9' })
+  })
+
+  it('refuses a method that is not a refund method, before anything is stored', async () => {
+    const w = setup(); w.payReq.length = 0
+    await expect(requestPaymentReversal({ paymentId: 'p1', reason: 'Wrong student', refund: { method: 'BARTER', financialAccountId: 'a' } }, 'fin-1', 'finance'))
+      .rejects.toMatchObject({ code: 'VALIDATION_ERROR' })
+    expect(w.payReq).toHaveLength(0)
+  })
+
+  it('a request without it stores neither field', async () => {
+    const w = setup(); w.payReq.length = 0
+    await requestPaymentReversal({ paymentId: 'p1', reason: 'Wrong student' }, 'fin-1', 'finance')
+    expect(w.payReq[0]).not.toHaveProperty('refundMethod')
+    expect(h.refundAccount).not.toHaveBeenCalled()
+  })
+
+  it('approval opens the refund once, with the requester and approver kept apart', async () => {
+    h.openRefund.mockResolvedValue({ refundId: 'rf-1', refundNumber: 'RFD-2026-00001', amount: dec(400) })
+    setup({ refundMethod: 'CASH', refundAccountId: 'acc-1' })
+    const out = await approvePaymentReversal('rq1', 'hr-1', 'high_rank', undefined, NOW)
+    expect(h.openRefund).toHaveBeenCalledTimes(1)
+    const input = h.openRefund.mock.calls[0]![1]
+    expect(input).toMatchObject({
+      studentId: 'stu-1', method: 'CASH', refundAccountId: 'acc-1', requestedByUid: 'fin-1', approverUid: 'hr-1', now: NOW,
+    })
+    expect(input.payment).toMatchObject({ id: 'p1', financialAccountId: 'fa-1' })
+    expect(out.refund).toEqual({ refundId: 'rf-1', refundNumber: 'RFD-2026-00001' })
+  })
+
+  it('approval without the option opens no refund', async () => {
+    setup()
+    const out = await approvePaymentReversal('rq1', 'hr-1', 'high_rank', undefined, NOW)
+    expect(h.openRefund).not.toHaveBeenCalled()
+    expect(out.refund).toBeNull()
+  })
+
+  it('if the refund cannot be opened the whole approval fails', async () => {
+    h.openRefund.mockRejectedValue(Object.assign(new Error('x'), { code: 'ACCOUNT_INCOMPATIBLE' }))
+    setup({ refundMethod: 'CASH', refundAccountId: 'acc-1' })
+    await expect(approvePaymentReversal('rq1', 'hr-1', 'high_rank', undefined, NOW)).rejects.toMatchObject({ code: 'ACCOUNT_INCOMPATIBLE' })
   })
 })
 
@@ -420,6 +512,18 @@ describe('invoice void (§2.6, PR-07)', () => {
     expect(event.eventKey).toBe('VOID')
   })
 
+  it('its unpaid instalments go with it (I-159): deleted when nothing was ever allocated', async () => {
+    const w = setup({
+      plan: { id: 'pl1', totalAmount: dec(1000), installments: [
+        { id: 'i1', dueDate: new Date('2026-12-15'), amount: dec(500), paidAmount: dec(0), status: 'PENDING' },
+        { id: 'i2', dueDate: new Date('2027-01-15'), amount: dec(500), paidAmount: dec(0), status: 'PENDING' },
+      ] },
+    })
+    await approveInvoiceAdjustment('ar1', 'hr-1', 'high_rank', undefined, NOW)
+    expect(w.plan!.installments).toHaveLength(0)
+    expect(w.plan!.totalAmount.toFixed(2)).toBe('0.00')
+  })
+
   it('refuses when payments arrived after the request, and for the asker', async () => {
     setup({ inv: { ...world().inv, paidAmount: dec(10), balance: dec(990), status: 'PARTIAL' } })
     await expect(approveInvoiceAdjustment('ar1', 'hr-1', 'high_rank', undefined, NOW)).rejects.toThrowError(/now has payments or credit/)
@@ -486,6 +590,17 @@ describe('credit note (§2.6, PR-09)', () => {
     expect(net(plan, AR)).toBe(-250)
     expect(net(plan, REVENUE)).toBe(250)
     expect((h.recordAndPost.mock.calls[0]![1] as { type: string }).type).toBe('INVOICE_ADJUSTMENT')
+  })
+
+  it('the unpaid instalments shrink with the credit note, in proportion (I-159)', async () => {
+    const w = setup({}, {})
+    w.plan = { id: 'pl1', totalAmount: dec(1000), installments: [
+      { id: 'i1', dueDate: new Date('2026-12-15'), amount: dec(500), paidAmount: dec(0), status: 'PENDING' },
+      { id: 'i2', dueDate: new Date('2027-01-15'), amount: dec(500), paidAmount: dec(0), status: 'PENDING' },
+    ] }
+    await approveInvoiceAdjustment('ar1', 'hr-1', 'high_rank', undefined, NOW)
+    expect(w.plan.installments.map((i) => i.amount.toFixed(2))).toEqual(['375.00', '375.00'])
+    expect(w.plan.totalAmount.toFixed(2)).toBe('750.00')
   })
 
   it('a deferred fee: debits deferred income, the negative line waits for the release job', async () => {

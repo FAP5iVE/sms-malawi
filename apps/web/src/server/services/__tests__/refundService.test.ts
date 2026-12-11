@@ -37,7 +37,8 @@ vi.mock('@/server/services/accountMappingService', async () => {
 })
 
 import {
-  approveRefund, cancelRefund, formatRefundNumber, payRefund, refundApprovalPlan, refundPaymentPlan, rejectRefund, requestRefund,
+  approveRefund, cancelRefund, formatRefundNumber, openRefundForReversal, payRefund, refundApprovalPlan, refundPaymentPlan,
+  rejectRefund, requestRefund, reversalRefundHoldPlan,
 } from '../refundService'
 import { defaultCodeFor } from '@shared/constants/chartOfAccounts'
 
@@ -292,5 +293,66 @@ describe('payRefund', () => {
     h.assertDateOpen.mockRejectedValueOnce(Object.assign(new Error('closed'), { code: 'PERIOD_CLOSED' }))
     await expect(pay()).rejects.toThrow('closed')
     expect(w.refunds[0]?.status).toBe('APPROVED')
+  })
+})
+
+describe('a refund opened by a payment reversal (I-140)', () => {
+  const input = (over: Record<string, unknown> = {}) => ({
+    payment: { id: 'p1', amount: dec(400), financialAccountId: 'acc-recv', paymentNumber: 'PMT-2026-000001' },
+    studentId: 'stu-1', method: 'BANK_TRANSFER', refundAccountId: 'acc-1', reason: 'Payment reversed: wrong student',
+    requestedByUid: 'fin-1', approverUid: 'hr-1', approverRole: 'high_rank', now: NOW, ...over,
+  })
+  const open = (over: Record<string, unknown> = {}) => {
+    const tx = makeTx(w)
+    // The receiving account is a second account, which is the one the money is put back on.
+    const find = tx.financialAccount.findUnique
+    tx.financialAccount.findUnique = vi.fn(async (a: { where: { id: string } }) =>
+      a.where.id === 'acc-recv' ? { ...w.account, id: 'acc-recv', displayName: 'Cash box', ledgerAccount: { code: '1110' } } : find(a))
+    return openRefundForReversal(tx as never, input(over) as never)
+  }
+
+  it('the hold plan puts the cash back on the receiving account and owes it to the payer', () => {
+    const plan = reversalRefundHoldPlan({
+      receivingAccountCode: '1110', refundsPayableCode: PAYABLE, amount: 400, studentId: 'stu-1', reference: 'RFD-1', description: 'd',
+    })
+    const debit = plan.lines.find((l) => l.accountCode === '1110')!
+    const credit = plan.lines.find((l) => l.accountCode === PAYABLE)!
+    expect(Number(debit.debit)).toBe(400)
+    expect(Number(credit.credit)).toBe(400)
+  })
+
+  it('creates the refund already APPROVED, by the reversal approver, and posts the hold on the receiving account', async () => {
+    const out = await open()
+    expect(out.refundNumber).toBe('RFD-2026-00007')
+    expect(w.refunds[0]).toMatchObject({
+      source: 'PAYMENT_REVERSAL', paymentId: 'p1', status: 'APPROVED', requestedByUid: 'fin-1', approvedByUid: 'hr-1',
+      financialAccountId: 'acc-1', studentId: 'stu-1',
+    })
+    const [event] = h.recordAndPost.mock.calls[0]!.slice(1)
+    expect(event).toMatchObject({ type: 'STUDENT_REFUND', eventKey: 'APPROVE', direction: 'IN', financialAccountId: 'acc-recv', sourceId: out.refundId })
+    expect(Number(event.amount)).toBe(400)
+  })
+
+  it('then a third person can pay it, and the approver cannot', async () => {
+    await open()
+    await expect(payRefund({ refundId: 'rf-1', reference: 'TT-1' }, 'hr-1', 'high_rank', { now: NOW })).rejects.toMatchObject({ code: 'SEGREGATION_VIOLATION' })
+    const paid = await payRefund({ refundId: 'rf-1', reference: 'TT-1' }, 'fin-2', 'finance', { now: NOW })
+    expect(paid.status).toBe('PAID')
+  })
+
+  it('refuses an account that cannot pay refunds, a bad method, and a payment with no receiving account', async () => {
+    w.account = account({ allowedUses: ['RECEIVE_STUDENT_PAYMENTS'] })
+    await expect(open()).rejects.toMatchObject({ code: 'ACCOUNT_INCOMPATIBLE' })
+    w.account = account()
+    await expect(open({ method: 'BARTER' })).rejects.toMatchObject({ code: 'VALIDATION_ERROR' })
+    await expect(open({ payment: { id: 'p1', amount: dec(400), financialAccountId: null, paymentNumber: 'P' } })).rejects.toMatchObject({ code: 'STATE_CONFLICT' })
+    expect(w.refunds).toHaveLength(0)
+  })
+
+  it('a second refund for the same payment is a 409 (unique index)', async () => {
+    const tx = makeTx(w)
+    tx.refund.create = vi.fn(async () => { throw Object.assign(new Error('unique'), { code: 'P2002' }) })
+    tx.financialAccount.findUnique = vi.fn(async () => ({ ...w.account, ledgerAccount: { code: '1110' } }))
+    await expect(openRefundForReversal(tx as never, input() as never)).rejects.toMatchObject({ code: 'STATE_CONFLICT' })
   })
 })

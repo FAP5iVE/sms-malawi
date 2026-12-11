@@ -18,6 +18,7 @@ import type { ApprovalStatus } from '@shared/constants/approvals'
 import * as reversals from '@/server/services/receivablesReversalService'
 import * as refunds from '@/server/services/refundService'
 import * as scholarships from '@/server/services/scholarshipService'
+import * as sponsorRefunds from '@/server/services/sponsorRefundService' // [P3-F3]
 import type { AdapterItem, ApprovalAdapter } from './types'
 import {
   dateFilter, detailList, emptyCounts, expandStatuses, fullName, humanize,
@@ -71,6 +72,7 @@ function reversalItem(r: ReversalRow, names: Map<string, string>, students: Map<
       ['Paid on', shortDate(p.paidAt)],
       ['Reference', p.reference],
       ['Went to student credit', Number(p.creditAmount) > 0 ? money(p.creditAmount) : null],
+      ['Money goes back to the payer', r.refundMethod ? `Yes, by ${humanize(r.refundMethod)} (someone else pays it after you approve)` : 'No'],
       ['Reason', r.reason],
     ]),
     createdAt: r.requestedAt,
@@ -409,5 +411,88 @@ export const scholarshipAdapter: ApprovalAdapter = {
   },
   async cancel(id, actor) {
     await scholarships.withdrawScholarship(id, actor.uid, actor.role)
+  },
+}
+
+// ─── SPONSOR REFUND (P3-F3) ───────────────────────────────
+
+type SponsorRefundRow = Awaited<ReturnType<typeof loadSponsorRefunds>>[number]
+
+function loadSponsorRefunds(where: Record<string, unknown>, take?: number, order: 'asc' | 'desc' = 'desc') {
+  return prisma.sponsorRefund.findMany({
+    where, orderBy: { requestedAt: order }, ...(take ? { take } : {}),
+    include: {
+      financialAccount: { select: { displayName: true } },
+      sponsor: { select: { name: true } },
+      sponsorPayment: { select: { paymentNumber: true } },
+    },
+  })
+}
+
+function sponsorRefundItem(r: SponsorRefundRow, names: Map<string, string>): AdapterItem {
+  const decider = r.approvedByUid ?? r.decidedByUid
+  return makeItem('sponsor_refund', {
+    sourceId: r.id,
+    title: `Sponsor refund ${r.refundNumber} — ${money(r.amount)}`,
+    summary: r.reason,
+    status: unifiedRefund(r.status as RefundStatusValue),
+    sourceStatus: r.status,
+    requester: person(r.requestedByUid, names.get(r.requestedByUid) ?? ''),
+    amount: Number(r.amount),
+    details: detailList([
+      ['Refund', r.refundNumber],
+      ['Sponsor', r.sponsor.name],
+      ['Payment', r.sponsorPayment.paymentNumber],
+      ['Amount', money(r.amount)],
+      ['Pay by', humanize(r.method)],
+      ['From account', r.financialAccount.displayName],
+      ['Reason', r.reason],
+      ['Progress', r.status === 'PAID' ? `Paid on ${shortDate(r.paidAt)}` : r.status === 'APPROVED' ? 'Approved, waiting to be paid' : null],
+    ]),
+    createdAt: r.requestedAt,
+    decidedAt: r.approvedAt ?? r.decidedAt,
+    decidedBy: decider ? person(decider, names.get(decider) ?? '') : null,
+    decisionNotes: r.decisionNotes,
+  })
+}
+
+export const sponsorRefundAdapter: ApprovalAdapter = {
+  source: 'sponsor_refund',
+
+  async list(q) {
+    const statuses = expandStatuses(q.statuses, REFUND_STATUS)
+    if (statuses.length === 0) return []
+    const requestedAt = dateFilter(q)
+    const rows = await loadSponsorRefunds({
+      status: { in: statuses },
+      ...(q.requesterUid ? { requestedByUid: q.requesterUid } : {}),
+      ...(requestedAt ? { requestedAt } : {}),
+    }, q.take, q.order)
+    const names = await lookupNames(rows.flatMap((r) => [r.requestedByUid, r.approvedByUid, r.decidedByUid]))
+    return rows.map((r) => sponsorRefundItem(r, names))
+  },
+
+  async counts(requesterUid) {
+    const rows = await prisma.sponsorRefund.groupBy({
+      by: ['status'], where: requesterUid ? { requestedByUid: requesterUid } : {}, _count: { _all: true },
+    })
+    return rows.length ? tally(rows, REFUND_STATUS) : emptyCounts()
+  },
+
+  async get(id) {
+    const [r] = await loadSponsorRefunds({ id }, 1)
+    if (!r) return null
+    const names = await lookupNames([r.requestedByUid, r.approvedByUid, r.decidedByUid])
+    return sponsorRefundItem(r, names)
+  },
+
+  async approve(id, actor, input) {
+    await sponsorRefunds.approveSponsorRefund(id, actor.uid, actor.role, input.notes)
+  },
+  async reject(id, actor, input) {
+    await sponsorRefunds.rejectSponsorRefund(id, actor.uid, actor.role, input.notes)
+  },
+  async cancel(id, actor) {
+    await sponsorRefunds.cancelSponsorRefund(id, actor.uid, actor.role)
   },
 }

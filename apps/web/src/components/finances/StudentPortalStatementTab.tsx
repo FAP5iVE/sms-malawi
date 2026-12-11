@@ -38,6 +38,7 @@ import {
   useStudentRefunds,
 } from '@/hooks/useFinances'
 import { useReceivablesV2 } from '@/hooks/useReceivables' // [P3-10]
+import { StatementDownloadButton } from '@/components/finances/StatementDownloadButton' // [P3-F4]
 import { PrintLetterhead } from '@/components/shared/PrintLetterhead'
 import { formatMWK, FEE_SCHEDULE_LABELS } from '@shared/constants/malawi'
 import type { ApiStudentRefund } from '@shared/types/api'
@@ -117,13 +118,16 @@ export function StudentPortalStatementTab({
             balance.
           </p>
         </div>
-        <button
-          type="button"
-          onClick={() => window.print()}
-          className="inline-flex items-center gap-1.5 border border-base rounded-lg px-3.5 py-2 text-sm font-medium text-body hover:bg-page min-h-11"
-        >
-          <Printer className="w-4 h-4" /> Print statement
-        </button>
+        <div className="flex items-center gap-2 flex-wrap">
+          {receivablesV2 && me && <StatementDownloadButton studentId={me.id} academicYear={academicYear} term={term} />}
+          <button
+            type="button"
+            onClick={() => window.print()}
+            className="inline-flex items-center gap-1.5 border border-base rounded-lg px-3.5 py-2 text-sm font-medium text-body hover:bg-page min-h-11"
+          >
+            <Printer className="w-4 h-4" /> Print statement
+          </button>
+        </div>
       </div>
 
       {/* Verified profile + current account state */}

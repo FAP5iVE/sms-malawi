@@ -167,10 +167,10 @@ export async function listSponsors() {
   const [sponsors, charges, payments] = await Promise.all([
     prisma.sponsor.findMany({ orderBy: { name: 'asc' } }),
     prisma.sponsorCharge.groupBy({ by: ['sponsorId'], where: { status: { in: ['OPEN', 'PARTIAL'] } }, _sum: { amount: true, paidAmount: true } }),
-    prisma.sponsorPayment.groupBy({ by: ['sponsorId'], _sum: { amount: true, allocatedAmount: true } }),
+    prisma.sponsorPayment.groupBy({ by: ['sponsorId'], _sum: { amount: true, allocatedAmount: true, refundedAmount: true } }),
   ])
   const owed = new Map(charges.map((c) => [c.sponsorId, sub(c._sum.amount ?? 0, c._sum.paidAmount ?? 0)]))
-  const held = new Map(payments.map((p) => [p.sponsorId, sub(p._sum.amount ?? 0, p._sum.allocatedAmount ?? 0)]))
+  const held = new Map(payments.map((p) => [p.sponsorId, sub(sub(p._sum.amount ?? 0, p._sum.allocatedAmount ?? 0), p._sum.refundedAmount ?? 0)])) // [P3-F3]
   return sponsors.map((s) => ({
     ...s,
     outstanding: toNumber(owed.get(s.id) ?? ZERO),
@@ -197,7 +197,7 @@ export async function sponsorStatement(sponsorId: string) {
   ])
   const live = charges.filter((c) => c.status !== 'VOID')
   const outstanding = sum(live.map((c) => sub(c.amount, c.paidAmount)))
-  const held = sum(payments.map((p) => sub(p.amount, p.allocatedAmount)))
+  const held = sum(payments.map((p) => sub(sub(p.amount, p.allocatedAmount), p.refundedAmount))) // [P3-F3]
   return {
     sponsor,
     outstanding: toNumber(outstanding),
@@ -208,7 +208,7 @@ export async function sponsorStatement(sponsorId: string) {
       amount: toNumber(c.amount), paidAmount: toNumber(c.paidAmount), status: c.status, createdAt: c.createdAt,
     })),
     payments: payments.map((p) => ({
-      id: p.id, paymentNumber: p.paymentNumber, amount: toNumber(p.amount), allocatedAmount: toNumber(p.allocatedAmount), method: p.method,
+      id: p.id, paymentNumber: p.paymentNumber, amount: toNumber(p.amount), allocatedAmount: toNumber(p.allocatedAmount), refundedAmount: toNumber(p.refundedAmount), method: p.method,
       accountName: p.financialAccount.displayName, reference: p.reference, paidAt: p.paidAt, notes: p.notes,
     })),
   }
@@ -276,7 +276,7 @@ async function applyAllocations(
     const t = total.toFixed(2)
     const n = await tx.$executeRaw`
       UPDATE "sponsor_payments" SET "allocatedAmount" = "allocatedAmount" + ${t}::numeric
-       WHERE "id" = ${paymentId} AND "allocatedAmount" + ${t}::numeric <= "amount"`
+       WHERE "id" = ${paymentId} AND "allocatedAmount" + "refundedAmount" + ${t}::numeric <= "amount"`
     if (n !== 1) throw new FinancialError('OVER_LIMIT', 409, 'This payment has less money left to allocate than that.')
   }
   return total
@@ -365,7 +365,7 @@ export async function allocateSponsorPayment(
     await tx.$queryRaw`SELECT "id" FROM "sponsor_payments" WHERE "id" = ${paymentId} FOR UPDATE`
     const payment = await tx.sponsorPayment.findUnique({ where: { id: paymentId } })
     if (!payment) throw new FinancialError('NOT_FOUND', 404, 'That sponsor payment does not exist.')
-    const left = sub(payment.amount, payment.allocatedAmount)
+    const left = sub(sub(payment.amount, payment.allocatedAmount), payment.refundedAmount) // [P3-F3] less what is being given back
     if (!gt(left, ZERO)) throw new FinancialError('STATE_CONFLICT', 409, 'This payment has no money left to allocate.')
     const open = await tx.sponsorCharge.findMany({
       where: { sponsorId: payment.sponsorId, status: { in: ['OPEN', 'PARTIAL'] } }, orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],

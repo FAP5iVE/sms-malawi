@@ -23,7 +23,7 @@ import { logger } from '@/lib/logger'
 import { prisma } from '@/lib/prisma'
 import { gt, lte, round2, toNumber, ZERO, type MoneyLike } from '@/lib/money'
 import {
-  FinancialError, runFinancialTransaction, type IdempotencyContext,
+  FinancialError, runFinancialTransaction, type FinancialTx, type IdempotencyContext,
 } from '@/server/lib/financialUnitOfWork'
 import * as financialRegister from '@/server/services/financialRegisterService'
 import type { PostingPlan } from '@/server/services/financialRegisterService'
@@ -79,6 +79,27 @@ export function refundPaymentPlan(input: {
   }
 }
 
+/**
+ * [P3-F1] A payment that was reversed because the money must go back to the payer. The reversal took the cash off the
+ * account it was received into; this puts it back on hand as money owed to the payer: Dr that account / Cr refunds payable.
+ * Paying the refund later is PR-05 as usual (Dr refunds payable / Cr the paying account).
+ */
+export function reversalRefundHoldPlan(input: {
+  receivingAccountCode: string; refundsPayableCode: string; amount: MoneyLike; studentId: string; reference: string; description: string
+}): PostingPlan {
+  const amount = round2(input.amount)
+  return {
+    reference: input.reference, description: input.description,
+    lines: journalLinesFrom(
+      [
+        { code: input.receivingAccountCode, signed: amount },
+        { code: input.refundsPayableCode, signed: amount.negated(), party: 'STUDENT' as const },
+      ],
+      input.studentId, null, input.description,
+    ),
+  }
+}
+
 // ─── ACCOUNT CHECK ───────────────────────────────────────────────────────────
 
 type AccountReader = {
@@ -89,6 +110,10 @@ type AccountReader = {
     } | null>
   }
 }
+
+export type RefundAccountReader = AccountReader
+/** [P3-F1] Also used when a payment reversal asks for the money to go back to the payer. */
+export const assertRefundAccount = (tx: AccountReader, id: string, method: string) => payingAccount(tx, id, method)
 
 async function payingAccount(tx: AccountReader, id: string, method: string) {
   const account = await tx.financialAccount.findUnique({
@@ -330,6 +355,67 @@ export async function payRefund(
     })
     return tx.refund.findUniqueOrThrow({ where: { id: refund.id } })
   })
+}
+
+// ─── OPENED BY A PAYMENT REVERSAL ────────────────────────────────────────────
+
+/**
+ * [P3-F1, I-140] Called inside the transaction that approves a payment reversal which asked for the money back.
+ * The reversal approver is the refund's approver (the requester of the reversal is the refund's requester, and they are
+ * never the same person), so the refund starts APPROVED and waits for a third person to pay it. One per payment (unique index).
+ */
+export async function openRefundForReversal(
+  tx: FinancialTx,
+  input: {
+    payment: { id: string; amount: MoneyLike; financialAccountId: string | null; paymentNumber: string | null }
+    studentId: string; method: string; refundAccountId: string; reason: string
+    requestedByUid: string; approverUid: string; approverRole: string; now: Date
+  },
+) {
+  if (!REFUND_METHODS.includes(input.method)) throw new FinancialError('VALIDATION_ERROR', 422, 'Choose how the refund will be paid.')
+  if (!input.payment.financialAccountId) {
+    throw new FinancialError('STATE_CONFLICT', 409, 'This payment has no receiving account, so its money cannot be put back on hand for a refund.')
+  }
+  const payer = await payingAccount(tx as unknown as AccountReader, input.refundAccountId, input.method)
+  const receiving = await tx.financialAccount.findUnique({
+    where: { id: input.payment.financialAccountId },
+    select: { id: true, displayName: true, status: true, currency: true, allowedUses: true, supportedMethods: true, ledgerAccount: { select: { code: true } } },
+  })
+  if (!receiving?.ledgerAccount) {
+    throw new FinancialError('NOT_CONFIGURED', 422, 'The account this payment was received into is not linked to a ledger account.')
+  }
+  const amount = round2(input.payment.amount)
+  const year = Number(schoolDayOf(input.now).slice(0, 4))
+  const refundNumber = formatRefundNumber(year, await nextNumber(tx, REFUND_COUNTER_KEY, year))
+  let refund
+  try {
+    refund = await tx.refund.create({
+      data: {
+        refundNumber, studentId: input.studentId, source: 'PAYMENT_REVERSAL', paymentId: input.payment.id,
+        amount: amount.toFixed(2), method: input.method as PaymentMethod, financialAccountId: payer.id,
+        reason: input.reason, status: 'APPROVED', requestedByUid: input.requestedByUid, requestedAt: input.now,
+        approvedByUid: input.approverUid, approvedAt: input.now,
+      },
+    })
+  } catch (err) {
+    if ((err as { code?: string })?.code === 'P2002') {
+      throw new FinancialError('STATE_CONFLICT', 409, 'A refund for this payment already exists.')
+    }
+    throw err
+  }
+  const refundsPayableCode = await createMappingResolver(tx).code('LIAB.REFUNDS_PAYABLE')
+  const description = `Refund ${refundNumber}: payment ${input.payment.paymentNumber ?? input.payment.id} reversed, money owed to the payer`
+  const posted = await financialRegister.recordAndPost(tx, {
+    type: 'STUDENT_REFUND' as FinancialTransactionType,
+    sourceType: 'REFUND', sourceId: refund.id, eventKey: 'APPROVE', direction: 'IN',
+    amount, occurredAt: input.now, actorUid: input.approverUid, actorRole: input.approverRole, approvedByUid: input.approverUid,
+    partyType: 'STUDENT', partyId: input.studentId, financialAccountId: receiving.id,
+  }, reversalRefundHoldPlan({
+    receivingAccountCode: receiving.ledgerAccount.code, refundsPayableCode, amount, studentId: input.studentId,
+    reference: refundNumber, description,
+  }))
+  await tx.refund.update({ where: { id: refund.id }, data: { approvalTransactionId: posted.transactionId } })
+  return { refundId: refund.id, refundNumber, amount }
 }
 
 // ─── READ ────────────────────────────────────────────────────────────────────

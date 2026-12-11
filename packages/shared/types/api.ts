@@ -2210,11 +2210,37 @@ export interface ApiSponsorPayment {
   paymentNumber: string
   amount: number
   allocatedAmount: number
+  /** [P3-F3] Advance given back to the sponsor. */
+  refundedAmount: number
   method: string
   accountName: string
   reference: string | null
   paidAt: string
   notes: string | null
+}
+
+// [P3-F3] A sponsor's advance being given back.
+export interface ApiSponsorRefund {
+  id: string
+  refundNumber: string
+  sponsorId: string
+  sponsorName: string
+  sponsorPaymentId: string
+  paymentNumber: string
+  amount: number
+  method: string
+  financialAccountId: string
+  financialAccountName: string
+  reference: string | null
+  reason: string
+  status: 'REQUESTED' | 'APPROVED' | 'PAID' | 'REJECTED' | 'CANCELLED'
+  requestedByUid: string
+  requestedAt: string
+  approvedByUid: string | null
+  approvedAt: string | null
+  paidByUid: string | null
+  paidAt: string | null
+  decisionNotes: string | null
 }
 export interface ApiSponsorStatement {
   sponsor: Omit<ApiSponsor, 'outstanding' | 'heldInAdvance'>

@@ -1351,6 +1351,8 @@ model FinancialAccount {
 
   refunds Refund[]   // [P3-07]
   sponsorPayments   SponsorPayment[]   // [P3-08]
+  reversalRefundRequests PaymentReversalRequest[] @relation("ReversalRefundAccount")   // [P3-F1]
+  sponsorRefunds SponsorRefund[]   // [P3-F3]
   @@index([category, status])
   @@index([status])
   @@index([settlementAccountId])
@@ -4317,6 +4319,10 @@ model PaymentReversalRequest {
   decidedAt             DateTime?
   decisionNotes         String?
   reversalTransactionId String?                 // the register row of the reversal, once approved
+  // [P3-F1] Return the money to the payer: how, and from which account. Both or neither.
+  refundMethod          PaymentMethod?
+  refundAccountId       String?
+  refundAccount         FinancialAccount?       @relation("ReversalRefundAccount", fields: [refundAccountId], references: [id], onDelete: Restrict)
 
   @@index([paymentId])
   @@index([status])
@@ -4439,6 +4445,7 @@ model Sponsor {
   scholarships Scholarship[]
   charges      SponsorCharge[]
   payments     SponsorPayment[]
+  refunds      SponsorRefund[]   // [P3-F3]
 
   @@map("sponsors")
 }
@@ -4476,6 +4483,7 @@ model SponsorPayment {
   sponsor            Sponsor          @relation(fields: [sponsorId], references: [id], onDelete: Restrict)
   amount             Decimal          @db.Decimal(12, 2)
   allocatedAmount    Decimal          @default(0) @db.Decimal(12, 2)
+  refundedAmount     Decimal          @default(0) @db.Decimal(12, 2) // [P3-F3] given back to the sponsor
   method             PaymentMethod
   financialAccountId String
   financialAccount   FinancialAccount @relation(fields: [financialAccountId], references: [id], onDelete: Restrict)
@@ -4486,6 +4494,7 @@ model SponsorPayment {
   transactionId      String?
   createdAt          DateTime         @default(now())
   allocations        SponsorPaymentAllocation[]
+  refunds            SponsorRefund[]   // [P3-F3]
 
   @@index([sponsorId])
   @@index([financialAccountId])
@@ -4521,4 +4530,43 @@ model InstallmentAllocation {
   @@index([paymentId])
   @@index([creditApplicationId])
   @@map("installment_allocations")
+}
+
+// ─── [P3-F3] I-153 ──────────────────────────────────────────
+
+/// [P3-F3] Giving a sponsor back money it paid in advance and that no charge has used. Request, approve (never the
+/// requester), pay (never the approver), like a student refund. The advance still held on a payment is
+/// amount - allocatedAmount - refundedAmount.
+model SponsorRefund {
+  id                    String           @id @default(cuid())
+  refundNumber          String           @unique   // SRF-YYYY-00000
+  sponsorId             String
+  sponsor               Sponsor          @relation(fields: [sponsorId], references: [id], onDelete: Restrict)
+  sponsorPaymentId      String
+  sponsorPayment        SponsorPayment   @relation(fields: [sponsorPaymentId], references: [id], onDelete: Restrict)
+  amount                Decimal          @db.Decimal(12, 2)
+  method                PaymentMethod
+  financialAccountId    String
+  financialAccount      FinancialAccount @relation(fields: [financialAccountId], references: [id], onDelete: Restrict)
+  reference             String?
+  reason                String
+  status                RefundStatus     @default(REQUESTED)
+  requestedByUid        String
+  requestedAt           DateTime         @default(now())
+  approvedByUid         String?
+  approvedAt            DateTime?
+  paidByUid             String?
+  paidAt                DateTime?
+  decidedByUid          String?
+  decidedAt             DateTime?
+  decisionNotes         String?
+  approvalTransactionId String?
+  paymentTransactionId  String?
+  version               Int              @default(0)
+
+  @@index([sponsorId])
+  @@index([sponsorPaymentId])
+  @@index([status])
+  @@index([financialAccountId])
+  @@map("sponsor_refunds")
 }

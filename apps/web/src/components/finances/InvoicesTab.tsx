@@ -97,6 +97,7 @@ import { formatMWK, FEE_CATEGORY_LABELS, PAYMENT_METHOD_OPTIONS, PAYMENT_METHOD_
 import type { ApiInvoice, ApiFeeStructure, ApiStudentBillingStanding } from '@shared/types/api'
 import { InvoiceNotes } from '@/components/finances/InvoiceNotes'
 import { StudentPortalStatementTab } from '@/components/finances/StudentPortalStatementTab'
+import { StatementDownloadButton } from '@/components/finances/StatementDownloadButton' // [P3-F4]
 import {
   Search,
   Loader2,
@@ -1073,13 +1074,21 @@ function InvoiceEntryAllocation({ academicYear, term }: { academicYear: string; 
                   {selectedStudent.guardianPhone ? ` · ${selectedStudent.guardianPhone}` : ''}
                 </p>
               </div>
-              <button
-                type="button"
-                onClick={changeStudent}
-                className="text-sm font-medium text-tone-teal app-action"
-              >
-                Change
-              </button>
+              <div className="flex items-center gap-4">
+                {receivablesV2 && existingInvoice && (
+                  <StatementDownloadButton
+                    studentId={selectedStudent.id} academicYear={academicYear} term={term}
+                    className="text-sm font-medium text-tone-teal app-action disabled:opacity-40"
+                  />
+                )}
+                <button
+                  type="button"
+                  onClick={changeStudent}
+                  className="text-sm font-medium text-tone-teal app-action"
+                >
+                  Change
+                </button>
+              </div>
             </div>
           )}
         </div>
@@ -1665,6 +1674,70 @@ function ApplyCreditRow({
 }
 
 /** [P3-06] A small inline form for asking to reverse, void or reduce something. The decision is made in Approvals. */
+/** [P3-F1, I-140] A payment reversal, with the choice to pay the money back to the payer once it is approved. */
+function ReversalRequestForm({
+  title, isPending, onSubmit, onCancel,
+}: {
+  title: string
+  isPending: boolean
+  onSubmit: (reason: string, refund: { method: string; financialAccountId: string } | null) => void
+  onCancel: () => void
+}) {
+  const [payBack, setPayBack] = useState(false)
+  const [method, setMethod] = useState('BANK_TRANSFER')
+  const [accountId, setAccountId] = useState('')
+  const accounts = useSelectableAccounts(payBack ? 'REFUNDS' : null, method)
+  const options = accounts.data ?? []
+  const chosen = options.find((a) => a.id === accountId)?.id ?? options[0]?.id ?? ''
+  return (
+    <RequestForm
+      title={title}
+      submitLabel="Send for approval"
+      isPending={isPending}
+      onCancel={onCancel}
+      extraValid={!payBack || !!chosen}
+      onSubmit={(reason) => onSubmit(reason, payBack && chosen ? { method, financialAccountId: chosen } : null)}
+    >
+      <label className="flex items-center gap-2">
+        <input type="checkbox" checked={payBack} onChange={(e) => setPayBack(e.target.checked)} />
+        <span className="text-body">Also pay the money back to the payer</span>
+      </label>
+      {payBack && (
+        <div className="grid grid-cols-2 gap-2">
+          <label className="block">
+            <span className="text-muted">Pay back by</span>
+            <select
+              value={method}
+              onChange={(e) => { setMethod(e.target.value); setAccountId('') }}
+              className="mt-1 w-full border border-base rounded-lg px-2 py-1.5 bg-surface text-body"
+            >
+              <option value="CASH">Cash</option>
+              <option value="BANK_TRANSFER">Bank transfer</option>
+              <option value="CHEQUE">Cheque</option>
+              <option value="AIRTEL_MONEY">Airtel Money</option>
+              <option value="TNM_MPAMBA">TNM Mpamba</option>
+            </select>
+          </label>
+          <label className="block">
+            <span className="text-muted">From account</span>
+            <select
+              value={chosen}
+              onChange={(e) => setAccountId(e.target.value)}
+              className="mt-1 w-full border border-base rounded-lg px-2 py-1.5 bg-surface text-body"
+            >
+              {options.length === 0 && <option value="">No account can pay this way</option>}
+              {options.map((a) => <option key={a.id} value={a.id}>{a.displayName}</option>)}
+            </select>
+          </label>
+          <p className="col-span-2 text-muted">
+            After approval the refund is created already approved. Someone other than the approver pays it under Credits &amp; refunds.
+          </p>
+        </div>
+      )}
+    </RequestForm>
+  )
+}
+
 function RequestForm({
   title, submitLabel, isPending, onSubmit, onCancel, children, extraValid = true,
 }: {
@@ -1876,13 +1949,12 @@ function StudentPaymentHistory({ studentId }: { studentId: string }) {
                         )}
                         {open?.kind === 'reversal' && open.id === p.id && (
                           <div className="text-left">
-                            <RequestForm
+                            <ReversalRequestForm
                               title={`Reverse payment ${p.paymentNumber ?? ''} (${formatMWK(Number(p.amount))})`}
-                              submitLabel="Send for approval"
                               isPending={requestReversal.isPending}
                               onCancel={() => setOpen(null)}
-                              onSubmit={(reason) =>
-                                requestReversal.mutate({ paymentId: p.id, reason }, { onSuccess: () => setOpen(null) })
+                              onSubmit={(reason, refund) =>
+                                requestReversal.mutate({ paymentId: p.id, reason, refund }, { onSuccess: () => setOpen(null) })
                               }
                             />
                           </div>

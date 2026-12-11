@@ -48,7 +48,7 @@ const ADVANCE = defaultCodeFor('LIAB.SPONSOR_ADVANCE')
 const NOW = new Date('2026-12-08T10:00:00.000Z')
 
 interface Charge { id: string; sponsorId: string; amount: Decimal; paidAmount: Decimal; status: string; createdAt: Date }
-interface Pay { id: string; sponsorId: string; paymentNumber: string; amount: Decimal; allocatedAmount: Decimal; transactionId?: string }
+interface Pay { id: string; sponsorId: string; paymentNumber: string; amount: Decimal; allocatedAmount: Decimal; refundedAmount: Decimal; transactionId?: string }
 interface Account {
   id: string; displayName: string; status: string; currency: string; allowedUses: string[]; supportedMethods: string[]; ledgerAccount: { code: string } | null
 }
@@ -77,7 +77,7 @@ function makeTx(w: World) {
       }
       const t = dec(String(v[0]))
       const p = w.payments.find((r) => r.id === v[1])
-      if (!p || p.allocatedAmount.plus(t).gt(p.amount)) return 0
+      if (!p || p.allocatedAmount.plus(p.refundedAmount).plus(t).gt(p.amount)) return 0
       p.allocatedAmount = p.allocatedAmount.plus(t)
       return 1
     }),
@@ -98,7 +98,7 @@ function makeTx(w: World) {
     sponsorPayment: {
       create: vi.fn(async ({ data }: { data: Record<string, unknown> }) => {
         if (w.dupRef) throw Object.assign(new Error('dup'), { code: 'P2002' })
-        const p: Pay = { id: `pay-${w.payments.length + 1}`, sponsorId: 'sp-1', paymentNumber: String(data.paymentNumber), amount: dec(String(data.amount)), allocatedAmount: dec(0) }
+        const p: Pay = { id: `pay-${w.payments.length + 1}`, sponsorId: 'sp-1', paymentNumber: String(data.paymentNumber), amount: dec(String(data.amount)), allocatedAmount: dec(0), refundedAmount: dec(0) }
         w.payments.push(p)
         return p
       }),
@@ -230,7 +230,7 @@ describe('recordSponsorPayment', () => {
 })
 
 describe('allocateSponsorPayment (money held in advance)', () => {
-  beforeEach(() => { w.payments.push({ id: 'pay-1', sponsorId: 'sp-1', paymentNumber: 'SPN-2026-00001', amount: dec(2000), allocatedAmount: dec(1500) }) })
+  beforeEach(() => { w.payments.push({ id: 'pay-1', sponsorId: 'sp-1', paymentNumber: 'SPN-2026-00001', amount: dec(2000), allocatedAmount: dec(1500), refundedAmount: dec(0) }) })
   it('uses what is left of the payment and posts advance → receivable', async () => {
     w.charges = [charge('c3', 800, 0, 3)]
     await allocateSponsorPayment('pay-1', [{ chargeId: 'c3', amount: 500 }], 'fin-1', 'finance', { now: NOW })
@@ -246,6 +246,13 @@ describe('allocateSponsorPayment (money held in advance)', () => {
   it('refuses a payment with nothing left', async () => {
     w.payments[0]!.allocatedAmount = dec(2000)
     await expect(allocateSponsorPayment('pay-1', [{ chargeId: 'c1', amount: 1 }], 'fin-1', 'finance')).rejects.toMatchObject({ code: 'STATE_CONFLICT' })
+  })
+  it('cannot spend money that is being given back to the sponsor', async () => {
+    w.payments[0]!.refundedAmount = dec(300) // 2000 paid, 1500 allocated, 300 given back: 200 left
+    w.charges = [charge('c3', 800, 0, 3)]
+    await expect(allocateSponsorPayment('pay-1', [{ chargeId: 'c3', amount: 300 }], 'fin-1', 'finance')).rejects.toMatchObject({ code: 'OVER_LIMIT' })
+    await allocateSponsorPayment('pay-1', [{ chargeId: 'c3', amount: 200 }], 'fin-1', 'finance', { now: NOW })
+    expect(w.payments[0]!.allocatedAmount.toNumber()).toBe(1700)
   })
   it('adds to an earlier allocation to the same charge instead of failing the unique pair', async () => {
     w.charges = [charge('c3', 800, 100, 3)]

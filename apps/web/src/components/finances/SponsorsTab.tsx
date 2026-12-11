@@ -16,6 +16,7 @@ import { useReceivablesV2 } from '@/hooks/useReceivables'
 import { useAllocateSponsorPayment, useRecordSponsorPayment, useSaveSponsor, useSponsors, useSponsorStatement } from '@/hooks/useFinances'
 import { useSelectableAccounts } from '@/hooks/useFinancialAccounts'
 import { StatusText } from '@/components/shared/StatusText'
+import { advanceLeft, RequestSponsorRefundForm, SponsorRefundList } from './SponsorRefundsPanel' // [P3-F3]
 
 const label = (m: string) => (PAYMENT_METHOD_LABELS as Record<string, string>)[m] ?? m
 const day = (iso: string) => new Date(iso).toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' })
@@ -107,7 +108,7 @@ function RecordPaymentForm({ sponsor, onDone }: { sponsor: ApiSponsor; onDone: (
 }
 
 function AllocateForm({ payment, charges, onDone }: { payment: ApiSponsorPayment; charges: ApiSponsorCharge[]; onDone: () => void }) {
-  const left = payment.amount - payment.allocatedAmount
+  const left = advanceLeft(payment) // [P3-F3] less any of it being given back
   const open = charges.filter((c) => c.status === 'OPEN' || c.status === 'PARTIAL')
   const [amounts, setAmounts] = useState<Record<string, string>>({})
   const allocate = useAllocateSponsorPayment()
@@ -145,10 +146,11 @@ function AllocateForm({ payment, charges, onDone }: { payment: ApiSponsorPayment
   )
 }
 
-function SponsorDetail({ sponsor, canPay }: { sponsor: ApiSponsor; canPay: boolean }) {
+function SponsorDetail({ sponsor, canPay, canRefund }: { sponsor: ApiSponsor; canPay: boolean; canRefund: boolean }) {
   const { data, isLoading } = useSponsorStatement(sponsor.id)
   const [recording, setRecording] = useState(false)
   const [allocating, setAllocating] = useState<string | null>(null)
+  const [refunding, setRefunding] = useState<string | null>(null) // [P3-F3]
   if (isLoading || !data) return <p className="text-sm text-muted p-3">Loading…</p>
   return (
     <div className="space-y-4 rounded-lg border border-base p-3" data-testid="sponsor-detail">
@@ -193,19 +195,26 @@ function SponsorDetail({ sponsor, canPay }: { sponsor: ApiSponsor; canPay: boole
           </tr></thead>
           <tbody>
             {data.payments.length === 0 ? <tr><td colSpan={6} className="py-4 text-center text-muted">No payments yet.</td></tr> : data.payments.map((p) => {
-              const left = p.amount - p.allocatedAmount
+              const left = advanceLeft(p)
               return (
                 <tr key={p.id} className="border-b border-base align-top">
                   <td className="py-1.5 pr-2">{p.paymentNumber}<span className="block text-muted">{label(p.method)}{p.reference ? ` · ${p.reference}` : ''}</span></td>
                   <td className="py-1.5 pr-2">{day(p.paidAt)}</td>
                   <td className="py-1.5 pr-2">{p.accountName}</td>
                   <td className="py-1.5 pr-2 text-right tabular">{formatMWK(p.amount)}</td>
-                  <td className="py-1.5 pr-2 text-right tabular">{formatMWK(p.allocatedAmount)}</td>
+                  <td className="py-1.5 pr-2 text-right tabular">
+                    {formatMWK(p.allocatedAmount)}
+                    {p.refundedAmount > 0 && <span className="block text-muted">{formatMWK(p.refundedAmount)} given back</span>}
+                  </td>
                   <td className="py-1.5">
                     {canPay && left > 0.005 && allocating !== p.id && (
                       <button type="button" className="app-action text-xs" onClick={() => setAllocating(p.id)}>Use {formatMWK(left)}</button>
                     )}
                     {allocating === p.id && <AllocateForm payment={p} charges={data.charges} onDone={() => setAllocating(null)} />}
+                    {canRefund && left > 0.005 && refunding !== p.id && (
+                      <button type="button" className="app-action text-xs text-muted ml-3" onClick={() => setRefunding(p.id)}>Give back</button>
+                    )}
+                    {refunding === p.id && <RequestSponsorRefundForm payment={p} onDone={() => setRefunding(null)} />}
                   </td>
                 </tr>
               )
@@ -213,6 +222,7 @@ function SponsorDetail({ sponsor, canPay }: { sponsor: ApiSponsor; canPay: boole
           </tbody>
         </table>
       </div>
+      <SponsorRefundList sponsorId={sponsor.id} />
     </div>
   )
 }
@@ -222,6 +232,7 @@ export function SponsorsTab() {
   const finance = useFinanceAccess()
   const canManage = finance.offers('sponsor.manage', true)
   const canPay = finance.offers('sponsor.payment', true)
+  const canRefund = finance.offers('sponsorRefund.request', false) // [P3-F3]
   const { data: sponsors = [], isLoading } = useSponsors(v2 === true)
   const save = useSaveSponsor()
   const [adding, setAdding] = useState(false)
@@ -282,7 +293,7 @@ export function SponsorsTab() {
           </tbody>
         </table>
       </div>
-      {open && <SponsorDetail sponsor={open} canPay={canPay} />}
+      {open && <SponsorDetail sponsor={open} canPay={canPay} canRefund={canRefund} />}
     </div>
   )
 }

@@ -82,7 +82,8 @@ export function InstallmentPanel({ invoiceId, invoiceNumber, balance, voided, ca
                           <td className="py-1.5 pr-2 text-right tabular">{formatMWK(Number(i.paidAmount))}</td>
                           <td className="py-1.5 pr-2 text-right tabular">{formatMWK(left)}</td>
                           <td className="py-1.5">
-                            <StatusText tone={TONE[i.status]}>{voided ? 'Invoice void' : WORD[i.status]}</StatusText>
+                            {/* [P3-F2] An amount of 0 means a credit note or void cleared it. */}
+                            <StatusText tone={TONE[i.status]}>{voided ? 'Invoice void' : Number(i.amount) === 0 ? 'Not needed any more' : WORD[i.status]}</StatusText>
                             {i.paidAt && i.status === 'PAID' && <span className="block text-muted">{day(i.paidAt)}</span>}
                           </td>
                         </tr>

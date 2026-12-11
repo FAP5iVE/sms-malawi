@@ -93,6 +93,8 @@ export const APPROVAL_SOURCES = [
   'invoice_adjustment',
   'refund',
   'scholarship',
+  // [P3-F3] Giving a sponsor's advance back.
+  'sponsor_refund',
 ] as const
 export type ApprovalSource = (typeof APPROVAL_SOURCES)[number]
 
@@ -480,6 +482,21 @@ export const APPROVAL_SOURCE_META: Record<ApprovalSource, ApprovalSourceMeta> = 
     blockSelfReview: true,
     href: '/finances?tab=scholarships',
     approveHint: 'Once approved, the discount is applied to the student\'s invoices for the year. Past invoices are not changed.',
+  },  // [P3-F3] A request to give a sponsor's advance back. Approving takes it out of the advance held; a different person pays it.
+  sponsor_refund: {
+    source: 'sponsor_refund',
+    module: 'finance',
+    typeLabel: 'Sponsor refund',
+    approve: { roles: ['admin', 'high_rank'], financeGate: 'sponsorRefund.approve' },
+    reject:  { roles: ['admin', 'high_rank'], financeGate: 'sponsorRefund.approve' },
+    approveLabel: 'Approve refund',
+    rejectLabel: 'Reject',
+    returnLabel: 'Return',
+    reasonRequired: true,
+    requesterCanCancel: true,
+    blockSelfReview: true,
+    href: '/finances?tab=sponsors',
+    approveHint: 'Approving takes the amount out of the money the sponsor paid in advance right away, so it cannot be used on a student invoice. Finance then pays it out; the person who approves cannot also pay.',
   },
 }
 
