@@ -9,6 +9,7 @@
  */
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { Decimal } from '@prisma/client/runtime/library'
+import type { ExpenseCategory } from '@prisma/client'
 
 const h = vi.hoisted(() => {
   const model = () => ({
@@ -46,8 +47,10 @@ const line = (id: string, over: Record<string, unknown> = {}) => ({
   allocated: dec('10000'), spent: dec('0'), createdByUid: 'maker', submittedByUid: 'maker', description: null,
   budgetWindowId: null, submittedAt: null, approvedAt: null, decisionReason: null, ...over,
 })
+// category is typed as ExpenseCategory: without it the literal widens to string through the spread and updateBudgetSpent
+// (which takes the Prisma enum) no longer type-checks in a build that has the generated client.
 const expense = (over: Record<string, unknown> = {}) => ({
-  id: 'exp1', category: 'PROCUREMENT', academicYear: '2026/2027', term: 1, amount: dec('1000'), budgetId: null, ...over,
+  id: 'exp1', category: 'PROCUREMENT' as ExpenseCategory, academicYear: '2026/2027', term: 1, amount: dec('1000'), budgetId: null, ...over,
 })
 
 beforeEach(() => {
