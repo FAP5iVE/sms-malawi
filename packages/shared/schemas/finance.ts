@@ -136,7 +136,7 @@ export const CreateFeeStructureSchema = z.object({
   classId: z.string().optional(),
   academicYear: z.string().regex(/^\d{4}\/\d{4}$/),
   term: z.number().int().min(1).max(3).optional(),
-  // [P2-02] Empty = the revenue key of the category. Read from P3.
+  // [P2-02] Empty = the revenue key of the category. Read by invoice generation since P3-02 (the line keeps a copy).
   revenueMappingKey: FeeRevenueMappingKeySchema.nullable().optional(),
 })
 
@@ -342,10 +342,37 @@ export const CreateLibraryFineSchema = z.object({
   amount:    moneyInput(),
   reason:    z.string().min(1),
   kind:      z.enum(['LATE', 'DAMAGED', 'LOST', 'OTHER']).optional(),   // omitted → the column default, OTHER
-}).refine((data) => !!data.studentId || !!data.staffId, {
-  message: 'Either studentId or staffId is required.',
+}).refine((data) => !!data.studentId !== !!data.staffId, {
+  // [P6-01] CHK-12: one fine is owed by one person.
+  message: 'Name a student or a staff member, not both.',
   path: ['studentId'],
 })
+
+/** [P6-02] Finance takes a library fine at the counter (POST /finances/library-fines/:id/payments). */
+export const ReceiveLibraryFinePaymentSchema = z.object({
+  /** Left out: the whole outstanding amount. */
+  amount:             moneyInput().optional(),
+  method:             PaymentMethodSchema,
+  financialAccountId: z.string().min(1),
+  /** Required unless the method is CASH (the server says so). */
+  reference:          z.string().trim().max(100).nullish(),
+  /** A school day, YYYY-MM-DD. Left out: today. */
+  paidAt:             z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Use the format YYYY-MM-DD.').optional(),
+  evidenceKey:        z.string().max(300).nullish(),
+})
+export type ReceiveLibraryFinePaymentInput = z.infer<typeof ReceiveLibraryFinePaymentSchema>
+
+/** [P6-02] The reason given when asking for, or refusing, the reversal of a fine payment. */
+export const FinePaymentReversalReasonSchema = z.object({ reason: z.string().trim().min(3).max(500) })
+
+/** [P6-01] SM-12: the fine statuses on which money is still owed. */
+export const OPEN_FINE_STATUSES = ['PENDING', 'PARTIALLY_PAID'] as const
+
+/** What is still owed on a fine. Worked in tambala, so two decimals never drift. */
+export function fineOutstanding(fine: { status: string; amount: unknown; amountPaid?: unknown }): number {
+  if (!(OPEN_FINE_STATUSES as readonly string[]).includes(fine.status)) return 0
+  return (Math.round(Number(fine.amount) * 100) - Math.round(Number(fine.amountPaid ?? 0) * 100)) / 100
+}
 
 // ─── POSTING EXCEPTIONS (Finance Hardening Plan P1-07) ───
 export const PostingExceptionStatusSchema = z.enum(['OPEN', 'ACKNOWLEDGED', 'RESOLVED', 'ACCEPTED'])
@@ -584,4 +611,428 @@ export const OpeningBalanceDecisionSchema = z.object({
 })
 
 export const OpeningBalanceListQuerySchema = z.object({ accountId: z.string().min(1) })
+
+
+// ═══════════════════════════════════════════════════════════════════════════════════════════════════════════════
+// [P3] Receivables: accrual, payments v2, credits, refunds, sponsors (Finance Hardening Plan, phase P3).
+// Everything P3 adds to this file is in this block, at the end.
+// ═══════════════════════════════════════════════════════════════════════════════════════════════════════════════
+
+// ─── [P3-03] Payment v2 ──────────────────────────────────────
+
+/** Methods for which the reference field is not required (the cash-office receipt number is welcome but optional). */
+export const METHODS_WITHOUT_REQUIRED_REFERENCE = ['CASH'] as const
+
+export const PaymentEvidenceKindSchema = z.enum(['RECEIPT', 'BANK_SLIP', 'MOBILE_MONEY_SMS', 'OTHER'])
+
+export const RecordPaymentV2Schema = z
+  .object({
+    invoiceId: z.string().min(1),
+    amount: moneyInput(),
+    method: PaymentMethodSchema.refine((m) => m !== 'MOBILE_MONEY', {
+      message: 'Choose Airtel Money or TNM Mpamba. The general "Mobile money" method is no longer used for new payments.',
+    }),
+    /** The real account that received the money (a payment account from the registry). */
+    financialAccountId: z.string().min(1, 'Choose the account that received the money.'),
+    /** Bank slip number, provider transaction ID, RRN... Required unless the payment is cash. */
+    reference: z.string().trim().max(100).optional(),
+    /** The day the money arrived (YYYY-MM-DD). Not in the future. */
+    paidAt: z
+      .string()
+      .regex(/^\d{4}-\d{2}-\d{2}$/, 'Enter the date as YYYY-MM-DD.')
+      .optional(),
+    payerName: z.string().trim().max(120).optional(),
+    /** Method-specific particulars, e.g. { drawerBank: "NBM" } for a cheque. Short text values only. */
+    methodDetails: z.record(z.string().max(40), z.string().max(200)).optional(),
+    notes: z.string().trim().max(500).optional(),
+    /** Left out: the payment is spread over the invoice's fees in order, oldest first. */
+    allocations: z
+      .array(PaymentAllocationSchema)
+      .min(1)
+      .refine((rows) => new Set(rows.map((r) => r.lineItemId)).size === rows.length, {
+        message: 'Each fee can be allocated only once. Combine the amounts into one row.',
+      })
+      .optional(),
+    /** Set true only after the person has seen the overpayment warning. */
+    confirmOverpayment: z.boolean().optional().default(false),
+    /** Set true only after the person has seen the "looks like the payment just recorded" warning. */
+    confirmPossibleDuplicate: z.boolean().optional().default(false),
+    /** Files already uploaded to the finance evidence area. */
+    evidence: z
+      .array(z.object({ fileId: z.string().min(1), kind: PaymentEvidenceKindSchema }))
+      .max(5)
+      .optional(),
+  })
+  .superRefine((value, ctx) => {
+    const needsReference = !(METHODS_WITHOUT_REQUIRED_REFERENCE as readonly string[]).includes(value.method)
+    if (needsReference && !value.reference) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['reference'],
+        message: 'Enter the reference of this payment (slip number or transaction ID).',
+      })
+    }
+  })
+
+export type RecordPaymentV2Input = z.infer<typeof RecordPaymentV2Schema>
+
+// ─── [P3-04] Student credit ──────────────────────────────────
+
+/** Apply the student's open credit to one invoice. `amount` left out: as much as the invoice still owes. */
+export const ApplyCreditSchema = z.object({
+  amount: moneyInput().optional(),
+})
+export type ApplyCreditInput = z.infer<typeof ApplyCreditSchema>
+
+// ─── [P3-06] Reversal, void, credit note ─────────────────────
+
+/** Why a payment is being reversed or an invoice voided. The service trims it and checks the length. */
+export const ReversalRequestSchema = z.object({
+  reason: z.string().trim().min(1).max(500),
+  /** [P3-F1] Also pay the money back to the payer once the reversal is approved. */
+  refund: z.object({
+    method: z.enum(['CASH', 'BANK_TRANSFER', 'CHEQUE', 'AIRTEL_MONEY', 'TNM_MPAMBA']),
+    financialAccountId: z.string().min(1),
+  }).optional(),
+})
+export type ReversalRequestInput = z.infer<typeof ReversalRequestSchema>
+
+/** Reduce one fee on an invoice. `amount` is a positive number; the credit note itself is stored negative. */
+export const CreditNoteRequestSchema = z.object({
+  lineItemId: z.string().min(1),
+  amount: moneyInput(),
+  reason: z.string().trim().min(1).max(500),
+})
+export type CreditNoteRequestInput = z.infer<typeof CreditNoteRequestSchema>
+
+
+// ─── [P3-07] Refunds ─────────────────────────────────────────
+
+/** How a refund can be paid out. The old combined MOBILE_MONEY value is not offered for new records. */
+export const REFUND_METHODS = ['CASH', 'BANK_TRANSFER', 'CHEQUE', 'AIRTEL_MONEY', 'TNM_MPAMBA'] as const
+
+/** Ask to give some of a student's credit back. Which account pays and by what method is chosen now and confirmed when paying. */
+export const RequestRefundSchema = z.object({
+  studentCreditId: z.string().min(1),
+  amount: moneyInput(),
+  method: z.enum(REFUND_METHODS),
+  financialAccountId: z.string().min(1),
+  reason: z.string().trim().min(1).max(500),
+})
+export type RequestRefundInput = z.infer<typeof RequestRefundSchema>
+
+export const RefundDecisionSchema = z.object({
+  notes: z.string().trim().max(500).optional(),
+})
+
+/** Pay an approved refund. The account and method may be changed to what was actually used. */
+export const PayRefundSchema = z.object({
+  reference: z.string().trim().max(120).optional(),
+  paidAt: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
+  financialAccountId: z.string().min(1).optional(),
+  method: z.enum(REFUND_METHODS).optional(),
+})
+export type PayRefundInput = z.infer<typeof PayRefundSchema>
+
+// [P3-F3] Giving a sponsor's advance back.
+export const RequestSponsorRefundSchema = z.object({
+  sponsorPaymentId: z.string().min(1),
+  amount: moneyInput(),
+  method: z.enum(REFUND_METHODS),
+  financialAccountId: z.string().min(1),
+  reason: z.string().trim().min(1).max(500),
+})
+export type RequestSponsorRefundInput = z.infer<typeof RequestSponsorRefundSchema>
+
+// ─── [P3-08] Scholarships with approval, and sponsors ────────────────────────
+
+const DAY_STRING = /^\d{4}-\d{2}-\d{2}$/
+
+/** A new award when finance.v2.receivables is on: starts as a draft. A sponsor-funded award names its sponsor. */
+export const CreateScholarshipV2Schema = CreateScholarshipSchema
+  .omit({ sponsorType: true, sponsorName: true })
+  .extend({
+    fundingType: z.enum(['SCHOOL', 'SPONSOR']).default('SCHOOL'),
+    sponsorId: z.string().min(1).optional(),
+    endsAt: z.string().regex(DAY_STRING).optional(),
+  })
+  .superRefine((v, ctx) => {
+    if (v.discountType === 'PERCENTAGE' && v.value > 100) {
+      ctx.addIssue({ code: 'custom', path: ['value'], message: 'A percentage award cannot be more than 100.' })
+    }
+    if (v.fundingType === 'SPONSOR' && !v.sponsorId) {
+      ctx.addIssue({ code: 'custom', path: ['sponsorId'], message: 'Choose the sponsor who pays for this award.' })
+    }
+    if (v.fundingType === 'SCHOOL' && v.sponsorId) {
+      ctx.addIssue({ code: 'custom', path: ['sponsorId'], message: 'A school-funded award has no sponsor.' })
+    }
+  })
+
+export const ScholarshipDecisionSchema = z.object({ notes: z.string().trim().max(500).optional() })
+export const EndScholarshipSchema = z.object({ reason: z.string().trim().min(5).max(500) })
+
+export const SponsorSchema = z.object({
+  name: z.string().trim().min(1).max(150),
+  type: z.enum(SPONSOR_TYPES),
+  contactName: z.string().trim().max(150).optional(),
+  contactPhone: z.string().trim().max(40).optional(),
+  contactEmail: z.string().trim().email().max(150).optional(),
+  notes: z.string().trim().max(500).optional(),
+})
+export const UpdateSponsorSchema = SponsorSchema.partial().extend({ isActive: z.boolean().optional() })
+
+export const SponsorAllocationSchema = z.object({ chargeId: z.string().min(1), amount: z.number().positive() })
+
+/** Money a sponsor sent. Without `allocations` it settles the oldest open charges first; any rest waits as an advance. */
+export const RecordSponsorPaymentSchema = z.object({
+  amount: z.number().positive(),
+  method: z.enum(REFUND_METHODS),
+  financialAccountId: z.string().min(1),
+  reference: z.string().trim().max(120).optional(),
+  paidAt: z.string().regex(DAY_STRING).optional(),
+  notes: z.string().trim().max(500).optional(),
+  allocations: z.array(SponsorAllocationSchema).max(100).optional(),
+})
+/** Later use of money a sponsor sent in advance. */
+export const AllocateSponsorPaymentSchema = z.object({ allocations: z.array(SponsorAllocationSchema).min(1).max(100) })
+
+export type CreateScholarshipV2Input = z.infer<typeof CreateScholarshipV2Schema>
+export type SponsorInput = z.infer<typeof SponsorSchema>
+export type UpdateSponsorInput = z.infer<typeof UpdateSponsorSchema>
+export type RecordSponsorPaymentInput = z.infer<typeof RecordSponsorPaymentSchema>
+
+// ─── [P4] Spending, budgets, procurement. New schemas are appended in this one block. ───────────────────────
+
+/** [P4-01] One budget line's share of an approved expense. */
+export const ExpenseBudgetShareSchema = z.object({
+  budgetId: z.string().min(1),
+  amount: moneyInput(),
+})
+
+/**
+ * [P4-01] Approving an expense: the old fields, plus the budget line(s) charged. The shares must add up to the expense
+ * (the server checks). Without `allocations` the budget line named on the expense, or the one matching line, is used.
+ */
+export const ApproveExpenseWithAllocationsSchema = ApproveExpenseSchema.extend({
+  allocations: z.array(ExpenseBudgetShareSchema).min(1).max(10).optional(),
+})
+export type ApproveExpenseWithAllocationsInput = z.infer<typeof ApproveExpenseWithAllocationsSchema>
+
+/** [P4-01] Rejecting a submitted budget line needs a reason. */
+export const RejectBudgetSchema = z.object({
+  reason: z.string().trim().min(1, 'Give a reason.').max(500),
+})
+
+/**
+ * [P4-02] Recording an expense: the old fields plus the budget line, who is owed and the no-purchase-order (emergency) route.
+ * The server builds the row from these fields only; nothing else in the request body reaches the database.
+ */
+export const CreateExpenseV2Schema = CreateExpenseSchema.extend({
+  budgetId: z.string().min(1).optional(),
+  supplierId: z.string().min(1).optional(),
+  payeeName: z.string().trim().min(1).max(200).optional(),
+  purchaseOrderId: z.string().min(1).optional(),
+  goodsReceiptId: z.string().min(1).optional(),
+  supplierInvoiceNumber: z.string().trim().min(1).max(100).optional(),
+  emergency: z.boolean().optional(),
+  emergencyReason: z.string().trim().min(1).max(500).optional(),
+}).refine((v) => !v.emergency || !!v.emergencyReason, {
+  message: 'Give the reason this was bought without a purchase order.',
+  path: ['emergencyReason'],
+})
+export type CreateExpenseV2Input = z.infer<typeof CreateExpenseV2Schema>
+
+export const ExpenseEvidenceKindSchema = z.enum(['RECEIPT', 'SUPPLIER_INVOICE', 'DELIVERY_NOTE', 'APPROVAL_DOC', 'OTHER'])
+export type ExpenseEvidenceKind = z.infer<typeof ExpenseEvidenceKindSchema>
+
+/** [P4-03] The evidence of a payment: what proves the money left (transfer slip, wallet SMS, signed cash voucher). */
+export const ExpensePaymentEvidenceKindSchema = z.enum(['BANK_SLIP', 'MOBILE_MONEY_SMS', 'RECEIPT', 'APPROVAL_DOC', 'OTHER'])
+
+/** A multipart form sends numbers as text, so the amount is turned into a number before it is checked. */
+const numberFromForm = (value: unknown) =>
+  typeof value === 'string' && value.trim() !== '' ? Number(value) : value
+
+/**
+ * [P4-03] A payment voucher: what is paid, from which payment account, how, with which reference and when. The file that proves it
+ * is sent with the form (field `evidence`). Cheques are handled in a later phase (P7), so CHEQUE is not offered here.
+ */
+export const RecordExpensePaymentSchema = z.object({
+  amount: z.preprocess(numberFromForm, moneyInput()),
+  method: PaymentMethodSchema.refine((m) => m !== 'CHEQUE', 'Cheque payments are not supported yet.'),
+  financialAccountId: z.string().min(1, 'Choose the payment account the money leaves from.'),
+  reference: z.string().trim().max(100).optional(),
+  paidAt: z.string().refine((v) => !Number.isNaN(Date.parse(v)), 'Enter the date of the payment.'),
+  payeeName: z.string().trim().min(1).max(200).optional(),
+  evidenceKind: ExpensePaymentEvidenceKindSchema.default('BANK_SLIP'),
+})
+export type RecordExpensePaymentInput = z.infer<typeof RecordExpensePaymentSchema>
+
+export const DecideExpensePaymentSchema = z.object({
+  reason: z.string().trim().max(500).optional(),
+})
+
+/** [P4-06] A line the supplier billed, against the purchase order line it belongs to. */
+export const SupplierInvoiceLineSchema = z.object({
+  purchaseOrderLineId: z.string().min(1).optional(),
+  description: z.string().trim().min(1).max(300),
+  quantity: z.number().positive(),
+  unitPrice: z.number().min(0),
+})
+
+const jsonFromForm = (value: unknown) => {
+  if (typeof value !== 'string') return value
+  try { return JSON.parse(value) as unknown } catch { return value }
+}
+
+/**
+ * [P4-06] Recording a supplier invoice. Sent as a form so the invoice file can travel with it (field `evidence`, optional):
+ * `lines` is JSON text. The tax is the one amount the supplier billed (VAT is not modelled, OQ-07).
+ */
+export const RecordSupplierInvoiceSchema = z.object({
+  supplierId: z.string().min(1),
+  invoiceNumber: z.string().trim().min(1).max(100),
+  invoiceDate: z.string().refine((v) => !Number.isNaN(Date.parse(v)), 'Enter the invoice date.'),
+  dueDate: z.string().refine((v) => !Number.isNaN(Date.parse(v)), 'Enter a valid due date.').optional(),
+  purchaseOrderId: z.string().min(1),
+  goodsReceiptId: z.string().min(1).optional(),
+  tax: z.preprocess(numberFromForm, z.number().min(0).optional()),
+  lines: z.preprocess(jsonFromForm, z.array(SupplierInvoiceLineSchema).min(1).max(100)),
+})
+export type RecordSupplierInvoiceFormInput = z.infer<typeof RecordSupplierInvoiceSchema>
+
+export const SupplierInvoiceReasonSchema = z.object({ reason: z.string().trim().min(1, 'Give a reason.').max(500) })
+export const ApproveSupplierInvoiceSchema = z.object({ acceptVarianceReason: z.string().trim().max(500).optional() })
+
+export const SupplierPaymentDetailSchema = z.object({
+  method: z.enum(['BANK_TRANSFER', 'AIRTEL_MONEY', 'TNM_MPAMBA']),
+  providerName: z.string().trim().min(1).max(100),
+  accountName: z.string().trim().min(1).max(200),
+  accountNumber: z.string().trim().min(5).max(40),
+})
+
+/**
+ * [P4-08] Paying an advance to a supplier (a form: the proof of payment travels with it as the file `evidence`, which is mandatory).
+ * The payment account and method say where the money left from; the supplier is a real supplier record.
+ */
+export const RecordAdvanceV2Schema = z.object({
+  supplierId: z.string().min(1, 'Choose the supplier.'),
+  amount: z.preprocess(numberFromForm, moneyInput()),
+  financialAccountId: z.string().min(1, 'Choose the payment account the money leaves from.'),
+  method: PaymentMethodSchema.refine((m) => m !== 'CHEQUE', 'Cheque payments are not supported yet.'),
+  paymentReference: z.string().trim().max(100).optional(),
+  purchaseOrderId: z.string().min(1).optional(),
+  evidenceKind: ExpensePaymentEvidenceKindSchema.default('BANK_SLIP'),
+  notes: z.string().trim().max(500).optional(),
+})
+export type RecordAdvanceV2Input = z.infer<typeof RecordAdvanceV2Schema>
+
+/**
+ * [P4-08] One itemised closing step of an advance: what was spent (optionally against an approved expense), what came back and to
+ * which payment account, and what is written off. A write-off needs High Rank and a reason.
+ */
+export const ReconcileAdvanceItemsSchema = z.object({
+  actualExpenditure: moneyInput({ allowZero: true }).optional(),
+  expenseId: z.string().min(1).optional(),
+  returnedAmount: moneyInput({ allowZero: true }).optional(),
+  returnAccountId: z.string().min(1).optional(),
+  returnReference: z.string().trim().max(100).optional(),
+  writtenOffAmount: moneyInput({ allowZero: true }).optional(),
+  writeOffReason: z.string().trim().max(500).optional(),
+  notes: z.string().trim().max(500).optional(),
+}).refine((v) => (v.actualExpenditure ?? 0) + (v.returnedAmount ?? 0) + (v.writtenOffAmount ?? 0) > 0, {
+  message: 'Enter an amount spent, returned or written off.',
+})
+export type ReconcileAdvanceItemsInput = z.infer<typeof ReconcileAdvanceItemsSchema>
+
+// ─────────────────────────────────────────────────────────────────────────────
+// [P5] Payroll payments, statutory remittances and staff loans
+// ─────────────────────────────────────────────────────────────────────────────
+
+/** An amount in kwacha with at most 2 decimal places, more than zero. Kept as text so no float touches it. */
+export const P5AmountSchema = z
+  .string()
+  .trim()
+  .regex(/^\d{1,10}(\.\d{1,2})?$/, 'Enter an amount with at most 2 decimal places.')
+  .refine((value) => Number(value) > 0, 'The amount must be more than zero.')
+
+const P5DaySchema = z
+  .string()
+  .regex(/^\d{4}-\d{2}-\d{2}$/, 'Enter the date as YYYY-MM-DD.')
+  .refine((day) => {
+    const date = new Date(`${day}T00:00:00.000Z`)
+    return !Number.isNaN(date.getTime()) && date.toISOString().slice(0, 10) === day
+  }, 'That date does not exist.')
+
+export const PayrollVoidSchema = z.object({ reason: z.string().trim().min(1, 'A reason is required.').max(500) })
+
+/** Multipart fields: `payslipIds` arrives as a JSON array in text, or is left out for every unpaid payslip. */
+export const CreatePayrollDisbursementSchema = z.object({
+  financialAccountId: z.string().min(1),
+  method: PaymentMethodSchema,
+  reference: z.string().trim().min(1, 'Enter the bank or mobile-money reference.').max(120),
+  note: z.string().trim().max(500).optional(),
+  payslipIds: z
+    .string()
+    .optional()
+    .transform((text, ctx) => {
+      if (!text) return undefined
+      try {
+        const parsed: unknown = JSON.parse(text)
+        if (Array.isArray(parsed) && parsed.every((x) => typeof x === 'string' && x.length > 0) && parsed.length <= 500) return parsed as string[]
+      } catch { /* falls through to the issue below */ }
+      ctx.addIssue({ code: 'custom', message: 'Choose the payslips from the list.' })
+      return z.NEVER
+    }),
+})
+
+export const ConfirmPayrollDisbursementSchema = z.object({
+  items: z
+    .array(z.object({
+      paymentId: z.string().min(1),
+      status: z.enum(['PAID', 'FAILED']),
+      reference: z.string().trim().max(120).optional(),
+    }))
+    .min(1).max(500),
+})
+
+export const ReturnPayslipPaymentSchema = z.object({ reason: z.string().trim().min(1, 'A reason is required.').max(500) })
+
+export const PayStatutoryRemittanceSchema = z.object({
+  amount: P5AmountSchema,
+  financialAccountId: z.string().min(1),
+  method: PaymentMethodSchema,
+  reference: z.string().trim().min(1, 'Enter the bank or mobile-money reference.').max(120),
+  paidAt: P5DaySchema.optional(),
+})
+
+export const StatutoryRemittanceListQuerySchema = z.object({
+  status: z.enum(['DUE', 'PARTIAL', 'PAID', 'OVERDUE', 'CANCELLED']).optional(),
+  kind: z.enum(['PAYE', 'PENSION_EMPLOYEE', 'PENSION_EMPLOYER', 'OTHER']).optional(),
+  year: z.coerce.number().int().min(2000).max(2100).optional(),
+})
+
+export const DisburseStaffLoanSchema = z.object({
+  financialAccountId: z.string().min(1),
+  method: PaymentMethodSchema,
+  reference: z.string().trim().min(1, 'Enter the bank or mobile-money reference.').max(120),
+  paidAt: P5DaySchema.optional(),
+})
+
+export const RecordStaffLoanRepaymentSchema = DisburseStaffLoanSchema.extend({ amount: P5AmountSchema })
+
+export const WriteOffStaffLoanSchema = z.object({ reason: z.string().trim().min(1, 'A reason is required.').max(500) })
+
+export const EmployerCostsSchema = z.object({
+  employerPensionPercent: z.number().min(0).max(100),
+})
+
+export const RecordFineDeductionConsentSchema = z.object({
+  fineId: z.string().min(1),
+  maxAmount: P5AmountSchema,
+  consentedAt: P5DaySchema,
+})
+
+export const FineDeductionConsentListQuerySchema = z.object({
+  status: z.enum(['REQUESTED', 'APPROVED', 'REVOKED', 'USED']).optional(),
+})
 

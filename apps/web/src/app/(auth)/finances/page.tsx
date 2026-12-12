@@ -61,10 +61,13 @@ import { Alert, AlertTitle, AlertDescription } from '@/components/ui/alert'
 import { ScholarshipTab }        from '@/components/finances/ScholarshipTab'
 import { ReportsExportPanel }    from '@/components/finances/ReportsExportPanel'
 import { LibraryFinesTab }       from '@/components/finances/LibraryFinesTab'
+import { CreditsRefundsTab }     from '@/components/finances/CreditsRefundsTab' // [P3]
+import { SponsorsTab }           from '@/components/finances/SponsorsTab' // [P3]
 import { ForecastPanel }         from '@/components/finances/ForecastPanel'
 import { AccountingLedgerTab }   from '@/components/finances/AccountingLedgerTab'
 import { DebtsLoansTab }         from '@/components/finances/DebtsLoansTab'
 import { ProcurementWorkspace, PROCUREMENT_TABS } from '@/components/finances/ProcurementWorkspace'
+import { SupplierInvoicesTab }   from '@/components/finances/SupplierInvoicesTab'
 import { formatMWK }             from '@shared/constants/malawi'
 import { Banknote, TrendingDown, TrendingUp, PieChart, TriangleAlert } from 'lucide-react'
 import { ModuleTabs }            from '@/components/shared/ModuleTabs'
@@ -89,11 +92,17 @@ type Tab =
   | 'procurement'
   // Moved here from Procurement's sub-tabs: the calendar half of the budget.
   | 'windows'
+  | 'credits' // [P3]
+  | 'sponsors' // [P3]
+  // [P4-06] Supplier invoices and the three-way match.
+  | 'supplierInvoices'
 
 /** Every ?tab= value this page knows. */
 const TAB_IDS: readonly Tab[] = [
   'invoices', 'expenses', 'payroll', 'budget', 'feeStructure', 'financeFeeStructure', 'bulkInvoiceGenerator',
-  'scholarships', 'fines', 'reports', 'forecast', 'ledger', 'debts', 'procurement', 'windows',
+  'scholarships', 'fines', 'reports', 'forecast', 'ledger', 'debts', 'procurement', 'windows', 'supplierInvoices',
+  'credits', // [P3]
+  'sponsors', // [P3]
 ]
 
 type GroupId =
@@ -203,6 +212,8 @@ function FinancesContent() {
         { id: 'bulkInvoiceGenerator', label: 'Bulk generator',  show: shows('invoice.bulkGenerate', wasFinance) },
         { id: 'scholarships',         label: 'Scholarships',    show: shows('scholarship.view', wasFinance) },
         { id: 'fines',                label: 'Library fines',   show: shows('libraryFine.list', wasFinance) },
+        { id: 'credits',              label: 'Credits & refunds', show: !isStudent && shows('refund.view', wasFinance) }, // [P3]
+        { id: 'sponsors',             label: 'Sponsors',        show: !isStudent && shows('sponsor.view', wasFinance) }, // [P3]
       ],
     },
     {
@@ -217,6 +228,7 @@ function FinancesContent() {
       id: 'spending', label: 'Spending', leaves: [
         { id: 'expenses', label: 'Expenses',       show: shows('expense.view', wasFinanceOrHighRank) },
         { id: 'debts',    label: 'Debts and loans',  show: shows('expense.view', wasFinance) },
+        { id: 'supplierInvoices', label: 'Supplier invoices', show: shows('supplierInvoice.view', wasFinanceOrHighRank) },
       ],
     },
     {
@@ -397,6 +409,7 @@ function FinancesContent() {
       {/* Tab content */}
       {currentLeaf === 'invoices'     && <InvoicesTab      academicYear={YEAR} term={TERM} />}
       {currentLeaf === 'expenses'     && <ExpensesTab      academicYear={YEAR} term={TERM} />}
+      {currentLeaf === 'supplierInvoices' && <SupplierInvoicesTab />}
       {/* [PRODUCTION FIX] PayrollTab now mounts the full Payroll workspace
          (Runs & Approvals / Salary Structure & Allowances / My Pay /
          Financial Insights & Trends / PAYE & Pension Settings — see
@@ -422,6 +435,8 @@ function FinancesContent() {
       {currentLeaf === 'bulkInvoiceGenerator' && <BulkInvoiceGenerator key={`${YEAR}-${TERM}`} />}
       {currentLeaf === 'scholarships' && <ScholarshipTab   academicYear={YEAR} />}
       {currentLeaf === 'fines'        && <LibraryFinesTab />}
+      {currentLeaf === 'credits'      && <CreditsRefundsTab />} {/* [P3] */}
+      {currentLeaf === 'sponsors'     && <SponsorsTab />} {/* [P3] */}
       {currentLeaf === 'forecast'     && <ForecastPanel key={`${YEAR}-${TERM}`} />}
       {currentLeaf === 'debts'        && <DebtsLoansTab />}
       {currentLeaf === 'ledger'       && <AccountingLedgerTab key={`${YEAR}-${TERM}`} />}
@@ -459,4 +474,4 @@ function SummaryCard({
       </div>
     </div>
   )
-}
+}

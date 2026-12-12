@@ -24,6 +24,7 @@ vi.mock('@/hooks/useFinances', () => ({
   }),
   useCreateExpense: h.idle, useUploadExpenseReceipt: h.idle, useViewExpenseReceipt: h.idle, useRejectExpense: h.idle,
   useApproveExpense: () => ({ mutate: h.approve, isPending: false }),
+  useBudgetVsActual: () => ({ data: [] }),
 }))
 vi.mock('@/hooks/usePermissions', () => ({
   usePermissions: () => ({ can: () => true }),
@@ -84,6 +85,15 @@ describe('approving an expense that no budget covers', () => {
     render(<ExpensesTab academicYear="2026/2027" term={1} />)
     approveAndRefuse('NO_BUDGET')
     expect(dialog()).toBeNull()
+  })
+
+  it('also offers it when the budget line is too low, with its own wording [P4-01]', () => {
+    render(<ExpensesTab academicYear="2026/2027" term={1} />)
+    approveAndRefuse('INSUFFICIENT_BUDGET')
+    expect(screen.queryByText('Approve over budget?')).not.toBeNull()
+    fireEvent.change(screen.getByLabelText('Reason'), { target: { value: 'Urgent' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Approve over budget' }))
+    expect(h.approve.mock.calls[1]![0]).toEqual({ expenseId: 'e1', paidImmediately: true, budgetOverrideReason: 'Urgent' })
   })
 
   it('offers it for no other refusal', () => {

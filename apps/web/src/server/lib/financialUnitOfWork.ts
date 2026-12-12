@@ -50,6 +50,20 @@ export type FinancialErrorCode =
   | 'NOT_CONFIGURED'
   // [P2-05] The date is in a financial period that takes no new postings.
   | 'PERIOD_CLOSED'
+  // [P3] Receivables: payments, credits, refunds, sponsors.
+  | 'DUPLICATE_REFERENCE'
+  | 'POSSIBLE_DUPLICATE'
+  | 'OVERPAYMENT_CONFIRMATION_REQUIRED'
+  | 'ACCOUNT_INCOMPATIBLE'
+  | 'ACCOUNT_INACTIVE'
+  | 'EVIDENCE_REQUIRED'
+  | 'OVER_LIMIT'
+  | 'DUPLICATE_LINE'
+  | 'UNBALANCED'
+  // [P4] Spending. New codes are added in this one block.
+  | 'EVIDENCE_MISSING'
+  // [P6-02] Taking a fine payment uses ACCOUNT_INCOMPATIBLE, ACCOUNT_INACTIVE, DUPLICATE_REFERENCE and EVIDENCE_REQUIRED too;
+  // they are the same codes P3 declares above, so they are not declared twice.
 
 /** A money rule was broken. The message is written to be shown to the person; `code` is for the program. */
 export class FinancialError extends Error {

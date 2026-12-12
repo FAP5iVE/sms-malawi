@@ -399,6 +399,17 @@ export interface ApiInvoice {
   balance: number
   status: string
   dueDate: string
+  /** [P3-01] Where the invoice stands in the ledger. NOT_POSTED = raised before the accrual posting existed. */
+  recognitionStatus?: 'NOT_POSTED' | 'POSTED' | 'DEFERRED'
+  /** [P3-01] The day the fees become revenue (YYYY-MM-DD at midnight UTC), when recognition is by term start. */
+  recognitionDate?: string | null
+  /** [P3-04] Credit from the student's account used on this invoice. */
+  creditApplied?: number
+  /** [P3-06] */
+  voidedAt?: string | null
+  voidReason?: string | null
+  /** [P3-06] Staff only: void or credit-note requests waiting for approval. */
+  pendingAdjustments?: Array<{ id: string; kind: 'VOID' | 'CREDIT_NOTE'; amount?: number | null; requestedByUid: string; requestedAt: string; reason: string }>
   payments?: ApiPayment[]
   /** Joined from Invoice.student — R9: replaces the raw studentId truncation the UI previously showed. */
   student?: { firstName: string; lastName: string }
@@ -419,6 +430,46 @@ export interface ApiStudentCredit {
   reason: string | null
   createdAt: string
   lastAppliedAt: string | null
+  /** [P3-04] OPEN while there is money left; the other states only appear with finance.v2.receivables. */
+  status?: 'OPEN' | 'EXHAUSTED' | 'REFUNDED' | 'REVERSED'
+  refundedAmount?: number
+}
+
+// [P3-10] What a student sees of their own refunds.
+export interface ApiStudentRefund {
+  id: string
+  refundNumber: string
+  amount: number
+  method: string
+  status: ApiRefundStatus
+  requestedAt: string
+  approvedAt: string | null
+  paidAt: string | null
+}
+
+// [P3-07] A refund of student credit: requested, approved by someone else, then paid by someone who did not approve.
+export type ApiRefundStatus = 'REQUESTED' | 'APPROVED' | 'PAID' | 'REJECTED' | 'CANCELLED'
+export interface ApiRefund {
+  id: string
+  refundNumber: string
+  studentId: string
+  studentName: string
+  source: 'CREDIT' | 'PAYMENT_REVERSAL'
+  studentCreditId: string | null
+  amount: number
+  method: string
+  financialAccountId: string
+  financialAccountName: string
+  reference: string | null
+  reason: string
+  status: ApiRefundStatus
+  requestedByUid: string
+  requestedAt: string
+  approvedByUid: string | null
+  approvedAt: string | null
+  paidByUid: string | null
+  paidAt: string | null
+  decisionNotes: string | null
 }
 
 // [PRODUCTION FIX] Was declared ad hoc inside useFinances.ts with none
@@ -441,6 +492,8 @@ export interface ApiFeeStructure {
   academicYear: string
   term: number | null
   isActive: boolean
+  /** [P3-02] The posting-map key the fee's income goes to; null = the key of its category. */
+  revenueMappingKey?: string | null
 }
 
 // [NEW] A student's opt-in to an OPTIONAL fee type for a given academic
@@ -481,6 +534,12 @@ export interface ApiBulkInvoiceStudentResult {
   advanceCreditConsumed?: number
   priorArrears?: number
   lineItemCount?: number
+  /** [P3-01] Fees before any discount. */
+  billed?: number
+  /** [P3-08] The part of the discount a sponsor pays. */
+  sponsorFunded?: number
+  /** [P3-01] DEFERRED: recognised as revenue when the term starts. POSTED: recognised now. Absent while receivables v2 is off. */
+  recognition?: 'POSTED' | 'DEFERRED'
   error?: string
 }
 
@@ -555,7 +614,18 @@ export interface ApiPayment {
   /** Staff-only: who recorded the payment (GET /finances/balance/:id as staff). */
   recordedByName?: string | null
   /** Which fee line(s) this payment was applied to. */
-  allocations?: { id: string; amount: number; lineItem?: { feeName: string } }[]
+  allocations?: { id: string; amount: number; appliedAmount?: number | null; excessAmount?: number | null; lineItem?: { feeName: string } }[]
+  /** [P3-03] Payment v2 fields; absent on payments recorded before. */
+  paymentNumber?: string | null
+  financialAccountId?: string | null
+  creditAmount?: number
+  payerName?: string | null
+  status?: 'RECORDED' | 'REVERSED'
+  verificationStatus?: 'UNVERIFIED' | 'MATCHED' | 'DISPUTED'
+  /** [P3-06] Staff only: a reversal request waiting for approval. */
+  pendingReversal?: { id: string; requestedByUid: string; requestedAt: string; reason: string } | null
+  reversedAt?: string | null
+  reversalReason?: string | null
 }
 
 export interface ApiExpense {
@@ -574,6 +644,31 @@ export interface ApiExpense {
    *  approval (paid immediately) or later via PATCH .../mark-paid. */
   paidAt?: string | null
   paidByUid?: string | null
+  // [P4-02/03] Budget line, supplier, emergency purchase and payment progress. Money fields may arrive as text.
+  budgetId?: string | null
+  supplierId?: string | null
+  payeeName?: string | null
+  emergency?: boolean
+  paymentStatus?: 'UNPAID' | 'PARTIALLY_PAID' | 'PAID'
+  paidTotal?: number | string
+  heldTotal?: number | string
+}
+
+/** [P4-03] A payment voucher (GET /finances/expense-payments, GET /finances/expenses/:id/payments). */
+export interface ApiExpensePayment {
+  id: string
+  voucherNumber: string
+  payeeName: string
+  amount: number | string
+  method: string
+  financialAccountId: string
+  reference: string | null
+  paidAt: string
+  status: 'PENDING_APPROVAL' | 'RECORDED' | 'REJECTED' | 'REVERSED'
+  preparedByUid: string
+  approvedByUid: string | null
+  decisionReason: string | null
+  allocations: Array<{ expenseId: string; amount: number | string }>
 }
 
 /** GET /finances/debts */
@@ -627,6 +722,18 @@ export interface ApiPayrollRun {
   approvedByUid?: string
   approvedAt?: string
   completedAt?: string
+  /** [P5-02] Which version of the month this run is (a voided run is followed by a new version). */
+  version?: number
+  /** [P5-03] An open rollback request, and how the last one ended. */
+  rollbackRequestedByUid?: string | null
+  rollbackRequestedAt?: string | null
+  rollbackRequestReason?: string | null
+  rollbackDecision?: 'APPROVED' | 'REJECTED' | null
+  rollbackDecidedAt?: string | null
+  /** [P5-01] Employer pension, a stored component total (text). */
+  totalPensionEmployer?: number | string
+  /** [P5-07] Loans repaid through this run (a stored component total, text). */
+  totalLoanDeduction?: number | string
   payslips?: ApiPayslip[]
   /** Present on GET /payroll (payrollService.getPayrollHistory), absent on workflow-action responses. */
   _count?: { payslips: number }
@@ -701,6 +808,10 @@ export interface ApiPayslip {
   loanDeduction: number
   /** Pay withheld for half-paid or unpaid leave that month. grossSalary is already net of it. */
   leaveDeduction?: number
+  /** [P5] Employer pension, fine taken from salary, and the stored PDF key (null until the PDF is made). Decimal columns arrive as text. */
+  employerPension?: number | string
+  fineDeduction?: number | string
+  payslipKey?: string | null
   netSalary: number
   payslipUrl?: string // signed URL from R2
   /** Present on GET /payroll/my-payslips (payrollService.getStaffPayslips's
@@ -754,8 +865,15 @@ export interface ApiSalaryStructure {
   allowances:           ApiPayrollAllowance[]
 }
 
+/** [P6-01] SM-12. */
+export type ApiLibraryFineStatus = 'PENDING' | 'PARTIALLY_PAID' | 'PAID' | 'WAIVED' | 'CANCELLED'
+
 export interface ApiLibraryFine {
   id: string
+  /** [P6-01] "LFN-2027-0001". Null only on a fine written by an older version of the app. */
+  fineNumber: string | null
+  /** [P6-01] Sum of the payments that are not reversed. */
+  amountPaid: number
   studentId: string | null
   staffId?: string | null
   bookTitle: string
@@ -763,12 +881,17 @@ export interface ApiLibraryFine {
   reason: string
   /** Why it was raised: overdue days, a damaged or lost copy, or a manual fine. */
   kind: 'LATE' | 'DAMAGED' | 'LOST' | 'OTHER'
-  status: 'PENDING' | 'PAID' | 'WAIVED'
+  status: ApiLibraryFineStatus
   createdAt: string
   paidAt?: string
   waivedAt?: string
   /** Joined from Student by studentId — R10: LibraryFine has no Prisma relation to Student. */
   student?: { firstName: string; lastName: string }
+  /** [P6-02] Who owes it: a student or a staff member. */
+  payerType?: 'STUDENT' | 'STAFF'
+  borrowerName?: string | null
+  /** [P6-02] True on a staff fine owed by the signed-in user: they cannot take the payment (SoD-07). */
+  isOwnFine?: boolean
 }
 
 /** R12 — matches libraryWorkflowService.ts's ResourceRecommendation shape.
@@ -800,11 +923,18 @@ export interface ApiFineWaiverRequest {
   requestedByUid: string
   reason: string
   amount: number
-  status: 'PENDING' | 'APPROVED' | 'REJECTED'
+  status: 'PENDING' | 'APPROVED' | 'REJECTED' | 'WITHDRAWN'
   reviewedByUid?: string
   reviewNotes?: string
   reviewedAt?: string
   createdAt: string
+  /** [P6-03] 'CANCEL' asks for a fine raised in error to be cancelled; 'WAIVER' clears what is still owed. */
+  requestKind?: 'WAIVER' | 'CANCEL'
+  /** [P6-03] What the approval cleared (what was still owed when it was decided). */
+  approvedAmount?: number | null
+  /** [P6-03] What has been paid on the fine so far and what is still owed now (what an approval would clear). */
+  fineAmountPaid?: number
+  outstandingNow?: number
   /** Added for reviewers: who owes the fine, for which book, and why it was raised. */
   borrowerName?: string
   bookTitle?: string
@@ -846,17 +976,66 @@ export interface ApiMyBorrowings {
 /** One of the signed-in person's own library fines (GET /library/my/fines). */
 export interface ApiMyFine {
   id: string
+  fineNumber: string | null
+  amountPaid: number
   bookTitle: string
   kind: ApiLibraryFineKind
   amount: number
   reason: string
-  status: 'PENDING' | 'PAID' | 'WAIVED'
+  status: ApiLibraryFineStatus
   borrowingId: string | null
   createdAt: string
-  /** When it was paid or waived; null while pending. */
+  /** When it was paid, waived or cancelled; null while money is still owed. */
   settledAt: string | null
   /** The latest waiver request on this fine, if any. */
-  waiver: { id: string; status: 'PENDING' | 'APPROVED' | 'REJECTED'; reason: string; reviewNotes: string | null; createdAt: string } | null
+  waiver: { id: string; status: 'PENDING' | 'APPROVED' | 'REJECTED' | 'WITHDRAWN'; requestKind?: 'WAIVER' | 'CANCEL'; requestedByMe?: boolean; reason: string; reviewNotes: string | null; createdAt: string } | null
+}
+
+/** [P6-04] A receipt that paid part or all of one of the person's fines (GET /library/fines/mine). */
+export interface ApiMyFinePayment {
+  id: string; paymentNumber: string; amount: number; method: string; paidAt: string; accountName: string
+  status: 'RECORDED' | 'REVERSED'
+}
+/** [P6-04] An account Finance has flagged to take fines. Only the masked number is ever sent. */
+export interface ApiHowToPayAccount {
+  id: string; displayName: string; providerName: string | null; accountNumberMasked: string | null; supportedMethods: string[]
+}
+/** [P6-04] "My library fines": the fines with their receipts, what is owed, and, while something is owed, how to pay. */
+export interface ApiMyFinesOverview {
+  finesV2: boolean
+  owed: number
+  fines: Array<ApiMyFine & { payments: ApiMyFinePayment[] }>
+  howToPay: { instructions: string; allowPartial: boolean; accounts: ApiHowToPayAccount[] } | null
+}
+
+/** [P6-04] HR's view of what a staff member still owes the library (GET /finances/library-fines/staff-clearance/:staffId). */
+export interface ApiStaffFineClearance {
+  staffId: string; staffName: string; cleared: boolean; totalOutstanding: number
+  openFines: Array<{
+    id: string; fineNumber: string | null; bookTitle: string; kind: ApiLibraryFineKind; amount: number; amountPaid: number
+    outstanding: number; status: ApiLibraryFineStatus; createdAt: string; requestPending: 'WAIVER' | 'CANCEL' | null
+  }>
+}
+
+/** [P6-04] The fine reports (GET /finances/library-fines/reports). */
+export interface ApiFineReportRow { key: string; label: string; count: number; amount: number }
+export interface ApiFineReports {
+  asOf: string
+  period: { from: string | null; to: string | null }
+  ageing: {
+    buckets: ApiFineReportRow[]; booked: number; unbooked: number; unbookedCount: number
+    ledgerAccountCode: string; ledgerBalance: number | null; difference: number | null
+  }
+  collected: { total: number; byAccount: ApiFineReportRow[]; byMethod: ApiFineReportRow[]; byPayerType: ApiFineReportRow[] }
+  waived: {
+    total: number
+    rows: Array<{ id: string; fineNumber: string | null; borrowerName: string | null; bookTitle: string; amount: number; reason: string; approvedBy: string | null; approvedAt: string | null; requestedBy: string | null }>
+  }
+  outstandingByStaff: Array<{ staffId: string; staffName: string; openFines: number; outstanding: number }>
+  oversight: Array<{
+    id: string; fineNumber: string | null; borrowerName: string | null; bookTitle: string; amount: number; status: string
+    createdAt: string; assessedBy: string | null; collectedBy: string[]; approvedBy: string[]
+  }>
 }
 
 export interface ApiFinanceSummary {
@@ -880,6 +1059,13 @@ export interface ApiScholarship {
   sponsorName?: string | null
   /** Joined from Scholarship.student — R9: replaces the raw studentId truncation the UI previously showed. */
   student?: { firstName: string; lastName: string }
+  // [P3-08] Approval and funding. Awards from before are APPROVED and paid for by the school.
+  fundingType?: 'SCHOOL' | 'SPONSOR'
+  sponsorId?: string | null
+  approvalStatus?: 'DRAFT' | 'PENDING' | 'APPROVED' | 'REJECTED'
+  createdByUid?: string | null
+  decisionNotes?: string | null
+  agreementFileName?: string | null
 }
 export interface ApiExam {
   id: string
@@ -1419,6 +1605,12 @@ export interface ApiAssetAdvance {
   createdAt: string
   updatedAt: string
   assetRequest?: { title: string; department?: string }
+  // [P4-08] Advances paid from a payment account (version 2). Money fields may arrive as text.
+  financialAccountId?: string | null
+  supplierId?: string | null
+  expendedTotal?: number | string
+  returnedTotal?: number | string
+  writtenOffTotal?: number | string
 }
 
 export interface ApiDigitalResource {
@@ -2100,4 +2292,93 @@ export interface ApiPlacementAnalytics {
   rejectedCount:         number
   genderBreakdown:       { male: number; female: number }   // among CONFIRMED placements
   topUniversities:       Array<{ universityId: string; universityName: string; count: number }>
+}
+
+// [P3-08] Sponsors: who pays for some awards, what they owe, what they sent in advance.
+export interface ApiSponsor {
+  id: string
+  name: string
+  type: 'GOVERNMENT_BURSARY' | 'NGO' | 'CHURCH' | 'EMPLOYER' | 'FAMILY' | 'SCHOOL' | 'OTHER'
+  contactName: string | null
+  contactPhone: string | null
+  contactEmail: string | null
+  notes: string | null
+  isActive: boolean
+  outstanding: number
+  heldInAdvance: number
+}
+export interface ApiSponsorCharge {
+  id: string
+  invoiceId: string
+  invoiceNumber: string
+  academicYear: string
+  term: number
+  studentName: string
+  registrationNo: string
+  amount: number
+  paidAmount: number
+  status: 'OPEN' | 'PARTIAL' | 'PAID' | 'VOID'
+  createdAt: string
+}
+export interface ApiSponsorPayment {
+  id: string
+  paymentNumber: string
+  amount: number
+  allocatedAmount: number
+  /** [P3-F3] Advance given back to the sponsor. */
+  refundedAmount: number
+  method: string
+  accountName: string
+  reference: string | null
+  paidAt: string
+  notes: string | null
+}
+
+// [P3-F3] A sponsor's advance being given back.
+export interface ApiSponsorRefund {
+  id: string
+  refundNumber: string
+  sponsorId: string
+  sponsorName: string
+  sponsorPaymentId: string
+  paymentNumber: string
+  amount: number
+  method: string
+  financialAccountId: string
+  financialAccountName: string
+  reference: string | null
+  reason: string
+  status: 'REQUESTED' | 'APPROVED' | 'PAID' | 'REJECTED' | 'CANCELLED'
+  requestedByUid: string
+  requestedAt: string
+  approvedByUid: string | null
+  approvedAt: string | null
+  paidByUid: string | null
+  paidAt: string | null
+  decisionNotes: string | null
+}
+export interface ApiSponsorStatement {
+  sponsor: Omit<ApiSponsor, 'outstanding' | 'heldInAdvance'>
+  outstanding: number
+  heldInAdvance: number
+  charges: ApiSponsorCharge[]
+  payments: ApiSponsorPayment[]
+}
+
+// [P3-09] An instalment plan on an invoice and how much of each instalment has been paid.
+export interface ApiInstallment {
+  id: string
+  dueDate: string
+  /** Decimals arrive as strings from the API. */
+  amount: number | string
+  paidAmount: number | string
+  paidAt: string | null
+  status: 'PENDING' | 'PAID' | 'OVERDUE' | 'PARTIAL'
+}
+export interface ApiInstallmentPlan {
+  id: string
+  invoiceId: string
+  frequency: 'MONTHLY' | 'TERM_WISE'
+  totalAmount: number | string
+  installments: ApiInstallment[]
 }

@@ -258,6 +258,13 @@ const fine = (id: string, status: string, o: { student?: string | null; staff?: 
   )
 }
 const fineEntry = (id: string): void => entry(`LIB-${tail8(id)}`, [['1000', 100, 0], ['4300', 0, 100]])
+// The defects below (a fine with no borrower, or one whose borrower does not exist) are what production could hold
+// before P6-01. The database now refuses them, so the rules are lifted for the planting on a migrated database.
+S.push(
+  `ALTER TABLE library_fines DROP CONSTRAINT IF EXISTS "library_fines_studentId_fkey"`,
+  `ALTER TABLE library_fines DROP CONSTRAINT IF EXISTS "library_fines_staffId_fkey"`,
+  `ALTER TABLE library_fines DROP CONSTRAINT IF EXISTS "library_fines_one_borrower_check"`,
+)
 S.push(
   `INSERT INTO staff_profiles (id, uid, "employeeNo", "firstName", "lastName", email, role, department, "jobTitle", "dateJoined", "updatedAt") VALUES ` +
   `('spone00001', 'uidone', 'E1', 'S', 'One', 's1@example.invalid', 'lower_rank', 'Gen', 'T', now(), now()), ` +

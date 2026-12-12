@@ -42,12 +42,42 @@ import 'server-only'
 import { prisma } from '@/lib/prisma'
 import * as auditService from '@/server/services/auditService'
 import * as budgetWindowService from '@/server/services/budgetWindowService'
+import { isFinanceV2 } from '@/server/services/settingsService'
 import {
   nextSequenceNumber,
   isUniqueConstraintError,
   SEQUENCE_MAX_ATTEMPTS,
 } from '@/server/lib/sequenceNumbers'
+import { add, mul, round2, toNumber, ZERO } from '@/lib/money'
 import type { UserRole } from '@shared/types/roles'
+
+/**
+ * [P4-05] (OP-12, X-34) The totals of a purchase order, worked out once, with decimal arithmetic and each line rounded to the
+ * ngwee: subtotal = Σ round(quantity × unit price), tax = Σ line tax, total = subtotal + tax, and every line's total. The order's
+ * total, its lines and its budget commitment all come from this, so they cannot disagree by a rounding crumb.
+ */
+export function computePurchaseOrderTotals(
+  lines: ReadonlyArray<{ description: string; quantityOrdered: number; unitPrice: number; tax?: number | undefined }>,
+): { subtotal: number; tax: number; total: number; lineTotals: number[] } {
+  if (lines.length === 0) throw Object.assign(new Error('A purchase order needs at least one line.'), { status: 400 })
+  let subtotal = ZERO
+  let tax = ZERO
+  const lineTotals: number[] = []
+  for (const l of lines) {
+    if (!(l.quantityOrdered > 0)) {
+      throw Object.assign(new Error(`Line "${l.description}": the quantity must be more than zero.`), { status: 400 })
+    }
+    if (!(l.unitPrice >= 0) || (l.tax !== undefined && !(l.tax >= 0))) {
+      throw Object.assign(new Error(`Line "${l.description}": the price and tax cannot be negative.`), { status: 400 })
+    }
+    const net = round2(mul(l.quantityOrdered, l.unitPrice))
+    const lineTax = round2(l.tax ?? 0)
+    subtotal = add(subtotal, net)
+    tax = add(tax, lineTax)
+    lineTotals.push(toNumber(add(net, lineTax)))
+  }
+  return { subtotal: toNumber(subtotal), tax: toNumber(tax), total: toNumber(add(subtotal, tax)), lineTotals }
+}
 
 // ─── REQUISITIONS ─────────────────────────────────────────
 
@@ -367,11 +397,10 @@ export async function cancelRequisition(id: string, actorUid: string, actorRole:
     where: { purchaseRequisitionId: id, status: { in: ['RESERVED', 'COMMITTED'] } },
   })
   const updated = await prisma.$transaction(async (tx) => {
-    if (activeCommitment)
-      await tx.budgetCommitment.update({
-        where: { id: activeCommitment.id },
-        data: { status: 'CANCELLED' },
-      })
+    // [P4-04] Give back what the reservation still holds, with the reason (X-29).
+    if (activeCommitment) {
+      await budgetWindowService.releaseCommitmentTx(tx, activeCommitment.id, 'Requisition cancelled', { uid: actorUid, role: actorRole })
+    }
     return tx.purchaseRequisition.update({ where: { id }, data: { status: 'CANCELLED' } })
   })
   await auditService.log({
@@ -806,13 +835,25 @@ export async function createPurchaseOrder(
     )
   }
 
-  const subtotal = poLines.reduce((s, l) => s + l.quantityOrdered * l.unitPrice, 0)
-  const tax = poLines.reduce((s, l) => s + (l.tax ?? 0), 0)
+  const { subtotal, tax, total, lineTotals } = computePurchaseOrderTotals(poLines)
 
   for (let attempt = 0; attempt < SEQUENCE_MAX_ATTEMPTS; attempt++) {
     const poNumber = await nextPoNumber()
     try {
       const po = await prisma.$transaction(async (tx) => {
+        // [P4-05] One purchase order per requisition (D-15, OQ-10, UQ-13): creators take turns on the requisition row, and a second
+        // live order is refused instead of re-pointing the first one's budget commitment (X-34).
+        await tx.$queryRaw`SELECT "id" FROM "purchase_requisitions" WHERE "id" = ${input.purchaseRequisitionId} FOR UPDATE`
+        const live = await tx.purchaseOrder.findFirst({
+          where: { purchaseRequisitionId: input.purchaseRequisitionId, status: { not: 'CANCELLED' } },
+          select: { poNumber: true },
+        })
+        if (live) {
+          throw Object.assign(
+            new Error(`This requisition already has purchase order ${live.poNumber}. Cancel it first if it must be replaced.`),
+            { status: 409 },
+          )
+        }
         const created = await tx.purchaseOrder.create({
           data: {
             poNumber,
@@ -825,10 +866,10 @@ export async function createPurchaseOrder(
               : undefined,
             subtotal,
             tax,
-            total: subtotal + tax,
+            total,
             createdByUid: actorUid,
             lines: {
-              create: poLines.map((l) => ({
+              create: poLines.map((l, i) => ({
                 purchaseRequisitionLineId: l.purchaseRequisitionLineId,
                 description: l.description,
                 classification: l.classification as never,
@@ -836,7 +877,7 @@ export async function createPurchaseOrder(
                 unitOfMeasure: l.unitOfMeasure,
                 unitPrice: l.unitPrice,
                 tax: l.tax,
-                lineTotal: l.quantityOrdered * l.unitPrice + (l.tax ?? 0),
+                lineTotal: lineTotals[i] ?? 0,
                 assetCategory: l.assetCategory as never,
               })),
             },
@@ -845,8 +886,13 @@ export async function createPurchaseOrder(
         })
         await tx.budgetCommitment.update({
           where: { id: commitment.id },
-          data: { purchaseOrderId: created.id, amount: subtotal + tax },
+          data: { purchaseOrderId: created.id },
         })
+        // [P4-04] The order total may differ from the reservation: a lower total gives the difference back; a higher one needs the
+        // extra to be available and High Rank's approval (A1-F7), instead of silently overwriting the amount.
+        await budgetWindowService.resizeCommitment(
+          tx, commitment.id, total, { allowExtra: actorRole === 'high_rank' },
+        )
         return created
       })
       await auditService.log({
@@ -859,6 +905,10 @@ export async function createPurchaseOrder(
       })
       return po
     } catch (err) {
+      // The database's own refusal of a second live order (UQ-13) is a conflict, not a clashing PO number to retry.
+      if (String((err as { message?: unknown } | null)?.message ?? '').includes('purchase_orders_requisition_active_key')) {
+        throw Object.assign(new Error('This requisition already has a purchase order.'), { status: 409 })
+      }
       if (!isUniqueConstraintError(err) || attempt === SEQUENCE_MAX_ATTEMPTS - 1) throw err
     }
   }
@@ -877,16 +927,26 @@ export async function approvePurchaseOrder(id: string, actorUid: string, actorRo
       status: 403,
     })
 
-  const commitment = await prisma.budgetCommitment.findFirst({
-    where: { purchaseOrderId: id, status: 'RESERVED' },
-  })
-
+  const strict = await isFinanceV2('expenses')
   const updated = await prisma.$transaction(async (tx) => {
-    if (commitment) await budgetWindowService.commitCommitment(tx, commitment.id)
-    return tx.purchaseOrder.update({
-      where: { id },
+    const commitment = await tx.budgetCommitment.findFirst({
+      where: { purchaseOrderId: id, status: 'RESERVED' },
+    })
+    // [P4-04] (X-29) While finance.v2.expenses is on, an order with no reservation is an error, not a silent skip.
+    if (!commitment && strict) {
+      throw Object.assign(
+        new Error('This purchase order has no budget reservation, so it cannot be approved. Cancel it and raise it from an approved requisition.'),
+        { status: 409 },
+      )
+    }
+    // A claim on the status it read: two approvals at once cannot both go through.
+    const claim = await tx.purchaseOrder.updateMany({
+      where: { id, status: { in: ['DRAFT', 'PENDING_APPROVAL'] } },
       data: { status: 'APPROVED', approvedByUid: actorUid, approvedAt: new Date() },
     })
+    if (claim.count !== 1) throw Object.assign(new Error('This purchase order has already been decided.'), { status: 409 })
+    if (commitment) await budgetWindowService.commitCommitment(tx, commitment.id)
+    return tx.purchaseOrder.findUniqueOrThrow({ where: { id } })
   })
   await auditService.log({
     action: 'procurement.purchaseOrder.approve',
@@ -927,11 +987,10 @@ export async function cancelPurchaseOrder(id: string, actorUid: string, actorRol
     where: { purchaseOrderId: id, status: { in: ['RESERVED', 'COMMITTED'] } },
   })
   const updated = await prisma.$transaction(async (tx) => {
-    if (commitment)
-      await tx.budgetCommitment.update({
-        where: { id: commitment.id },
-        data: { status: 'CANCELLED' },
-      })
+    // [P4-04] Give back what the commitment still holds, with the reason (X-29).
+    if (commitment) {
+      await budgetWindowService.releaseCommitmentTx(tx, commitment.id, 'Purchase order cancelled', { uid: actorUid, role: actorRole })
+    }
     return tx.purchaseOrder.update({ where: { id }, data: { status: 'CANCELLED' } })
   })
   await auditService.log({
@@ -940,6 +999,45 @@ export async function cancelPurchaseOrder(id: string, actorUid: string, actorRol
     entityId: id,
     actorUid,
     actorRole,
+  })
+  return updated
+}
+
+/**
+ * [P4-04] Close an order that has been received (fully or in part) and release what its commitment still holds (OP-11).
+ * CLOSED when nothing was left over, CLOSED_WITH_VARIANCE when money was given back or the order was only part received.
+ */
+export async function closePurchaseOrder(id: string, actorUid: string, actorRole: UserRole, reason?: string) {
+  const po = await prisma.purchaseOrder.findUnique({ where: { id } })
+  if (!po) throw Object.assign(new Error('Purchase order not found.'), { status: 404 })
+  if (po.status !== 'FULLY_RECEIVED' && po.status !== 'PARTIALLY_RECEIVED') {
+    throw Object.assign(new Error('Only an order that has been received (fully or in part) can be closed.'), { status: 409 })
+  }
+  if (po.status === 'PARTIALLY_RECEIVED' && !reason?.trim()) {
+    throw Object.assign(new Error('Give a reason for closing an order that was only part received.'), { status: 400 })
+  }
+  const commitment = await prisma.budgetCommitment.findFirst({
+    where: { purchaseOrderId: id, status: { in: ['RESERVED', 'COMMITTED'] } },
+  })
+  const updated = await prisma.$transaction(async (tx) => {
+    const released = commitment
+      ? await budgetWindowService.releaseCommitmentTx(tx, commitment.id, reason?.trim() || 'Purchase order closed', { uid: actorUid, role: actorRole })
+      : null
+    const variance = po.status === 'PARTIALLY_RECEIVED' || (released !== null && released.released > 0)
+    const claim = await tx.purchaseOrder.updateMany({
+      where: { id, status: po.status },
+      data: { status: variance ? 'CLOSED_WITH_VARIANCE' : 'CLOSED' },
+    })
+    if (claim.count !== 1) throw Object.assign(new Error('This purchase order was changed by someone else. Refresh and try again.'), { status: 409 })
+    return tx.purchaseOrder.findUniqueOrThrow({ where: { id } })
+  })
+  await auditService.log({
+    action: 'procurement.purchaseOrder.close',
+    entityType: 'PurchaseOrder',
+    entityId: id,
+    actorUid,
+    actorRole,
+    metadata: { context: { status: updated.status, reason: reason ?? null } },
   })
   return updated
 }

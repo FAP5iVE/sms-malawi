@@ -227,6 +227,9 @@ export const SETTING_KEYS = {
   // ── Finance — payroll
   FINANCE_PAYROLL_RUN_DAY:        'finance_payroll_run_day',
   FINANCE_PENSION_PERCENT:        'finance_pension_percent',
+  FINANCE_EMPLOYER_PENSION_PERCENT: 'finance_employer_pension_percent', // [P5-01] OQ-06: the only employer cost modelled
+  LIBRARY_FINES_STAFF_PAYROLL_DEDUCTION_ENABLED: 'library_fines_staff_payroll_deduction_enabled', // [P5-08] OFF (OQ-12, D-23)
+  LIBRARY_FINES_MAX_DEDUCTION_PERCENT_OF_NET: 'library_fines_max_deduction_percent_of_net',             // [P5-08]
   FINANCE_PAYE_BRACKETS:          'finance_paye_brackets',
   // [PRODUCTION FIX 2026-07-28] No interest rate concept existed anywhere
   // in the loan system at all — staff loans were effectively interest-free
@@ -262,6 +265,22 @@ export const SETTING_KEYS = {
   FINANCE_V2_PERMISSIONS:         'finance.v2.permissions',
   // Pending flag-change proposals: { [module]: FinanceV2Proposal }.
   FINANCE_V2_PROPOSALS:           'finance.v2.proposals',
+  // [P3] Receivables settings (Part 4 §3.1; D-01b). All three are changed on the Finance settings screen.
+  FINANCE_REVENUE_RECOGNITION_MODE: 'finance.revenueRecognitionMode',
+  FINANCE_PAYMENT_MAX_BACKDATE_DAYS: 'finance.payment.maxBackdateDays',
+  FINANCE_PAYMENT_MAX_AMOUNT:     'finance.payment.maxAmount',
+
+  // ── [P4] Expenses and procurement. New keys are added in this one block.
+  // An expense above this amount (MWK) needs its receipt or invoice before it can be approved (A1-F8, EV-A).
+  FINANCE_EXPENSE_EVIDENCE_THRESHOLD: 'finance.expense.evidenceThreshold',
+  // A payment voucher above this amount (MWK) waits for High Rank. 0 = every payment needs one approver (OQ-05, D-18).
+  FINANCE_EXPENSE_PAYMENT_APPROVAL_THRESHOLD: 'finance.expensePayment.approvalThreshold',
+  // Three-way match tolerances (percent) for supplier invoices: how far the invoiced quantity and price may differ from what was
+  // received and ordered before the invoice is DISPUTED instead of MATCHED.
+  PROCUREMENT_MATCH_QTY_TOLERANCE_PERCENT: 'procurement.match.qtyTolerancePercent',
+  PROCUREMENT_MATCH_PRICE_TOLERANCE_PERCENT: 'procurement.match.priceTolerancePercent',
+  // Advances to a supplier against one purchase order may total at most this percent of the order's value (A1-EV-B).
+  ASSETS_ADVANCE_MAX_PERCENT_OF_ORDER: 'assets.advance.maxPercentOfRequest',
 
   // ── Library
   LIBRARY_LOAN_PERIOD_STUDENT:    'library_loan_period_student',
@@ -271,6 +290,9 @@ export const SETTING_KEYS = {
   LIBRARY_FINE_PER_DAY:           'library_fine_per_day',
   LIBRARY_FINE_GRACE_DAYS:        'library_fine_grace_days',
   LIBRARY_REMINDER_DAYS_BEFORE:   'library_reminder_days_before',
+  // [P6-02] Finance may take a library fine in parts (SM-12), and what a borrower is told about how to pay.
+  LIBRARY_FINES_ALLOW_PARTIAL:    'library.fines.allowPartialPayment',
+  LIBRARY_FINES_PAY_INSTRUCTIONS: 'library.fines.payInstructions',
 
   // ── HR — leave entitlements (days per year)
   HR_MAX_CONCURRENT_LEAVE_PCT:    'hr_max_concurrent_leave_pct',
@@ -337,6 +359,10 @@ export type FinanceV2Module = keyof typeof FINANCE_V2_FLAG_KEYS
 
 /** Display order for the Feature rollout screen (matches Part 4 §1.8, then permissions). */
 export const FINANCE_V2_MODULES = Object.keys(FINANCE_V2_FLAG_KEYS) as FinanceV2Module[]
+
+/** [P3-01, D-01b] When an invoice's fees become revenue: at the term start (deferred until then) or when invoiced. */
+export const REVENUE_RECOGNITION_MODES = ['TERM_START', 'ON_INVOICE'] as const
+export type RevenueRecognitionMode = (typeof REVENUE_RECOGNITION_MODES)[number]
 
 /** One pending request to switch a module's flag on or off. */
 export interface FinanceV2Proposal {
@@ -446,10 +472,19 @@ export interface SettingValueMap {
   // ── Finance — payroll
   readonly [SETTING_KEYS.FINANCE_PAYROLL_RUN_DAY]:   number        // 1–28
   readonly [SETTING_KEYS.FINANCE_PENSION_PERCENT]:   number        // percentage
+  readonly [SETTING_KEYS.FINANCE_EMPLOYER_PENSION_PERCENT]: number // [P5-01] percentage of gross
+  readonly [SETTING_KEYS.LIBRARY_FINES_STAFF_PAYROLL_DEDUCTION_ENABLED]: boolean // [P5-08]
+  readonly [SETTING_KEYS.LIBRARY_FINES_MAX_DEDUCTION_PERCENT_OF_NET]: number     // [P5-08] percentage of net pay
   readonly [SETTING_KEYS.FINANCE_PAYE_BRACKETS]:     PayeBracket[]
   readonly [SETTING_KEYS.STAFF_LOAN_INTEREST_RATE]:  number // annual percentage
   readonly [SETTING_KEYS.RECEIPT_PREFIX]:            string
   readonly [SETTING_KEYS.FINANCE_FISCAL_YEAR_START_MONTH]: number // 1–12
+  // [P4] Expenses and procurement
+  readonly [SETTING_KEYS.FINANCE_EXPENSE_EVIDENCE_THRESHOLD]: number // MWK; an expense above it needs evidence
+  readonly [SETTING_KEYS.FINANCE_EXPENSE_PAYMENT_APPROVAL_THRESHOLD]: number // MWK; a payment above it needs approval
+  readonly [SETTING_KEYS.PROCUREMENT_MATCH_QTY_TOLERANCE_PERCENT]: number // %
+  readonly [SETTING_KEYS.PROCUREMENT_MATCH_PRICE_TOLERANCE_PERCENT]: number // %
+  readonly [SETTING_KEYS.ASSETS_ADVANCE_MAX_PERCENT_OF_ORDER]: number // %
 
   // ── Finance — v2 rollout flags
   readonly [SETTING_KEYS.FINANCE_V2_LEDGER_ENGINE]:     boolean
@@ -463,6 +498,10 @@ export interface SettingValueMap {
   readonly [SETTING_KEYS.FINANCE_V2_REPORTS]:           boolean
   readonly [SETTING_KEYS.FINANCE_V2_PERMISSIONS]:       boolean
   readonly [SETTING_KEYS.FINANCE_V2_PROPOSALS]:         FinanceV2Proposals
+  // [P3] Receivables settings
+  readonly [SETTING_KEYS.FINANCE_REVENUE_RECOGNITION_MODE]:  RevenueRecognitionMode
+  readonly [SETTING_KEYS.FINANCE_PAYMENT_MAX_BACKDATE_DAYS]: number   // days; a payment older than this needs High Rank
+  readonly [SETTING_KEYS.FINANCE_PAYMENT_MAX_AMOUNT]:        number   // MWK; the largest single payment the desk can record
 
   // ── Library
   readonly [SETTING_KEYS.LIBRARY_LOAN_PERIOD_STUDENT]:  number  // days
@@ -472,6 +511,8 @@ export interface SettingValueMap {
   readonly [SETTING_KEYS.LIBRARY_FINE_PER_DAY]:         number  // MWK
   readonly [SETTING_KEYS.LIBRARY_FINE_GRACE_DAYS]:      number
   readonly [SETTING_KEYS.LIBRARY_REMINDER_DAYS_BEFORE]: number
+  readonly [SETTING_KEYS.LIBRARY_FINES_ALLOW_PARTIAL]:  boolean
+  readonly [SETTING_KEYS.LIBRARY_FINES_PAY_INSTRUCTIONS]: string
 
   // ── HR
   readonly [SETTING_KEYS.HR_MAX_CONCURRENT_LEAVE_PCT]: number  // percent 0–100
@@ -890,6 +931,30 @@ export const SETTING_META: { readonly [K in SettingKey]: SettingMeta<K> } = {
     description: 'Employee pension contribution as a percentage of gross salary.',
     defaultValue: 5,
   },
+  // [P5-01] The employer's pension contribution, as a percentage of each staff member's gross pay. It is booked as an
+  // employer cost and owed to the pension body. Default 0: nothing is booked until Finance sets the rate (OQ-06).
+  [SETTING_KEYS.FINANCE_EMPLOYER_PENSION_PERCENT]: {
+    key: SETTING_KEYS.FINANCE_EMPLOYER_PENSION_PERCENT,
+    category: SETTING_CATEGORIES.FINANCE,
+    isPublic: false,
+    description: 'Employer pension contribution as a percentage of gross salary. 0 = none booked.',
+    defaultValue: 0,
+  },
+  // [P5-08] Salary deduction for library fines (D-23). The owner decided it stays OFF (OQ-12); nothing reads it while off.
+  [SETTING_KEYS.LIBRARY_FINES_STAFF_PAYROLL_DEDUCTION_ENABLED]: {
+    key: SETTING_KEYS.LIBRARY_FINES_STAFF_PAYROLL_DEDUCTION_ENABLED,
+    category: SETTING_CATEGORIES.FINANCE,
+    isPublic: false,
+    description: 'Allow a staff member\'s library fine to be taken from their salary, with their recorded consent and HR approval. Off.',
+    defaultValue: false,
+  },
+  [SETTING_KEYS.LIBRARY_FINES_MAX_DEDUCTION_PERCENT_OF_NET]: {
+    key: SETTING_KEYS.LIBRARY_FINES_MAX_DEDUCTION_PERCENT_OF_NET,
+    category: SETTING_CATEGORIES.FINANCE,
+    isPublic: false,
+    description: 'The most that library fines may take from one month\'s net pay, as a percentage of it.',
+    defaultValue: 10,
+  },
   [SETTING_KEYS.FINANCE_PAYE_BRACKETS]: {
     key: SETTING_KEYS.FINANCE_PAYE_BRACKETS,
     category: SETTING_CATEGORIES.FINANCE,
@@ -918,6 +983,44 @@ export const SETTING_META: { readonly [K in SettingKey]: SettingMeta<K> } = {
     isPublic: false,
     description: 'Month (1-12) the fiscal year starts in. Fixed once the first financial periods are generated.',
     defaultValue: 1,
+  },
+
+  // [P4] Expenses and procurement
+  [SETTING_KEYS.FINANCE_EXPENSE_EVIDENCE_THRESHOLD]: {
+    key: SETTING_KEYS.FINANCE_EXPENSE_EVIDENCE_THRESHOLD,
+    category: SETTING_CATEGORIES.FINANCE,
+    isPublic: false,
+    description: 'An expense above this amount (MWK) needs a receipt or supplier invoice attached before it can be approved. Applies while finance.v2.expenses is ON. Proposed default 50,000 (not yet confirmed by the owner).',
+    defaultValue: 50000,
+  },
+  [SETTING_KEYS.FINANCE_EXPENSE_PAYMENT_APPROVAL_THRESHOLD]: {
+    key: SETTING_KEYS.FINANCE_EXPENSE_PAYMENT_APPROVAL_THRESHOLD,
+    category: SETTING_CATEGORIES.FINANCE,
+    isPublic: false,
+    description: 'A payment voucher above this amount (MWK) waits for High Rank to approve it before money is booked as paid; the person who prepared it cannot approve it. 0 means every payment needs one approver (the owner\'s answer to OQ-05); a higher number lets small payments through and is how a second-approval limit can be added later (D-18). Applies while finance.v2.expenses is ON.',
+    defaultValue: 0,
+  },
+  [SETTING_KEYS.PROCUREMENT_MATCH_QTY_TOLERANCE_PERCENT]: {
+    key: SETTING_KEYS.PROCUREMENT_MATCH_QTY_TOLERANCE_PERCENT,
+    category: SETTING_CATEGORIES.FINANCE,
+    isPublic: false,
+    description: 'How many percent the quantity on a supplier invoice may exceed what was received and accepted (and not yet invoiced) before the invoice is DISPUTED. Proposed default 0 (strict); the owner has not given a figure.',
+    defaultValue: 0,
+  },
+  [SETTING_KEYS.PROCUREMENT_MATCH_PRICE_TOLERANCE_PERCENT]: {
+    key: SETTING_KEYS.PROCUREMENT_MATCH_PRICE_TOLERANCE_PERCENT,
+    category: SETTING_CATEGORIES.FINANCE,
+    isPublic: false,
+    description: 'How many percent the unit price on a supplier invoice may differ from the price on the purchase order before the invoice is DISPUTED. Proposed default 0 (strict); the owner has not given a figure.',
+    defaultValue: 0,
+  },
+
+  [SETTING_KEYS.ASSETS_ADVANCE_MAX_PERCENT_OF_ORDER]: {
+    key: SETTING_KEYS.ASSETS_ADVANCE_MAX_PERCENT_OF_ORDER,
+    category: SETTING_CATEGORIES.FINANCE,
+    isPublic: false,
+    description: 'Advances paid to a supplier against one purchase order may add up to at most this percent of the order\'s value. Proposed default 100 (the whole order); the owner has not given a figure. Advances not tied to an order have no cap.',
+    defaultValue: 100,
   },
 
   [SETTING_KEYS.FINANCE_V2_LEDGER_ENGINE]: {
@@ -998,6 +1101,29 @@ export const SETTING_META: { readonly [K in SettingKey]: SettingMeta<K> } = {
     defaultValue: {},
   },
 
+  // [P3] Receivables settings
+  [SETTING_KEYS.FINANCE_REVENUE_RECOGNITION_MODE]: {
+    key: SETTING_KEYS.FINANCE_REVENUE_RECOGNITION_MODE,
+    category: SETTING_CATEGORIES.FINANCE,
+    isPublic: false,
+    description: 'When invoiced fees become revenue: TERM_START (deferred income until the term starts, default) or ON_INVOICE.',
+    defaultValue: 'TERM_START',
+  },
+  [SETTING_KEYS.FINANCE_PAYMENT_MAX_BACKDATE_DAYS]: {
+    key: SETTING_KEYS.FINANCE_PAYMENT_MAX_BACKDATE_DAYS,
+    category: SETTING_CATEGORIES.FINANCE,
+    isPublic: false,
+    description: 'How many days back a payment date may be set. A payment older than this needs a High Rank decision.',
+    defaultValue: 30,
+  },
+  [SETTING_KEYS.FINANCE_PAYMENT_MAX_AMOUNT]: {
+    key: SETTING_KEYS.FINANCE_PAYMENT_MAX_AMOUNT,
+    category: SETTING_CATEGORIES.FINANCE,
+    isPublic: false,
+    description: 'The largest single payment (MWK) the fees desk can record. Guards against a mistyped amount.',
+    defaultValue: 100000000,
+  },
+
   // ── Library
   [SETTING_KEYS.LIBRARY_LOAN_PERIOD_STUDENT]: {
     key: SETTING_KEYS.LIBRARY_LOAN_PERIOD_STUDENT,
@@ -1047,6 +1173,20 @@ export const SETTING_META: { readonly [K in SettingKey]: SettingMeta<K> } = {
     isPublic: false,
     description: 'Days before due date to send the borrower a return reminder notification.',
     defaultValue: 2,
+  },
+  [SETTING_KEYS.LIBRARY_FINES_ALLOW_PARTIAL]: {
+    key: SETTING_KEYS.LIBRARY_FINES_ALLOW_PARTIAL,
+    category: SETTING_CATEGORIES.LIBRARY,
+    isPublic: false,
+    description: 'Let Finance take a library fine in more than one payment. Off: a fine is paid in full, once.',
+    defaultValue: false,
+  },
+  [SETTING_KEYS.LIBRARY_FINES_PAY_INSTRUCTIONS]: {
+    key: SETTING_KEYS.LIBRARY_FINES_PAY_INSTRUCTIONS,
+    category: SETTING_CATEGORIES.LIBRARY,
+    isPublic: false,
+    description: 'Shown to a borrower with a library fine: where and when to pay at the Finance office.',
+    defaultValue: '',
   },
 
   // ── HR

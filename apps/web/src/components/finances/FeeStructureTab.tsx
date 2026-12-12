@@ -38,6 +38,7 @@ import {
 } from '@shared/constants/malawi'
 import type { ApiFeeStructure } from '@shared/types/api'
 import type { CreateFeeStructureInput } from '@shared/schemas/finance'
+import { ACCOUNT_MAPPING_KEYS, ACCOUNT_MAPPING_RULES } from '@shared/constants/chartOfAccounts'
 import { Plus, Loader2, Globe, Pencil, Archive, ArchiveRestore, Wallet } from 'lucide-react'
 import { Modal, MODAL_BTN_PRIMARY, MODAL_BTN_SECONDARY } from '@/components/shared/Modal'
 import { chipClass } from '@/lib/hills/chip'
@@ -48,6 +49,12 @@ import { chipClass } from '@/lib/hills/chip'
 // colour with an opacity modifier can silently fail to adapt in dark
 // mode; this app's shared badges avoid that entirely).
 // ─────────────────────────────────────────────────────────────────────────
+
+// [P3-02] The revenue accounts a fee may post to. The key is a name in the posting map, not an account code: where the key
+// points is set under Settings, Finance, Chart of accounts.
+const FEE_REVENUE_KEY_OPTIONS = ACCOUNT_MAPPING_KEYS
+  .filter((k) => k.startsWith('REVENUE.FEE.'))
+  .map((k) => ({ value: k as string, label: ACCOUNT_MAPPING_RULES[k].label }))
 
 const CATEGORY_TONE: Record<string, string> = {
   TUITION:   'text-status-info',
@@ -343,6 +350,8 @@ function FeeFormModal({
   const [description, setDescription] = useState(editing?.description ?? '')
   const [classId, setClassId] = useState(editing?.classId ?? '')
   const [term, setTerm] = useState(editing?.term ? String(editing.term) : '')
+  // [P3-02] '' = the account of the category (the default).
+  const [revenueKey, setRevenueKey] = useState(editing?.revenueMappingKey ?? '')
 
   const canSubmit = name.trim() && code.trim() && amount && Number(amount) > 0
 
@@ -362,6 +371,7 @@ function FeeFormModal({
             description: description.trim() || undefined,
             classId: classId || null,
             term: term ? Number(term) : null,
+            revenueMappingKey: revenueKey || null,
           },
         },
         { onSuccess: onClose }
@@ -379,6 +389,7 @@ function FeeFormModal({
           academicYear,
           classId: classId || undefined,
           term: term ? Number(term) : undefined,
+          revenueMappingKey: revenueKey || undefined,
         },
         { onSuccess: onClose }
       )
@@ -452,6 +463,20 @@ function FeeFormModal({
             {FEE_SCHEDULE_OPTIONS.map((s) => <option key={s.value} value={s.value}>{s.label}</option>)}
           </select>
         </div>
+      </div>
+
+      <div>
+        <label htmlFor="fee-revenue-account" className="text-xs text-muted mb-1 block">Revenue account</label>
+        <select
+          id="fee-revenue-account" value={revenueKey} onChange={(e) => setRevenueKey(e.target.value)}
+          className="w-full border border-base rounded-lg px-3 py-2 text-sm bg-page min-h-11"
+        >
+          <option value="">Same as the category (default)</option>
+          {FEE_REVENUE_KEY_OPTIONS.map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
+        </select>
+        <p className="text-xs text-muted mt-1">
+          Where this fee&apos;s income is recorded in the ledger. Invoices already raised keep the account they were raised with.
+        </p>
       </div>
 
       <label className="flex items-start gap-2.5 cursor-pointer">

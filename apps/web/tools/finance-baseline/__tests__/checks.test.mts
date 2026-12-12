@@ -58,8 +58,15 @@ test('fixture expectations refer to real checks, and cover every check that is n
   for (const id of ids) assert.ok(id in EXPECTED_ROWS, `${id} has no expectation (use 0 if it must stay clean)`)
 })
 
+// [P6-01] The one exception: lifting the three borrower rules of library_fines, so the planted defects can exist on a
+// migrated database. It removes a rule, never data, and only on the throwaway database the fixture is run against.
+const LIFTED_RULE = /^ALTER TABLE library_fines DROP CONSTRAINT IF EXISTS "library_fines_(studentId_fkey|staffId_fkey|one_borrower_check)"$/
+
 test('the fixture only inserts into a throwaway database (no DROP/TRUNCATE/DELETE)', () => {
-  for (const s of FIXTURE_STATEMENTS) assert.doesNotMatch(s, /\b(drop|truncate|delete)\b/i)
+  for (const s of FIXTURE_STATEMENTS) {
+    if (LIFTED_RULE.test(s)) continue
+    assert.doesNotMatch(s, /\b(drop|truncate|delete)\b/i)
+  }
 })
 
 test('toCents and formatCents are exact', () => {

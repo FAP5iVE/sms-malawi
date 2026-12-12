@@ -24,7 +24,9 @@ import { useState } from 'react'
 import Link from 'next/link'
 import { useStaffProfile, useAddPerformanceNote } from '@/hooks/useHR'
 import { useEffectiveViewingPeriod } from '@/hooks/useViewingPeriod'
-import { usePermissions } from '@/hooks/usePermissions'
+import { usePermissions, useFinanceAccess } from '@/hooks/usePermissions'
+import { useStaffFineClearance } from '@/hooks/useFinances'
+import { formatMWK } from '@shared/constants/malawi'
 import { StaffResponsibilities } from '@/components/hr/StaffResponsibilities'
 import { TerminateStaffModal } from '@/components/hr/TerminateStaffModal'
 import {
@@ -201,6 +203,47 @@ export default function StaffProfilePage() {
   )
 }
 
+/**
+ * [P6-04] Library clearance: what this staff member still owes the library, for exit and contract-end checks.
+ * It informs only. Nothing is deducted or blocked here; payment is taken at the Finance counter.
+ */
+function LibraryClearanceSection({ staffId }: { staffId: string }) {
+  const { data, isLoading, isError } = useStaffFineClearance(staffId)
+  return (
+    <div className="py-5" aria-label="Library clearance">
+      <p className="font-heading font-semibold text-xs text-muted mb-3">Library clearance</p>
+      {isLoading ? (
+        <p className="text-sm text-muted">Checking the library record...</p>
+      ) : isError || !data ? (
+        <p role="alert" className="text-sm text-muted">The library record could not be loaded.</p>
+      ) : data.cleared ? (
+        <p className="text-sm font-medium text-status-success">No library fines are owed.</p>
+      ) : (
+        <div className="space-y-2">
+          <p className="text-sm font-medium text-tone-coral">
+            {formatMWK(data.totalOutstanding)} owed on {data.openFines.length} fine{data.openFines.length === 1 ? '' : 's'}.
+          </p>
+          <ul className="divide-y divide-base">
+            {data.openFines.map((f) => (
+              <li key={f.id} className="py-2 flex items-start justify-between gap-3 text-sm">
+                <span className="min-w-0">
+                  <span className="block font-medium text-body">{f.bookTitle}</span>
+                  <span className="block text-xs text-muted">
+                    {f.fineNumber ? `${f.fineNumber} · ` : ''}{f.status === 'PARTIALLY_PAID' ? `${formatMWK(f.amountPaid)} paid of ${formatMWK(f.amount)}` : formatMWK(f.amount)}
+                    {f.requestPending ? ` · ${f.requestPending === 'CANCEL' ? 'cancellation' : 'waiver'} waiting for a decision` : ''}
+                  </span>
+                </span>
+                <span className="shrink-0 font-semibold text-body">{formatMWK(f.outstanding)}</span>
+              </li>
+            ))}
+          </ul>
+          <p className="text-xs text-muted">This is for information. The fines are paid at the Finance office.</p>
+        </div>
+      )}
+    </div>
+  )
+}
+
 function StaffProfileContent() {
   const { id } = useParams<{ id: string }>()
   const { data, isLoading } = useStaffProfile(id)
@@ -210,6 +253,7 @@ function StaffProfileContent() {
   // Captured once on mount so render stays pure (react-hooks/purity forbids Date.now() in render).
   const [now] = useState(() => Date.now())
   const { can } = usePermissions()
+  const finance = useFinanceAccess()
 
   if (isLoading)
     return (
@@ -466,6 +510,8 @@ function StaffProfileContent() {
             </div>
           </div>
         )}
+
+        {finance.can('libraryFine.staffClearance') && <LibraryClearanceSection staffId={staff.id} />}
 
         {terminating && (
           <TerminateStaffModal

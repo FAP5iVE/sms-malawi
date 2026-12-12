@@ -53,7 +53,7 @@ describe.skipIf(!integrationEnabled())('chart of accounts v2 (P2-01)', () => {
   })
 
   beforeEach(async () => {
-    await db.prisma.$executeRawUnsafe('TRUNCATE TABLE "journal_lines", "journal_entries", "financial_transactions", "opening_balances", "financial_account_revisions", "financial_accounts"')
+    await db.prisma.$executeRawUnsafe('TRUNCATE TABLE "journal_lines", "journal_entries", "financial_transactions", "opening_balances", "financial_account_revisions", "financial_accounts", "library_fine_payments"')
     await db.prisma.chartOfAccount.updateMany({ data: { balance: 0 } })
   })
 

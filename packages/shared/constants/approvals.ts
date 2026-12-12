@@ -88,6 +88,14 @@ export const APPROVAL_SOURCES = [
   'application',
   'placement_claim',
   'announcement',
+  // [P3] Receivables (Finance Hardening Plan, phase P3). New sources are added here, at the end.
+  'payment_reversal',
+  'invoice_adjustment',
+  'refund',
+  'scholarship',
+  // [P3-F3] Giving a sponsor's advance back.
+  'sponsor_refund',
+  'payroll_rollback', // [P5-03]
 ] as const
 export type ApprovalSource = (typeof APPROVAL_SOURCES)[number]
 
@@ -214,6 +222,22 @@ export const APPROVAL_SOURCE_META: Record<ApprovalSource, ApprovalSourceMeta> = 
     href: '/finances',
     approveHint: 'An approved run can then be locked and paid by Finance.',
   },
+  // [P5-03] A request to roll back a locked payroll run. Approving undoes the posting, the loan repayments and the due rows.
+  payroll_rollback: {
+    source: 'payroll_rollback',
+    module: 'finance',
+    typeLabel: 'Payroll rollback',
+    approve: { anyPermission: ['finance.approveRollback'], financeGate: 'payroll.rollbackDecide' },
+    reject:  { anyPermission: ['finance.approveRollback'], financeGate: 'payroll.rollbackDecide' },
+    approveLabel: 'Approve rollback',
+    rejectLabel: 'Reject',
+    returnLabel: 'Return',
+    reasonRequired: true,
+    requesterCanCancel: false,
+    blockSelfReview: true,
+    href: '/finances',
+    approveHint: 'Approving reverses the payroll entry, the loan repayments taken from salary and the tax and pension amounts due. It is refused once any salary or tax has been paid.',
+  },
   // [P2-04] A submitted payment-account draft, or a change to a live account's bank details waiting for approval.
   financial_account: {
     source: 'financial_account',
@@ -249,17 +273,18 @@ export const APPROVAL_SOURCE_META: Record<ApprovalSource, ApprovalSourceMeta> = 
   fine_waiver: {
     source: 'fine_waiver',
     module: 'library',
-    typeLabel: 'Fine waiver',
-    approve: { anyPermission: ['library.waiveFine', 'finance.waiveFine'], financeGate: 'fineWaiver.decide' },
-    reject:  { anyPermission: ['library.waiveFine', 'finance.waiveFine'], financeGate: 'fineWaiver.decide' },
-    approveLabel: 'Waive fine',
+    typeLabel: 'Fine waiver or cancellation',
+    // [P6-03] High Rank only (D-07, X-06): the Library asks, it does not decide.
+    approve: { anyPermission: ['finance.approveFineWaiver'], financeGate: 'fineWaiver.decide' },
+    reject:  { anyPermission: ['finance.approveFineWaiver'], financeGate: 'fineWaiver.decide' },
+    approveLabel: 'Approve',
     rejectLabel: 'Reject',
     returnLabel: 'Return',
     reasonRequired: true,
     requesterCanCancel: false,
     blockSelfReview: true,
     href: '/library',
-    approveHint: 'Approving clears the fine from the borrower’s balance.',
+    approveHint: 'A waiver clears what the borrower still owes and keeps what was paid. A cancellation removes a fine raised in error. Either can only be decided once.',
   },
   book_recommendation: {
     source: 'book_recommendation',
@@ -411,6 +436,85 @@ export const APPROVAL_SOURCE_META: Record<ApprovalSource, ApprovalSourceMeta> = 
     blockSelfReview: true,
     href: '/announcements',
     approveHint: 'Approving publishes the announcement to its audience immediately.',
+  },
+  // [P3-06] A request to reverse a recorded payment. Approving carries it out, once.
+  payment_reversal: {
+    source: 'payment_reversal',
+    module: 'finance',
+    typeLabel: 'Payment reversal',
+    approve: { roles: ['admin', 'high_rank'], financeGate: 'paymentReversal.approve' },
+    reject:  { roles: ['admin', 'high_rank'], financeGate: 'paymentReversal.approve' },
+    approveLabel: 'Approve reversal',
+    rejectLabel: 'Reject',
+    returnLabel: 'Return',
+    reasonRequired: true,
+    requesterCanCancel: true,
+    blockSelfReview: true,
+    href: '/finances',
+    approveHint: 'Approving takes the payment off the invoice and reverses its ledger entry. If the payment made student credit that was used or refunded, the reversal is refused and says what to undo first.',
+  },
+  // [P3-06] A request to void an invoice or to reduce one fee on it (credit note).
+  invoice_adjustment: {
+    source: 'invoice_adjustment',
+    module: 'finance',
+    typeLabel: 'Invoice void / credit note',
+    approve: { roles: ['admin', 'high_rank'], financeGate: 'invoiceAdjustment.approve' },
+    reject:  { roles: ['admin', 'high_rank'], financeGate: 'invoiceAdjustment.approve' },
+    approveLabel: 'Approve',
+    rejectLabel: 'Reject',
+    returnLabel: 'Return',
+    reasonRequired: true,
+    requesterCanCancel: true,
+    blockSelfReview: true,
+    href: '/finances',
+    approveHint: 'Approving changes the invoice and posts to the ledger. A void is only possible while nothing is paid on the invoice.',
+  },
+  // [P3-07] A request to give back a student's credit. Approving takes the money out of the credit; a different person pays it.
+  refund: {
+    source: 'refund',
+    module: 'finance',
+    typeLabel: 'Refund',
+    approve: { roles: ['admin', 'high_rank'], financeGate: 'refund.approve' },
+    reject:  { roles: ['admin', 'high_rank'], financeGate: 'refund.approve' },
+    approveLabel: 'Approve refund',
+    rejectLabel: 'Reject',
+    returnLabel: 'Return',
+    reasonRequired: true,
+    requesterCanCancel: true,
+    blockSelfReview: true,
+    href: '/finances?tab=credits',
+    approveHint: 'Approving takes the amount out of the student\'s credit right away, so it cannot be used on an invoice. Finance then pays it out; the person who approves cannot also pay.',
+  },
+  // [P3-08] A scholarship or bursary awaiting approval. Nothing is taken off an invoice until a different person approves it.
+  scholarship: {
+    source: 'scholarship',
+    module: 'finance',
+    typeLabel: 'Scholarship',
+    approve: { roles: ['admin', 'high_rank'], financeGate: 'scholarship.approve' },
+    reject:  { roles: ['admin', 'high_rank'], financeGate: 'scholarship.approve' },
+    approveLabel: 'Approve award',
+    rejectLabel: 'Reject',
+    returnLabel: 'Return',
+    reasonRequired: true,
+    requesterCanCancel: true,
+    blockSelfReview: true,
+    href: '/finances?tab=scholarships',
+    approveHint: 'Once approved, the discount is applied to the student\'s invoices for the year. Past invoices are not changed.',
+  },  // [P3-F3] A request to give a sponsor's advance back. Approving takes it out of the advance held; a different person pays it.
+  sponsor_refund: {
+    source: 'sponsor_refund',
+    module: 'finance',
+    typeLabel: 'Sponsor refund',
+    approve: { roles: ['admin', 'high_rank'], financeGate: 'sponsorRefund.approve' },
+    reject:  { roles: ['admin', 'high_rank'], financeGate: 'sponsorRefund.approve' },
+    approveLabel: 'Approve refund',
+    rejectLabel: 'Reject',
+    returnLabel: 'Return',
+    reasonRequired: true,
+    requesterCanCancel: true,
+    blockSelfReview: true,
+    href: '/finances?tab=sponsors',
+    approveHint: 'Approving takes the amount out of the money the sponsor paid in advance right away, so it cannot be used on a student invoice. Finance then pays it out; the person who approves cannot also pay.',
   },
 }
 

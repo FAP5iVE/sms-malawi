@@ -25,7 +25,7 @@ export function statusWord(code: string | null | undefined): string {
 
 const SUCCESS = new Set(['PAID', 'APPROVED', 'ACTIVE', 'OK', 'COMPLETED', 'RESULTS_RELEASED', 'RESULTS_APPROVED', 'OPEN', 'PUBLISHED', 'RECEIVED', 'RESOLVED', 'VERIFIED', 'RELEASED', 'CLOSED_OK'])
 const WARNING = new Set(['PENDING', 'UNPAID', 'DEGRADED', 'REVIEW', 'MARKS_PENDING', 'MARKS_DRAFT', 'PENDING_APPROVAL', 'DUE', 'EXPIRING', 'WARNING'])
-const DANGER = new Set(['REJECTED', 'OVERDUE', 'FAILED', 'ERROR', 'DOWN', 'CLOSED', 'CANCELLED', 'WRITTEN_OFF', 'EXPIRED'])
+const DANGER = new Set(['REJECTED', 'OVERDUE', 'FAILED', 'ERROR', 'DOWN', 'CLOSED', 'CANCELLED', 'WRITTEN_OFF', 'EXPIRED', 'VOID'])
 const INFO = new Set(['PARTIAL', 'IN_PROGRESS', 'MARKS_FINAL', 'SCHEDULED', 'AWAITING_MANEB_RESULTS', 'GRADUATED', 'DRAFT_SENT'])
 
 export function statusTone(code: string): StatusTone {

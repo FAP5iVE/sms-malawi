@@ -55,6 +55,7 @@ const ELSEWHERE: Record<string, FinanceGate> = {
   'POST /api/assets/requests/:id/advances': 'advance.record',
   'PATCH /api/assets/advances/:id/reconcile': 'advance.reconcile',
   'PATCH /api/assets/advances/:id/write-off': 'advance.writeOff',
+  'POST /api/assets/advances/:id/reconciliations': 'advance.reconcileItems', // [P4-08]
   'PATCH /api/settings/finance': 'financeConfig.manage',
 }
 

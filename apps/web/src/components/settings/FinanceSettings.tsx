@@ -13,6 +13,7 @@ import { apiFetch }            from '@/lib/api-client'
 import { useAuthStore }        from '@/store/authStore'
 import { useFinanceAccess }    from '@/hooks/usePermissions'
 import { FeatureRollout }      from '@/components/settings/finance/FeatureRollout'
+import { EmployerCosts } from '@/components/settings/finance/EmployerCosts' // [P5-01]
 import { ChartOfAccounts }     from '@/components/settings/finance/ChartOfAccounts'
 import { PostingMap }          from '@/components/settings/finance/PostingMap'
 import { PaymentAccounts }     from '@/components/settings/finance/PaymentAccounts'
@@ -59,18 +60,21 @@ function FinanceGeneralSettings() {
   const [payeBrackets, setPayeBrackets] = useState<PayeBracket[]>([])
   const [pensionPercent, setPensionPercent] = useState(5)
   const [loanInterestRate, setLoanInterestRate] = useState(0)
+  // [P4-02] An expense above this amount needs its receipt before approval.
+  const [expenseEvidenceThreshold, setExpenseEvidenceThreshold] = useState(50000)
   const [loading, setLoading] = useState(true)
   const [saving,  setSaving]  = useState(false)
   const [saved,   setSaved]   = useState(false)
   const [error,   setError]   = useState<string | null>(null)
 
   useEffect(() => {
-    apiFetch<Partial<FinanceConfig> & { payeBrackets?: PayeBracket[]; pensionPercent?: number; loanInterestRate?: number }>('/settings/finance')
+    apiFetch<Partial<FinanceConfig> & { payeBrackets?: PayeBracket[]; pensionPercent?: number; loanInterestRate?: number; expenseEvidenceThreshold?: number }>('/settings/finance')
       .then((d) => {
         setConfig((p) => ({ ...p, ...d }))
         if (d.payeBrackets) setPayeBrackets(d.payeBrackets)
         if (d.pensionPercent !== undefined) setPensionPercent(d.pensionPercent)
         if (d.loanInterestRate !== undefined) setLoanInterestRate(d.loanInterestRate)
+        if (d.expenseEvidenceThreshold !== undefined) setExpenseEvidenceThreshold(d.expenseEvidenceThreshold)
       })
       .catch((e) => setError(e instanceof Error ? e.message : 'Failed to load'))
       .finally(() => setLoading(false))
@@ -99,7 +103,7 @@ function FinanceGeneralSettings() {
     try {
       await apiFetch('/settings/finance', {
         method: 'PATCH',
-        body: JSON.stringify({ ...config, payeBrackets, pensionPercent, loanInterestRate }),
+        body: JSON.stringify({ ...config, payeBrackets, pensionPercent, loanInterestRate, expenseEvidenceThreshold }),
       })
       setSaved(true); setTimeout(() => setSaved(false), 3000)
     } catch (err) {
@@ -174,6 +178,12 @@ function FinanceGeneralSettings() {
               <label className="block text-xs font-heading font-semibold text-muted mb-1.5">Staff loan interest rate (%)</label>
               <input type="number" min={0} max={100} value={loanInterestRate} onChange={(e) => setLoanInterestRate(Number(e.target.value))} className={inputCls} />
               <p className="text-xs text-muted mt-1">Annual rate applied to new loans. 0 = interest-free.</p>
+            </div>
+            {/* [P4-02] Expenses: evidence rule */}
+            <div>
+              <label className="block text-xs font-heading font-semibold text-muted mb-1.5">Expense evidence required above (MWK)</label>
+              <input type="number" min={0} value={expenseEvidenceThreshold} onChange={(e) => setExpenseEvidenceThreshold(Number(e.target.value))} className={inputCls} />
+              <p className="text-xs text-muted mt-1">An expense above this amount needs its receipt or supplier invoice attached before it can be approved.</p>
             </div>
           </div>
         </div>
@@ -253,7 +263,7 @@ function FinanceGeneralSettings() {
   )
 }
 
-type FinanceSection = 'general' | 'accounts' | 'chart' | 'postingMap' | 'periods' | 'rollout'
+type FinanceSection = 'general' | 'accounts' | 'chart' | 'postingMap' | 'periods' | 'rollout' | 'employerCosts' // [P5-01]
 
 /**
  * Settings → Finance. Gains an internal sub-navigation (Finance Hardening
@@ -286,6 +296,7 @@ export function FinanceSettings() {
     ...(showChart ? [{ id: 'chart' as const, label: 'Chart of Accounts' }] : []),
     ...(showMap ? [{ id: 'postingMap' as const, label: 'Posting Map' }] : []),
     ...(showPeriods ? [{ id: 'periods' as const, label: 'Periods' }] : []),
+    ...(finance.can('payroll.view') ? [{ id: 'employerCosts' as const, label: 'Employer costs' }] : []), // [P5-01]
     { id: 'rollout' as const, label: 'Feature rollout' },
   ]
   const [picked, setPicked] = useState<FinanceSection | null>(null)
@@ -317,6 +328,7 @@ export function FinanceSettings() {
       {active === 'chart' && <ChartOfAccounts />}
       {active === 'postingMap' && <PostingMap />}
       {active === 'periods' && <FinancialPeriods />}
+      {active === 'employerCosts' && <EmployerCosts />}
       {active === 'rollout' && <FeatureRollout />}
     </div>
   )

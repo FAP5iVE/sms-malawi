@@ -5,16 +5,19 @@
  * together with the return, each fine carries its kind and is linked to the loan,
  * the borrower is notified, and a lost loan cannot be returned (and billed) twice.
  *
+ * [P6-01] Each charge is numbered; with finance.v2.fines on it is also booked as owed (PR-23); and the loan is
+ * claimed first, so two returns of one loan cannot both charge the borrower.
+ *
  * Also pins the validation regression that made the old two-step charge fail every
  * time: the fine schema must accept the `null` studentId/staffId a borrowing carries.
  */
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 
 // vi.mock is hoisted above imports, so anything its factory uses must be hoisted too.
-const { tx, prismaMock, pushToFeed } = vi.hoisted(() => {
+const { tx, prismaMock, pushToFeed, flags, recordAndPost } = vi.hoisted(() => {
   const tx = {
     libraryFine: { create: vi.fn() },
-    borrowing:   { update: vi.fn() },
+    borrowing:   { update: vi.fn(), updateMany: vi.fn() },
     book:        { update: vi.fn() },
   }
   const prismaMock = {
@@ -24,14 +27,26 @@ const { tx, prismaMock, pushToFeed } = vi.hoisted(() => {
     staffProfile: { findUnique: vi.fn() },
     $transaction: vi.fn(async (fn: (t: typeof tx) => unknown) => fn(tx)),
   }
-  return { tx, prismaMock, pushToFeed: vi.fn() }
+  return {
+    tx, prismaMock, pushToFeed: vi.fn(), flags: { fines: false },
+    recordAndPost: vi.fn(async () => ({ transactionId: 'ft-1', transactionNumber: 'TXN-1', journalEntryId: 'je-1' })),
+  }
 })
 vi.mock('@/lib/prisma', () => ({ prisma: prismaMock }))
 vi.mock('@/lib/logger', () => ({ logger: { info: vi.fn(), error: vi.fn(), warn: vi.fn() } }))
 vi.mock('@/lib/storage', () => ({ getSignedViewUrl: vi.fn() }))
 vi.mock('../digitalViewRecorder', () => ({ recordDigitalResourceView: vi.fn() }))
 vi.mock('@/server/services/algoliaService', () => ({ indexBook: vi.fn(), updateBook: vi.fn() }))
-vi.mock('@/server/services/settingsService', () => ({ get: vi.fn(async () => 100) })) // MWK 100 / day
+vi.mock('@/server/services/settingsService', () => ({
+  get: vi.fn(async () => 100), // MWK 100 / day
+  isFinanceV2: vi.fn(async (m: string) => m === 'fines' && flags.fines),
+}))
+vi.mock('@/server/services/financialRegisterService', () => ({ recordAndPost }))
+let sequence = 0
+vi.mock('@/server/services/invoiceNumberService', () => ({ nextNumber: vi.fn(async () => ++sequence) }))
+vi.mock('@/server/services/accountMappingService', () => ({
+  createMappingResolver: () => ({ code: async (key: string) => (key === 'AR.FINE' ? '1110' : '4300') }),
+}))
 vi.mock('@/server/services/notificationFeedService', () => ({ pushToFeed }))
 vi.mock('@/server/services/auditService', () => ({ recordFinancial: vi.fn() }))
 
@@ -60,7 +75,10 @@ beforeEach(() => {
   tx.libraryFine.create.mockImplementation(async ({ data }: { data: { kind: string } }) => ({ id: `fine-${data.kind}` }))
   prismaMock.$transaction.mockImplementation(async (fn: (t: typeof tx) => unknown) => fn(tx))
   tx.borrowing.update.mockResolvedValue({})
+  tx.borrowing.updateMany.mockResolvedValue({ count: 1 })
   tx.book.update.mockResolvedValue({})
+  flags.fines = false
+  sequence = 0
 })
 
 describe('returnBook — charges are saved with the return', () => {
@@ -119,6 +137,42 @@ describe('returnBook — charges are saved with the return', () => {
   it('an already returned loan is still rejected', async () => {
     prismaMock.borrowing.findUniqueOrThrow.mockResolvedValue(loan({ status: 'RETURNED' }))
     await expect(returnBook('b1', { condition: 'GOOD' }, 'lib-1')).rejects.toThrow(/already returned/i)
+  })
+})
+
+describe('returnBook — numbering, booking and the loan claim [P6-01]', () => {
+  it('claims the loan before charging; a loan closed in the meantime is refused and nothing is written', async () => {
+    prismaMock.borrowing.findUniqueOrThrow.mockResolvedValue(loan())
+    tx.borrowing.updateMany.mockResolvedValue({ count: 0 })
+    await expect(returnBook('b1', { condition: 'DAMAGED', fee: 5000 }, 'lib-1')).rejects.toMatchObject({ status: 409 })
+    expect(tx.borrowing.updateMany).toHaveBeenCalledWith(expect.objectContaining({
+      where: { id: 'b1', status: { in: ['ACTIVE', 'OVERDUE'] } },
+    }))
+    expect(tx.libraryFine.create).not.toHaveBeenCalled()
+    expect(tx.book.update).not.toHaveBeenCalled()
+  })
+
+  it('numbers each charge', async () => {
+    prismaMock.borrowing.findUniqueOrThrow.mockResolvedValue(loan())
+    await returnBook('b1', { condition: 'DAMAGED', fee: 5000 }, 'lib-1')
+    const numbers = (createdFines() as Array<FineData & { fineNumber?: string }>).map((f) => f.fineNumber)
+    expect(numbers).toEqual([expect.stringMatching(/^LFN-\d{4}-0001$/), expect.stringMatching(/^LFN-\d{4}-0002$/)])
+  })
+
+  it('flag off: nothing is booked', async () => {
+    prismaMock.borrowing.findUniqueOrThrow.mockResolvedValue(loan())
+    await returnBook('b1', { condition: 'DAMAGED', fee: 5000 }, 'lib-1')
+    expect(recordAndPost).not.toHaveBeenCalled()
+  })
+
+  it('flag on: both charges are booked as owed, after the loan and the copy are written', async () => {
+    flags.fines = true
+    prismaMock.borrowing.findUniqueOrThrow.mockResolvedValue(loan())
+    await returnBook('b1', { condition: 'DAMAGED', fee: 5000 }, 'lib-1')
+    expect(recordAndPost).toHaveBeenCalledTimes(2)
+    expect(tx.book.update.mock.invocationCallOrder[0]!).toBeLessThan(recordAndPost.mock.invocationCallOrder[0]!)
+    const events = recordAndPost.mock.calls.map((c) => (c as unknown as [unknown, { sourceId: string; amount: number }])[1])
+    expect(events.map((e) => [e.sourceId, e.amount])).toEqual([['fine-LATE', 300], ['fine-DAMAGED', 5000]])
   })
 })
 

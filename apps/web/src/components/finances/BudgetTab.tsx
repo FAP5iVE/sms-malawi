@@ -1,9 +1,9 @@
 'use client'
 
 import { useState } from 'react'
-import { useBudgetVsActual, useCreateBudget } from '@/hooks/useFinances'
+import { useApproveBudget, useBudgetVsActual, useCreateBudget, useRejectBudget, useSubmitBudget } from '@/hooks/useFinances'
 import { useBudgetWindows } from '@/hooks/useProcurement'
-import { useFinanceAccess } from '@/hooks/usePermissions'
+import { useFinanceAccess, usePermissions } from '@/hooks/usePermissions'
 import { useDepartmentTitles } from '@/hooks/useSettings'
 import { formatMWK } from '@shared/constants/malawi'
 import { MOBILE_BREAKPOINT } from '@shared/constants/breakpoints'
@@ -25,7 +25,15 @@ export function BudgetTab({ academicYear, term: viewingTerm }: { academicYear: s
   const { data: windows = [] } = useBudgetWindows(academicYear)
   const createBudget = useCreateBudget()
   // [P1-10] Under finance.v2.permissions Finance creates budgets; High Rank approves them.
-  const canManageBudget = useFinanceAccess().offers('budget.manage', true)
+  const finance = useFinanceAccess()
+  const canManageBudget = finance.offers('budget.manage', true)
+  // [P4-01] SM-22: Finance sends a draft line for approval; High Rank (not its creator) approves or rejects it.
+  const { can } = usePermissions()
+  const canSubmitBudget = finance.offers('budget.submit', can('finance.manageBudget'))
+  const canApproveBudget = finance.offers('budget.approve', can('finance.approveBudget'))
+  const submitStep = useSubmitBudget()
+  const approveStep = useApproveBudget()
+  const rejectStep = useRejectBudget()
   // [PRODUCTION FIX 2026-07-28] Budget.department was free-text with no
   // create UI at all (confirmed: CreateBudgetSchema/createBudget had zero
   // callers). Now that a create form exists, department is a real select
@@ -278,7 +286,9 @@ export function BudgetTab({ academicYear, term: viewingTerm }: { academicYear: s
                 <tr className="border-b border-base bg-page">
                   {[
                     ['Department', 'left'], ['Category', 'left'], ['Applies to', 'left'],
+                    ['Status', 'left'],
                     ['Allocated', 'right'], ['Committed', 'right'], ['Spent', 'right'], ['Available', 'right'], ['Used', 'left'],
+                    ...(canSubmitBudget || canApproveBudget ? [['Action', 'left']] : []),
                   ].map(([h, align]) => (
                     <th key={h} className={`${align === 'right' ? 'text-right' : 'text-left'} px-4 py-3 font-heading text-xs text-muted font-semibold`}>
                       {h}
@@ -294,6 +304,21 @@ export function BudgetTab({ academicYear, term: viewingTerm }: { academicYear: s
                       <td className="px-4 py-3 font-medium">{b.department}</td>
                       <td className="px-4 py-3">{b.category.charAt(0) + b.category.slice(1).toLowerCase()}</td>
                       <td className="px-4 py-3 text-muted">{b.term ? `Term ${b.term}` : 'Full year'}</td>
+                      <td className="px-4 py-3">
+                        <span
+                          className={`inline-block rounded-full px-2 py-0.5 text-xs font-semibold ${
+                            b.approvalStatus === 'APPROVED' ? 'bg-emerald-100 text-emerald-700'
+                              : b.approvalStatus === 'REJECTED' ? 'bg-red-100 text-red-700'
+                                : 'bg-amber-100 text-amber-700'
+                          }`}
+                        >
+                          {b.approvalStatus === 'DRAFT' ? 'Draft' : b.approvalStatus === 'SUBMITTED' ? 'Awaiting approval'
+                            : b.approvalStatus === 'APPROVED' ? 'Approved' : 'Rejected'}
+                        </span>
+                        {b.approvalStatus === 'REJECTED' && b.decisionReason && (
+                          <p className="text-xs text-muted mt-1 max-w-48">{b.decisionReason}</p>
+                        )}
+                      </td>
                       <td className="px-4 py-3 text-right tabular">{formatMWK(b.allocated)}</td>
                       <td className="px-4 py-3 text-right tabular text-muted">{formatMWK(b.committed)}</td>
                       <td className="px-4 py-3 text-right tabular">{formatMWK(b.spent)}</td>
@@ -313,6 +338,45 @@ export function BudgetTab({ academicYear, term: viewingTerm }: { academicYear: s
                           <span className="text-xs text-muted tabular">{pct}%</span>
                         </div>
                       </td>
+                      {(canSubmitBudget || canApproveBudget) && (
+                        <td className="px-4 py-3">
+                          <div className="flex flex-wrap gap-2">
+                            {b.approvalStatus === 'DRAFT' && canSubmitBudget && (
+                              <button
+                                type="button"
+                                disabled={submitStep.isPending}
+                                onClick={() => submitStep.mutate({ budgetId: b.id })}
+                                className="rounded-lg border border-base px-3 py-1.5 text-xs font-semibold min-h-11 disabled:opacity-60"
+                              >
+                                Send for approval
+                              </button>
+                            )}
+                            {b.approvalStatus === 'SUBMITTED' && canApproveBudget && (
+                              <>
+                                <button
+                                  type="button"
+                                  disabled={approveStep.isPending}
+                                  onClick={() => approveStep.mutate({ budgetId: b.id })}
+                                  className="rounded-lg bg-brand-deep text-white px-3 py-1.5 text-xs font-semibold min-h-11 disabled:opacity-60"
+                                >
+                                  Approve
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={rejectStep.isPending}
+                                  onClick={() => {
+                                    const reason = window.prompt('Why is this budget line rejected?')?.trim()
+                                    if (reason) rejectStep.mutate({ budgetId: b.id, reason })
+                                  }}
+                                  className="rounded-lg border border-base px-3 py-1.5 text-xs font-semibold min-h-11 disabled:opacity-60"
+                                >
+                                  Reject
+                                </button>
+                              </>
+                            )}
+                          </div>
+                        </td>
+                      )}
                     </tr>
                   )
                 })}

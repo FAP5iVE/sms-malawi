@@ -503,7 +503,8 @@ const MISSING_QUERIES: Record<MissingSource, () => Prisma.Sql> = {
     FROM "library_fines" f
     WHERE f."status" = 'PAID' AND f."amount" > 0
       AND NOT EXISTS (SELECT 1 FROM "financial_transactions" t
-                      WHERE t."sourceType" = 'LIBRARY_FINE' AND t."sourceId" = f."id")
+                      WHERE t."sourceType" = 'LIBRARY_FINE' AND t."sourceId" = f."id"
+                        AND t."type" = 'LIBRARY_FINE_PAYMENT')
       AND NOT EXISTS (SELECT 1 FROM "journal_entries" je
                       WHERE je."isPosted" = true AND je."reference" = 'LIB-' || upper(right(f."id", 8)))
     ORDER BY f."paidAt", f."id" LIMIT ${SCAN_LIMIT + 1}`,

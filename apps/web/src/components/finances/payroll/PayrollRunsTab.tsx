@@ -73,6 +73,9 @@ import {
 } from '@/hooks/usePayroll'
 import { DataTable, type DataColumn } from '@/components/shared/DataTable'
 import ConfirmDialog from '@/components/shared/ConfirmDialog'
+import { useRejectRollback, useRequestRollback, useVoidPayrollRun } from '@/hooks/usePayrollPayments' // [P5-02], [P5-03]
+import { FootingCheck, LockPreviewPanel, PdfRetryBanner, ReasonDialog, rollbackIsOpen } from './PayrollRunExtras' // [P5]
+import { PayrollPayoutPanel } from './PayrollPayoutPanel' // [P5-04]
 import {
   WORKFLOW_STEPS, getStatusMeta, formatRunPeriod, formatRunPeriodShort,
   formatWindowDate,
@@ -207,6 +210,45 @@ function RollbackDialog({
   )
 }
 
+// [P5-02] VOID DIALOG: a wrong run is kept and marked VOIDED; the month can then be run again as a new version.
+function VoidDialog({
+  open, onCancel, onConfirm, isPending,
+}: {
+  open: boolean
+  onCancel: () => void
+  onConfirm: (reason: string) => void
+  isPending: boolean
+}) {
+  const [reason, setReason] = useState('')
+  if (!open) return null
+  return (
+    <Modal
+      title="Void this payroll run"
+      description="The run and its payslips are kept for the record, marked Voided, and this month can be run again. A reason is required."
+      onClose={onCancel}
+      size="s"
+      busy={isPending}
+      footer={
+        <>
+          <button type="button" onClick={onCancel} className={MODAL_BTN_SECONDARY}>Cancel</button>
+          <button type="button" disabled={!reason.trim() || isPending} onClick={() => onConfirm(reason.trim())} className={MODAL_BTN_DANGER}>
+            {isPending && <Loader2 className="w-4 h-4 animate-spin" />}
+            Void run
+          </button>
+        </>
+      }
+    >
+      <textarea
+        value={reason}
+        onChange={(e) => setReason(e.target.value)}
+        placeholder="What is wrong with this run?"
+        rows={3}
+        className="w-full border border-base rounded-xl px-3 py-2.5 text-sm bg-page text-body focus:outline-none focus:ring-2 focus:ring-brand-coral/25 resize-none"
+      />
+    </Modal>
+  )
+}
+
 // ─────────────────────────────────────────────────────────────────────────────
 // RUN ACTIONS — the button(s)/dialogs for whatever status THIS run is
 // currently in. Self-contained (own mutations, own dialog state) so it can
@@ -237,6 +279,17 @@ function RunActions({ run, showInlineMessages = true }: { run: ApiPayrollRun; sh
 
   const [confirmAction, setConfirmAction] = useState<'submit' | 'approve' | 'lock' | 'discard' | null>(null)
   const [rollbackOpen, setRollbackOpen] = useState(false)
+  const voidMutation = useVoidPayrollRun() // [P5-02]
+  const [voidOpen, setVoidOpen] = useState(false)
+  // [P5-03] With the permission rules on, Finance asks and High Rank decides.
+  const { can: canDo } = usePermissions()
+  const financeAccess = useFinanceAccess()
+  const twoStepRollback = financeAccess.permissionsV2
+  const canDecideRollback = canDo('finance.approveRollback')
+  const requestRollbackMutation = useRequestRollback()
+  const rejectRollbackMutation = useRejectRollback()
+  const [requestOpen, setRequestOpen] = useState(false)
+  const [rejectOpen, setRejectOpen] = useState(false)
   const [actionError, setActionError] = useState<string | null>(null)
 
   function runAction<T>(mutate: () => Promise<T>) {
@@ -253,6 +306,8 @@ function RunActions({ run, showInlineMessages = true }: { run: ApiPayrollRun; sh
           <AlertTriangle className="w-4 h-4 shrink-0" /> {actionError}
         </div>
       )}
+      {/* [P5-03] What locking will post, line by line, before anyone locks. */}
+      {run.status === 'APPROVED' && canLock && <LockPreviewPanel runId={run.id} />}
       <div className="flex flex-wrap items-center gap-3">
         {run.status === 'PROCESSING' && (
           <>
@@ -301,7 +356,41 @@ function RunActions({ run, showInlineMessages = true }: { run: ApiPayrollRun; sh
           <p className="text-xs text-muted">Awaiting lock and posting by Finance.</p>
         )}
 
-        {run.status === 'LOCKED' && canRollback && (
+        {/* [P5-02] A run that is not locked yet can be voided; the server limits a submitted one to whoever may approve. */}
+        {(run.status === 'COMPLETED' ? canRun : (run.status === 'PENDING_APPROVAL' || run.status === 'APPROVED') && canApprove) && (
+          <button type="button" onClick={() => setVoidOpen(true)}
+            className="min-h-[44px] px-4 rounded-xl text-sm font-heading font-semibold border border-brand-coral/30 text-tone-coral hover:bg-brand-coral/5 transition-colors flex items-center gap-2">
+            Void run
+          </button>
+        )}
+
+        {/* [P5-03] Rollback request and approval (permission rules on). */}
+        {run.status === 'LOCKED' && twoStepRollback && rollbackIsOpen(run) && (
+          <>
+            <p className="text-xs text-muted max-w-md">
+              Rollback requested{run.rollbackRequestReason ? `: ${run.rollbackRequestReason}` : ''}. It waits for someone else who may approve rollbacks.
+            </p>
+            {canDecideRollback && (
+              <>
+                <button type="button" onClick={() => setRollbackOpen(true)}
+                  className="min-h-[44px] px-4 rounded-xl text-sm font-heading font-semibold border border-brand-coral/30 text-tone-coral hover:bg-brand-coral/5 transition-colors flex items-center gap-2">
+                  <Undo2 className="w-4 h-4" aria-hidden /> Approve rollback
+                </button>
+                <button type="button" onClick={() => setRejectOpen(true)}
+                  className="min-h-[44px] px-4 rounded-xl text-sm font-heading font-semibold border border-base text-body hover:bg-page transition-colors">
+                  Reject request
+                </button>
+              </>
+            )}
+          </>
+        )}
+        {run.status === 'LOCKED' && twoStepRollback && !rollbackIsOpen(run) && canRollback && (
+          <button type="button" onClick={() => setRequestOpen(true)}
+            className="min-h-[44px] px-4 rounded-xl text-sm font-heading font-semibold border border-brand-coral/30 text-tone-coral hover:bg-brand-coral/5 transition-colors flex items-center gap-2">
+            <Undo2 className="w-4 h-4" aria-hidden /> Request rollback
+          </button>
+        )}
+        {run.status === 'LOCKED' && !twoStepRollback && canRollback && (
           <button type="button" onClick={() => setRollbackOpen(true)}
             className="min-h-[44px] px-4 rounded-xl text-sm font-heading font-semibold border border-brand-coral/30 text-tone-coral hover:bg-brand-coral/5 transition-colors flex items-center gap-2">
             <Undo2 className="w-4 h-4" aria-hidden /> Rollback
@@ -340,12 +429,48 @@ function RunActions({ run, showInlineMessages = true }: { run: ApiPayrollRun; sh
       <ConfirmDialog
         open={confirmAction === 'discard'}
         title="Discard this stuck run?"
-        description="Permanently deletes this calculation (it never reached a usable state) so this month can be run again from scratch. Nothing has been submitted, approved, or posted. There's nothing to preserve."
+        description="Marks this calculation as failed (it never reached a usable state), keeps it for the record, and lets this month be run again. Nothing has been submitted, approved, or posted."
         confirmLabel="Discard and allow retry"
         destructive
         confirming={discardMutation.isPending}
         onConfirm={() => runAction(() => discardMutation.mutateAsync(run.id))}
         onCancel={() => setConfirmAction(null)}
+      />
+      <VoidDialog
+        open={voidOpen}
+        isPending={voidMutation.isPending}
+        onCancel={() => setVoidOpen(false)}
+        onConfirm={(reason) => {
+          voidMutation.mutateAsync({ runId: run.id, reason })
+            .catch((e: unknown) => setActionError(e instanceof Error ? e.message : 'Could not void the run'))
+            .finally(() => setVoidOpen(false))
+        }}
+      />
+      <ReasonDialog
+        open={requestOpen} pending={requestRollbackMutation.isPending} destructive={false} confirmLabel="Request rollback"
+        title="Request a rollback of this run"
+        description="Another person who may approve rollbacks will see this request. Nothing is undone until they approve it. It cannot be done once any salary or tax has been paid."
+        placeholder="Why does this run need to be rolled back?"
+        onCancel={() => setRequestOpen(false)}
+        onConfirm={(reason) => {
+          setActionError(null)
+          requestRollbackMutation.mutateAsync({ runId: run.id, reason })
+            .catch((e: unknown) => setActionError(e instanceof Error ? e.message : 'Could not request the rollback'))
+            .finally(() => setRequestOpen(false))
+        }}
+      />
+      <ReasonDialog
+        open={rejectOpen} pending={rejectRollbackMutation.isPending} confirmLabel="Reject request"
+        title="Reject this rollback request"
+        description="The run stays locked. Tell Finance why."
+        placeholder="Why is the run staying as it is?"
+        onCancel={() => setRejectOpen(false)}
+        onConfirm={(reason) => {
+          setActionError(null)
+          rejectRollbackMutation.mutateAsync({ runId: run.id, reason })
+            .catch((e: unknown) => setActionError(e instanceof Error ? e.message : 'Could not reject the request'))
+            .finally(() => setRejectOpen(false))
+        }}
       />
       <RollbackDialog
         open={rollbackOpen}
@@ -370,6 +495,7 @@ function RunActions({ run, showInlineMessages = true }: { run: ApiPayrollRun; sh
 
 function RunDetailModal({ runId, onClose }: { runId: string; onClose: () => void }) {
   const { data: run, isLoading } = usePayrollRunDetail(runId)
+  const { canRun: canRunPayroll } = useRunPermissions() // [P5-01] who may make missing payslip PDFs
   // [BUGFIX — ERR-5 / ERR-6 / ERR-7] see useDownloadPayslip()'s own header
   // comment in usePayroll.ts — same fix as MyPayTab.tsx's identical button.
   const downloadPayslipMutation = useDownloadPayslip()
@@ -381,6 +507,8 @@ function RunDetailModal({ runId, onClose }: { runId: string; onClose: () => void
     { key: 'paye', label: 'PAYE Tax', priority: 'important', render: (p) => <span className="text-tone-coral">-{formatMWK(p.paye)}</span> },
     { key: 'pension', label: 'Pension', priority: 'optional', render: (p) => <span className="text-tone-coral">-{formatMWK(p.pension)}</span> },
     { key: 'loanDeduction', label: 'Loan ded.', priority: 'optional', render: (p) => p.loanDeduction > 0 ? <span className="text-tone-coral">-{formatMWK(p.loanDeduction)}</span> : <span className="text-muted">-</span> },
+    { key: 'employerPension', label: 'Employer pension', priority: 'optional', render: (p) => Number(p.employerPension ?? 0) > 0 ? formatMWK(Number(p.employerPension)) : <span className="text-muted">-</span> }, // [P5-01]
+    { key: 'fineDeduction', label: 'Fine ded.', priority: 'optional', render: (p) => Number(p.fineDeduction ?? 0) > 0 ? <span className="text-tone-coral">-{formatMWK(Number(p.fineDeduction))}</span> : <span className="text-muted">-</span> }, // [P5-08]
     { key: 'netSalary', label: 'Net pay', priority: 'critical', render: (p) => <span className="font-semibold text-tone-teal">{formatMWK(p.netSalary)}</span> },
     {
       key: 'id', label: 'Payslip', priority: 'important',
@@ -405,7 +533,7 @@ function RunDetailModal({ runId, onClose }: { runId: string; onClose: () => void
 
   return (
     <Modal
-      title={<>{run ? formatRunPeriod(run.month, run.year) : 'Payroll run'} details</>}
+      title={<>{run ? formatRunPeriod(run.month, run.year) : 'Payroll run'}{run && (run.version ?? 1) > 1 ? ` (version ${run.version})` : ''} details</>}
       description={
         run
           ? `${run._count?.payslips ?? run.payslips?.length ?? 0} staff • Gross ${formatMWK(run.totalGross)} • Net ${formatMWK(run.totalNet)}`
@@ -424,6 +552,13 @@ function RunDetailModal({ runId, onClose }: { runId: string; onClose: () => void
         </div>
       )}
 
+      {/* [P5-01] The payslips add up to the run, and a retry for payslips whose PDF is not made yet (X-42). */}
+      {run && <FootingCheck run={run} />}
+      {run && <PdfRetryBanner run={run} canRetry={canRunPayroll} />}
+
+      {/* [P5-04] Salaries of a locked run are paid and confirmed here. */}
+      {run?.status === 'LOCKED' && <div className="mb-5"><PayrollPayoutPanel runId={run.id} /></div>}
+
       <DataTable
         data={run?.payslips ?? []}
         isLoading={isLoading}
@@ -441,10 +576,12 @@ function RunDetailModal({ runId, onClose }: { runId: string; onClose: () => void
 // ─────────────────────────────────────────────────────────────────────────────
 
 function CurrentCycleCard({
-  currentRun, onInspect,
+  currentRun, onInspect, voidedVersions = [],
 }: {
   currentRun: ApiPayrollRun | undefined
   onInspect: () => void
+  /** [P5-02] Versions of this month that were voided; the next run is a new version. */
+  voidedVersions?: number[]
 }) {
   const { canRun } = useRunPermissions()
 
@@ -518,6 +655,11 @@ function CurrentCycleCard({
           just finance.runPayroll holders) — an hr/high_rank viewer
           (finance.viewPayrollRuns only) should still be able to see when
           the window opens, even though only Finance can click the button. */}
+      {!currentRun && voidedVersions.length > 0 && (
+        <p className="text-xs text-muted mb-3">
+          The earlier run of this month (version {Math.max(...voidedVersions)}) was voided and is kept for the record. Running payroll again makes version {Math.max(...voidedVersions) + 1}.
+        </p>
+      )}
       {!currentRun && runWindow && (
         <p className="text-xs text-muted mb-3">
           Run window {new Date() < new Date(runWindow.opensAt) ? 'opens' : 'closed'} {formatWindowDate(runWindow.opensAt)}
@@ -541,7 +683,7 @@ function CurrentCycleCard({
               className="min-h-[44px] px-5 rounded-xl text-sm font-heading font-semibold text-white bg-brand-deep hover:brightness-110 disabled:opacity-50 disabled:cursor-not-allowed transition-colors flex items-center gap-2"
             >
               {runMutation.isPending && <Loader2 className="w-4 h-4 animate-spin" />}
-              Run {formatRunPeriodShort(CURRENT_MONTH, CURRENT_YEAR)} Payroll
+              {voidedVersions.length > 0 ? `Generate new version (${formatRunPeriodShort(CURRENT_MONTH, CURRENT_YEAR)})` : `Run ${formatRunPeriodShort(CURRENT_MONTH, CURRENT_YEAR)} Payroll`}
             </button>
           ) : (
             <p className="text-xs text-muted">Only Finance can run payroll for this month.</p>
@@ -571,7 +713,7 @@ function CurrentCycleCard({
 // HISTORY TABLE
 // ─────────────────────────────────────────────────────────────────────────────
 
-const STATUS_OPTIONS = ['COMPLETED', 'PENDING_APPROVAL', 'APPROVED', 'LOCKED'] as const
+const STATUS_OPTIONS = ['COMPLETED', 'PENDING_APPROVAL', 'APPROVED', 'LOCKED', 'VOIDED'] as const // [P5-02] VOIDED added
 
 export function PayrollRunsTab() {
   const perms = useRunPermissions()
@@ -589,7 +731,8 @@ export function PayrollRunsTab() {
   const y1 = usePayrollHistory(YEAR_OPTIONS[1])
   const y2 = usePayrollHistory(YEAR_OPTIONS[2])
 
-  const currentRun = y0.data?.find((r) => r.month === CURRENT_MONTH)
+  // [P5-02] A voided or failed run no longer holds its month: the current run is the live one.
+  const currentRun = y0.data?.find((r) => r.month === CURRENT_MONTH && r.status !== 'VOIDED' && r.status !== 'FAILED')
 
   const allRuns = useMemo(
     () => [...(y0.data ?? []), ...(y1.data ?? []), ...(y2.data ?? [])],
@@ -616,7 +759,7 @@ export function PayrollRunsTab() {
       key: 'month', label: 'Pay period', priority: 'critical', sortable: true,
       render: (r) => (
         <div>
-          <p className="font-heading font-semibold text-body">{formatRunPeriod(r.month, r.year)}</p>
+          <p className="font-heading font-semibold text-body">{formatRunPeriod(r.month, r.year)}{(r.version ?? 1) > 1 && <span className="ml-2 text-xs font-semibold text-muted">v{r.version}</span>}</p>
           {r.runByName && <p className="text-xs text-muted mt-0.5">Run by {r.runByName}</p>}
         </div>
       ),
@@ -648,6 +791,9 @@ export function PayrollRunsTab() {
     { key: 'totalGross', label: 'Total gross', priority: 'important', render: (r) => formatMWK(r.totalGross) },
     { key: 'totalPaye', label: 'PAYE Withholding', priority: 'optional', render: (r) => r.totalPaye !== undefined ? <span className="text-tone-coral">-{formatMWK(r.totalPaye)}</span> : '—' },
     { key: 'totalPension', label: 'Pension', priority: 'optional', render: (r) => r.totalPension !== undefined ? <span className="text-tone-coral">-{formatMWK(r.totalPension)}</span> : '—' },
+    // [P5-01] Employer pension (a cost on top of pay) and loans repaid through payroll: stored component totals of the run.
+    { key: 'totalPensionEmployer', label: 'Employer pension', priority: 'optional', render: (r) => Number(r.totalPensionEmployer ?? 0) > 0 ? formatMWK(Number(r.totalPensionEmployer)) : '—' },
+    { key: 'totalLoanDeduction', label: 'Loans repaid', priority: 'optional', render: (r) => Number(r.totalLoanDeduction ?? 0) > 0 ? <span className="text-tone-coral">-{formatMWK(Number(r.totalLoanDeduction))}</span> : '—' },
     { key: 'totalNet', label: 'Net payable', priority: 'critical', render: (r) => <span className="font-semibold text-tone-teal">{formatMWK(r.totalNet)}</span> },
     {
       key: 'id', label: 'Actions', priority: 'critical',
@@ -662,7 +808,11 @@ export function PayrollRunsTab() {
 
   return (
     <div className="space-y-6">
-      <CurrentCycleCard currentRun={currentRun} onInspect={() => currentRun && setInspectRunId(currentRun.id)} />
+      <CurrentCycleCard
+        currentRun={currentRun}
+        onInspect={() => currentRun && setInspectRunId(currentRun.id)}
+        voidedVersions={(y0.data ?? []).filter((r) => r.month === CURRENT_MONTH && r.status === 'VOIDED').map((r) => r.version ?? 1)}
+      />
 
       <div>
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 mb-4">

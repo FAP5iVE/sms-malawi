@@ -22,6 +22,8 @@ import 'server-only'
 import type { Expense } from '@prisma/client'
 import { prisma } from '@/lib/prisma'
 import * as budgetService from '@/server/services/budgetService'
+import * as budgetWindowService from '@/server/services/budgetWindowService'
+import type { BudgetChargeResult, ExpenseAllocationInput } from '@/server/services/budgetService'
 import * as financialRegister from '@/server/services/financialRegisterService'
 import * as auditService from '@/server/services/auditService'
 import { assertNotSelfReview } from '@/server/lib/selfReview'
@@ -29,6 +31,8 @@ import {
   FinancialError, runFinancialTransaction, type FinancialTx, type IdempotencyContext,
 } from '@/server/lib/financialUnitOfWork'
 import { gt, toNumber, ZERO } from '@/lib/money'
+import { isFinanceV2, get as getSetting } from '@/server/services/settingsService'
+import { SETTING_KEYS } from '@shared/types/settings'
 import { createMappingResolver, expenseKeyForCategory } from '@/server/services/accountMappingService'
 
 // [P2-02] The expense account is no longer a table in this file. Each ExpenseCategory names a posting-map key
@@ -52,6 +56,35 @@ async function lockExpense(tx: FinancialTx, id: string): Promise<Expense> {
   return expense
 }
 
+/**
+ * [P4-02] Rules that must hold before an expense is approved while finance.v2.expenses is ON (A1-F8, EV-A):
+ *   - above `finance.expense.evidenceThreshold` the expense needs a receipt or invoice (a current evidence file, or the
+ *     receipt uploaded before evidence rows existed);
+ *   - an expense on a purchase order needs its goods receipt, unless it was recorded as an emergency purchase.
+ */
+async function assertApprovalRules(tx: FinancialTx, expense: Expense): Promise<void> {
+  const threshold = await getSetting(SETTING_KEYS.FINANCE_EXPENSE_EVIDENCE_THRESHOLD)
+  if (gt(expense.amount, threshold)) {
+    const live = await tx.financialEvidence.count({
+      where: { ownerType: 'EXPENSE', ownerId: expense.id, supersededById: null },
+    })
+    if (live === 0 && !expense.receiptKey) {
+      throw new FinancialError(
+        'EVIDENCE_MISSING', 422,
+        `An expense above MWK ${threshold.toLocaleString('en-US')} needs its receipt or supplier invoice attached before it can be approved.`,
+        { threshold, amount: toNumber(expense.amount) },
+      )
+    }
+  }
+  if (expense.purchaseOrderId && !expense.goodsReceiptId && !expense.emergency) {
+    throw new FinancialError(
+      'EVIDENCE_MISSING', 422,
+      'An expense on a purchase order needs the goods receipt, or must be recorded as an emergency purchase with a reason.',
+      { purchaseOrderId: expense.purchaseOrderId },
+    )
+  }
+}
+
 const supplierParty = (expense: Expense) =>
   expense.supplierId ? { partyType: 'SUPPLIER' as const, partyId: expense.supplierId } : {}
 
@@ -60,6 +93,8 @@ export interface ApproveExpenseOptions {
   budgetOverrideReason?: string
   /** alpha_admin passes every role rule, including who may override a budget. */
   superUser?: boolean
+  /** [P4-01] The budget line(s) the approver charges, adding up to the expense. Without it: the line on the expense, or the one that matches. */
+  allocations?: readonly ExpenseAllocationInput[]
   idempotency?: IdempotencyContext
 }
 
@@ -81,7 +116,12 @@ export async function approveExpense(
     throw new FinancialError('FORBIDDEN', 403, 'Only High Rank can approve an expense that no budget covers.')
   }
 
+  // [P4-02] While finance.v2.expenses is ON approval books the expense as OWED (Dr expense / Cr Accounts Payable, PR-11) and
+  // never credits cash (X-27): money leaves only through a payment voucher (P4-03). `paidImmediately` is then ignored.
+  const v2 = await isFinanceV2('expenses')
+  const paidNow = paidImmediately && !v2
   let budgetId: string | null = null
+  let override: BudgetChargeResult['override'] = null
   const expense = await runFinancialTransaction(
     { actorUid, idempotency: options.idempotency },
     async (tx) => {
@@ -89,6 +129,7 @@ export async function approveExpense(
       // [Issue 7] Whoever recorded an expense may not approve it (Approvals Hub parity).
       assertNotSelfReview(current.recordedByUid, actorUid, 'expense')
       const now = new Date()
+      if (v2) await assertApprovalRules(tx, current)
       // Conditional claim: only one caller can move PENDING → APPROVED.
       const claim = await tx.expense.updateMany({
         where: { id, status: 'PENDING' },
@@ -96,13 +137,31 @@ export async function approveExpense(
           status: 'APPROVED',
           approvedByUid: actorUid,
           approvedAt: now,
-          ...(paidImmediately ? { paidAt: now, paidByUid: actorUid } : {}),
+          // [P4-03] The version 1 route that books it as paid also keeps the payment columns true, so a later switch to
+          // vouchers cannot pay the same expense again.
+          ...(paidNow ? { paidAt: now, paidByUid: actorUid, paymentStatus: 'PAID' as const, paidTotal: current.amount } : {}),
+          ...(v2 ? { version: { increment: 1 } } : {}),
         },
       })
       if (claim.count !== 1) throw alreadyDecided(current.status)
 
       const approved = await tx.expense.findUniqueOrThrow({ where: { id } })
-      budgetId = (await budgetService.updateBudgetSpent(tx, approved, { overrideReason })).budgetId
+      // [P4-04] An expense on a purchase order uses up that order's commitment: the committed money becomes spent, so it is not
+      // counted twice, and the part not used stays committed until the order is closed.
+      const orderCommitment = v2 && approved.purchaseOrderId
+        ? await tx.budgetCommitment.findFirst({
+          where: { purchaseOrderId: approved.purchaseOrderId, status: 'COMMITTED' }, select: { id: true },
+        })
+        : null
+      const charge = await budgetService.updateBudgetSpent(tx, approved, {
+        overrideReason, actorUid, ...(options.allocations ? { allocations: options.allocations } : {}),
+        ...(orderCommitment ? { consumingCommitmentId: orderCommitment.id } : {}),
+      })
+      if (orderCommitment) {
+        await budgetWindowService.consumeCommitment(tx, orderCommitment.id, approved.id, approved.amount, actorUid)
+      }
+      budgetId = charge.budgetId
+      override = charge.override ?? null
 
       let registerId: string | undefined
       if (gt(approved.amount, ZERO)) {
@@ -116,7 +175,7 @@ export async function approveExpense(
             sourceId: id,
             eventKey: 'RECOGNITION',
             // An expense that is only owed moves no cash yet.
-            direction: paidImmediately ? 'OUT' : 'NONE',
+            direction: paidNow ? 'OUT' : 'NONE',
             amount: approved.amount,
             occurredAt: now,
             actorUid,
@@ -134,7 +193,7 @@ export async function approveExpense(
                 debit: amount,
                 description: approved.description,
               },
-              paidImmediately
+              paidNow
                 ? { accountCode: await accounts.code('ASSET.LEGACY_CASH'), credit: amount, description: 'Cash paid for expense' }
                 : { accountCode: await accounts.code('LIAB.AP'), credit: amount, description: `Owed — ${approved.description}` },
             ],
@@ -144,7 +203,7 @@ export async function approveExpense(
       }
 
       // The override is the reason this approval was allowed: it is recorded with the approval or not at all.
-      if (budgetId === null) {
+      if (override !== null) {
         await auditService.log({
           action: 'finance.expense_budget_overridden', entityType: 'Expense', entityId: id, actorUid, actorRole,
           metadata: {
@@ -160,15 +219,15 @@ export async function approveExpense(
         action: 'finance.expense_approved', entityType: 'Expense', entityId: id, actorUid, actorRole,
         financialTransactionId: registerId,
         before: { status: 'PENDING' },
-        after: { status: 'APPROVED', amount: approved.amount, category: approved.category, paidImmediately, budgetId },
+        after: { status: 'APPROVED', amount: approved.amount, category: approved.category, paidImmediately: paidNow, budgetId },
       })
-      if (budgetId === null) {
+      if (override !== null) {
         await auditService.recordFinancial(tx, {
           action: 'finance.expense_budget_overridden', entityType: 'Expense', entityId: id, actorUid, actorRole,
           financialTransactionId: registerId, reason: overrideReason,
           after: {
             amount: approved.amount, category: approved.category,
-            academicYear: approved.academicYear, term: approved.term,
+            academicYear: approved.academicYear, term: approved.term, override,
           },
         })
       }
@@ -184,7 +243,7 @@ export async function approveExpense(
       entityId: id,
       actorUid,
       actorRole,
-      metadata: { context: { amount: Number(expense.amount), category: expense.category, paidImmediately, budgetId } },
+      metadata: { context: { amount: Number(expense.amount), category: expense.category, paidImmediately: paidNow, budgetId } },
     })
   }
 
@@ -208,10 +267,17 @@ export async function markExpensePaid(
       if (current.status !== 'APPROVED') {
         throw new FinancialError('STATE_CONFLICT', 409, 'Only approved expenses can be marked as paid.')
       }
+      // [P4-03] While finance.v2.expenses is ON money leaves only through a payment voucher (evidence, an approver, a payment account).
+      if (await isFinanceV2('expenses')) {
+        throw new FinancialError(
+          'GONE', 410,
+          'Marking an expense as paid has been replaced by payment vouchers. Use Record payment on the expense.',
+        )
+      }
       const now = new Date()
       const claim = await tx.expense.updateMany({
         where: { id, status: 'APPROVED', paidAt: null },
-        data: { paidAt: now, paidByUid: actorUid },
+        data: { paidAt: now, paidByUid: actorUid, paymentStatus: 'PAID', paidTotal: current.amount },
       })
       if (claim.count !== 1) {
         throw new FinancialError('STATE_CONFLICT', 409, 'This expense is already marked as paid.')

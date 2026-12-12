@@ -84,6 +84,9 @@ import * as settingsService from '@/server/services/settingsService'
 import * as auditService from '@/server/services/auditService'
 import { SETTING_KEYS } from '@shared/types/settings'
 import { nextInvoiceNumber } from '@/server/services/invoiceNumberService'
+import { generateInvoiceV2 } from '@/server/services/invoiceAccrualService'
+import { applyCreditToInvoice } from '@/server/services/studentCreditService'
+import { addInvoiceLineV2, applyLatePenaltiesV2 } from '@/server/services/invoiceAdjustmentService'
 // [P1-01] Exact Decimal money arithmetic (half-up, 2 dp) replaces the float `Math.round(n * 100) / 100`
 // that was repeated through this file (plan X-11, X-15).
 import {
@@ -211,7 +214,7 @@ export async function computeInvoiceCharges(
   const subtotal = toNumber(subtotalD)
 
   const scholarship = applyScholarship
-    ? await prisma.scholarship.findFirst({ where: { studentId, academicYear, isActive: true } })
+    ? await prisma.scholarship.findFirst({ where: { studentId, academicYear, isActive: true, approvalStatus: 'APPROVED' } })
     : null
   let discountD = ZERO
   if (scholarship) {
@@ -316,6 +319,20 @@ export async function generateInvoice(
    */
   options?: { deferSearchIndex?: boolean }
 ) {
+  // [P3-01] With finance.v2.receivables ON the invoice posts to the ledger as a receivable (invoiceAccrualService).
+  if (await settingsService.isFinanceV2('receivables')) {
+    // [P3-04] Open credit pays the new invoice inside the same transaction, as a claim on each credit (X-18).
+    const created = await generateInvoiceV2(data, actorUid, actorRole, chargeOptions, {
+      afterCreated: (chargeOptions?.consumeCredit ?? true)
+        ? async (tx, inv) => {
+            await applyCreditToInvoice(tx, { invoiceId: inv.id, appliedByUid: null, actorUid, actorRole })
+          }
+        : undefined,
+    })
+    if (!options?.deferSearchIndex) void algolia.indexInvoice(toAlgoliaInvoice(created))
+    return created
+  }
+
   const existing = await prisma.invoice.findUnique({
     where: { studentId_academicYear_term: { studentId: data.studentId, academicYear: data.academicYear, term: data.term } },
   })
@@ -727,6 +744,8 @@ export const LATE_PENALTY_ACTOR = 'system:late-penalties'
  */
 export async function applyLatePenalties(penaltyRate?: number): Promise<number> {
   const rate = penaltyRate ?? (await resolveLatePenaltyRate())
+  // [P3-05] With finance.v2.receivables ON the penalty is claimed, posted (PR-08) and OVERDUE is derived, not stored.
+  if (await settingsService.isFinanceV2('receivables')) return applyLatePenaltiesV2(rate)
   const now = new Date()
   const stillLate = {
     status: { in: ['UNPAID', 'PARTIAL'] as ('UNPAID' | 'PARTIAL')[] },
@@ -912,6 +931,10 @@ export async function addInvoiceLineItem(
   actorUid: string,
   actorRole: string
 ) {
+  // [P3-05] With finance.v2.receivables ON the added fee is locked, incremented and posted (invoiceAdjustmentService).
+  if (await settingsService.isFinanceV2('receivables')) {
+    return addInvoiceLineV2(data, actorUid, actorRole)
+  }
   const invoice = await prisma.invoice.findUniqueOrThrow({
     where: { id: data.invoiceId },
     include: { lineItems: true },

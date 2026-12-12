@@ -151,7 +151,12 @@ libraryRouter.patch('/borrowings/:id/return', verifyAuth, requirePermission('lib
   async (req, res) => {
     const parsed = ReturnBorrowingSchema.safeParse(req.body)
     if (!parsed.success) return res.status(400).json({ errors: parsed.error.flatten() })
-    return res.json(await libService.returnBook(String(req.params.id), parsed.data, req.user!.uid))
+    try {
+      return res.json(await libService.returnBook(String(req.params.id), parsed.data, req.user!.uid))
+    } catch (err: unknown) {
+      // [P6-01] A loan closed meanwhile, or a fine that cannot be booked, is answered with its reason.
+      return sendError(res, err, { defaultStatus: 400, tags: { module: 'library', route: 'return' } })
+    }
   })
 
 // [R21.2] "no where to change [a book's] status" outside of the return
@@ -321,12 +326,19 @@ libraryRouter.get('/my/fines', verifyAuth, requirePermission('library.viewOwnFin
     return res.json(await libService.listMyFines(req.user!.uid))
   })
 
+// [P6-04] "My library fines": the same person-scoped list with the receipts that paid each fine and, while something is
+// owed, the How to pay panel (accounts flagged RECEIVE_FINES, masked numbers). GET /my/fines above is kept as it was.
+libraryRouter.get('/fines/mine', verifyAuth, requirePermission('library.viewOwnFines'),
+  async (req, res) => {
+    return res.json(await libService.getMyFinesOverview(req.user!.uid))
+  })
+
 // ── FINE WAIVER REQUESTS (registered before GET /:id — see header) ──
 libraryRouter.get('/fine-waivers', verifyAuth, requireFinancePermission('fineWaiver.list'),
   async (req, res) => {
     const { status } = req.query as Record<string, string>
     return res.json(await workflowService.listFineWaiverRequests(
-      status as 'PENDING' | 'APPROVED' | 'REJECTED' | undefined,
+      status as 'PENDING' | 'APPROVED' | 'REJECTED' | 'WITHDRAWN' | undefined,
     ))
   })
 
@@ -370,6 +382,17 @@ libraryRouter.patch('/fine-waivers/:id/approve', verifyAuth, requireFinancePermi
       return res.status(replayAwareStatus(res, idempotency)).json({ ok: true })
     } catch (err: unknown) {
       return sendError(res, err, { tags: { module: 'library', route: 'waiver-approve' } })
+    }
+  })
+
+// [P6-03] The person who asked takes the request back while it is waiting. The service checks who asked (403 otherwise).
+libraryRouter.patch('/fine-waivers/:id/withdraw', verifyAuth,
+  async (req, res) => {
+    try {
+      await workflowService.withdrawFineWaiver(String(req.params.id), req.user!.uid)
+      return res.json({ ok: true })
+    } catch (err: unknown) {
+      return sendError(res, err, { tags: { module: 'library', route: 'waiver-withdraw' } })
     }
   })
 

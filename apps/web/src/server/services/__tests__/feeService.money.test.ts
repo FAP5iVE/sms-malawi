@@ -52,7 +52,7 @@ vi.mock('@/server/services/financialRegisterService', () => ({
 vi.mock('@/server/services/algoliaService', () => ({ updateInvoice: vi.fn() }))
 vi.mock('@/server/services/studentService', () => ({ resolveStudentFromUid: vi.fn() }))
 vi.mock('@/server/services/notificationService', () => ({ getSchoolBranding: vi.fn() }))
-vi.mock('@/server/services/settingsService', () => ({}))
+vi.mock('@/server/services/settingsService', () => ({ isFinanceV2: vi.fn(async () => false) })) // [P3-05] add-line and penalties dispatch on the receivables flag
 // [P2-02] The posting map resolver: with the registry off it answers with the codes the payment always used.
 vi.mock('@/server/services/accountMappingService', () => ({
   createMappingResolver: () => ({

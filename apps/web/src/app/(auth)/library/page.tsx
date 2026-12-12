@@ -75,6 +75,7 @@ import {
   useFineWaivers,
   useApproveFineWaiver,
   useRejectFineWaiver,
+  useWithdrawFineWaiver,
   useUpdateBook,
   useArchiveBook,
   useCreateBook,
@@ -87,9 +88,12 @@ import {
   useAssessFine,
   useOverdueByClass,
 }                            from '@/hooks/useLibrary'
+import { fineOutstanding } from '@shared/schemas/finance'
+import { statusWord } from '@/lib/hills/statusWord'
 import { apiFetch }          from '@/lib/api-client'
 import { usePermissions, useFinanceAccess } from '@/hooks/usePermissions'
-import { MyBorrowingsPanel, FineWaiverRequestPanel, RequestWaiverDialog, FINE_KIND_LABEL } from '@/components/library/MyLibrary'
+import { MyBorrowingsPanel, FineWaiverRequestPanel, HowToPayPanel, RequestWaiverDialog, RequestCancelDialog, FINE_KIND_LABEL } from '@/components/library/MyLibrary'
+import { useFinePaymentOptions } from '@/hooks/useFinances'
 import { toast } from 'sonner'
 import { DigitalResourceViewer } from '@/components/library/DigitalResourceViewer'
 import {
@@ -1164,12 +1168,12 @@ function AssessFineModal({ onClose }: { onClose: () => void }) {
 // backend route was needed: an active/overdue loan or a pending fine
 // both block clearance.
 function ClearanceCheckerModal({ allFines, onClose }: {
-  allFines: Array<{ id: string; studentId?: string | null; bookTitle: string; amount: number; status: string }>
+  allFines: Array<{ id: string; studentId?: string | null; bookTitle: string; amount: number; amountPaid: number; status: string }>
   onClose: () => void
 }) {
   const [borrower, setBorrower] = useState<BorrowerHit | null>(null)
   const { data: loans = [] } = useBorrowings({ studentId: borrower?.id, unreturned: true })
-  const pendingFines = borrower ? allFines.filter((f) => f.studentId === borrower.id && f.status === 'PENDING') : []
+  const pendingFines = borrower ? allFines.filter((f) => f.studentId === borrower.id && fineOutstanding(f) > 0) : []
   const outstandingLoans = loans as ApiBorrowing[]
   const isClear = !!borrower && outstandingLoans.length === 0 && pendingFines.length === 0
 
@@ -1199,7 +1203,7 @@ function ClearanceCheckerModal({ allFines, onClose }: {
               ))}
               {pendingFines.map((f) => (
                 <p key={f.id} className="text-sm text-body">
-                  💰 {f.bookTitle} - {formatMWK(f.amount)} pending
+                  💰 {f.bookTitle} - {formatMWK(fineOutstanding(f))} pending
                 </p>
               ))}
             </div>
@@ -1211,7 +1215,7 @@ function ClearanceCheckerModal({ allFines, onClose }: {
 }
 
 function LibraryContent() {
-  const { role }  = useAuthStore()
+  const { role, user: authUser }  = useAuthStore()
 
   // R19 — the active tab is derived from ?tab= during render via Next's
   // useSearchParams() (the codebase's established pattern — see
@@ -1316,9 +1320,10 @@ function LibraryContent() {
   // [P1-10] With finance.v2.permissions off, the library.waiveFine checks used before. With it on,
   // High Rank decides waivers; the list is also open to Finance and the library.
   const finance = useFinanceAccess()
-  const canSeeWaivers = finance.offers('fineWaiver.list', can('library.waiveFine'))
-  const canDecideWaivers = finance.offers('fineWaiver.decide', can('library.waiveFine'))
-  const canRequestWaiverForOthers = finance.offers('fineWaiver.requestForOthers', can('library.waiveFine'))
+  // [P6-03] The Library asks, High Rank decides (D-07): library.waiveFine no longer exists on any role.
+  const canSeeWaivers = finance.offers('fineWaiver.list', can('library.requestFineWaiver') || can('finance.approveFineWaiver'))
+  const canDecideWaivers = finance.offers('fineWaiver.decide', can('finance.approveFineWaiver'))
+  const canRequestWaiverForOthers = finance.offers('fineWaiver.requestForOthers', can('library.requestFineWaiver'))
   const finesHidden = finance.permissionsV2 && !finance.can('libraryFine.report')
 
   const { data: stats }             = useLibraryStats()
@@ -1340,10 +1345,18 @@ function LibraryContent() {
   // the visible list is then filtered from the same data, not a second
   // network round trip per status.
   const { data: allFines = [] } = useFines(undefined, { enabled: isLibStaff && !finesHidden })
-  const [fineStatusFilter, setFineStatusFilter] = useState<'' | 'PENDING' | 'PAID' | 'WAIVED'>('PENDING')
-  const fines = fineStatusFilter ? allFines.filter((f) => f.status === fineStatusFilter) : allFines
+  // 'OPEN' is every fine with money still owed: pending and part paid.
+  const [fineStatusFilter, setFineStatusFilter] = useState<'' | 'OPEN' | 'PAID' | 'WAIVED' | 'CANCELLED'>('OPEN')
+  const fines = fineStatusFilter === '' ? allFines
+    : fineStatusFilter === 'OPEN' ? allFines.filter((f) => fineOutstanding(f) > 0)
+      : allFines.filter((f) => f.status === fineStatusFilter)
   // [P1-09] The fine a waiver is being requested for (null = dialog closed)
   const [waiverFor, setWaiverFor] = useState<(typeof allFines)[number] | null>(null)
+  // [P6-03] The fine a cancellation is being requested for. Only offered when finance.v2.fines is on.
+  const [cancelFor, setCancelFor] = useState<(typeof allFines)[number] | null>(null)
+  const mayRequestCancel = finance.can('libraryFine.requestCancel')
+  const { data: fineOptions } = useFinePaymentOptions({ enabled: mayRequestCancel })
+  const canRequestCancel = mayRequestCancel && fineOptions?.finesV2 === true
   const { data: overdueByClass = [] } = useOverdueByClass()
 
   // Client-side grouping — the backend already returns the right sort
@@ -1392,6 +1405,7 @@ function LibraryContent() {
   const rejectRecommendation  = useRejectRecommendation()
   const approveFineWaiver     = useApproveFineWaiver()
   const rejectFineWaiver      = useRejectFineWaiver()
+  const withdrawFineWaiver    = useWithdrawFineWaiver()
   const approveDigitalResource = useApproveDigitalResource()
   const rejectDigitalResource  = useRejectDigitalResource()
 
@@ -1487,7 +1501,7 @@ function LibraryContent() {
     let rows: string[][] = []
     let filename = 'library-report.csv'
     if (reportsSubTab === 'fines') {
-      rows = [['Borrower', 'Book', 'Reason', 'Amount (MK)', 'Status'], ...fines.map((f) => [f.borrowerName, f.bookTitle, f.reason, String(f.amount), f.status])]
+      rows = [['Fine number', 'Borrower', 'Book', 'Reason', 'Amount (MK)', 'Paid (MK)', 'Status'], ...fines.map((f) => [f.fineNumber ?? '', f.borrowerName, f.bookTitle, f.reason, String(f.amount), String(f.amountPaid), statusWord(f.status)])]
       filename = 'fines-and-penalties-ledger.csv'
     } else if (reportsSubTab === 'catalogDist' && catalogReport) {
       rows = [['Category', 'Titles', 'Copies', 'Available'], ...catalogReport.byCategory.map((c) => [c.category, String(c.titleCount), String(c.copyCount), String(c.availableCount)])]
@@ -2066,13 +2080,14 @@ function LibraryContent() {
             <div className="space-y-4">
               {/* [FIX] Was a free-text "Fine ID" box nobody could fill in. The person now picks from
                   the fines charged to them (late, damaged and lost), each with its waiver status. */}
+              <HowToPayPanel />
               <FineWaiverRequestPanel />
 
               {canSeeWaivers && (
                 <div className="pt-1">
-                  <h3 className="font-heading font-semibold text-sm text-body mb-3">Pending fine waiver requests</h3>
+                  <h3 className="font-heading font-semibold text-sm text-body mb-3">Pending waiver and cancellation requests</h3>
                   {fineWaivers.length === 0 ? (
-                    <p className="text-sm text-muted">No pending waiver requests.</p>
+                    <p className="text-sm text-muted">No pending requests.</p>
                   ) : (
                     <ul className="divide-y divide-base">
                       {fineWaivers.map((w) => (
@@ -2081,10 +2096,18 @@ function LibraryContent() {
                             <span className="block font-medium text-body">
                               {w.borrowerName ?? 'Borrower'} - {w.bookTitle ?? 'Book'}
                               {w.kind ? <span className="ml-2 text-xs font-semibold text-muted">{FINE_KIND_LABEL[w.kind]}</span> : null}
-                              <span className="ml-2 text-xs font-semibold">{formatMWK(w.amount)}</span>
+                              <span className="ml-2 text-xs font-semibold">{formatMWK(w.outstandingNow ?? w.amount)}</span>
+                              {w.requestKind === 'CANCEL' && <span className="ml-2 text-xs font-semibold text-tone-coral">Cancel fine</span>}
                             </span>
-                            <span className="block text-xs text-muted">Their reason: {w.reason}</span>
+                            <span className="block text-xs text-muted">
+                              {w.fineAmountPaid ? `${formatMWK(w.fineAmountPaid)} already paid and kept. ` : ''}Their reason: {w.reason}
+                            </span>
                           </span>
+                          {!canDecideWaivers && w.requestedByUid === authUser?.uid && (
+                            <button type="button" onClick={() => withdrawFineWaiver.mutate(w.id)}
+                              disabled={withdrawFineWaiver.isPending}
+                              className="text-xs font-semibold text-muted underline min-h-11 disabled:opacity-60">Withdraw</button>
+                          )}
                           {canDecideWaivers && <div className="flex gap-3">
                             <button type="button" onClick={() => approveFineWaiver.mutate(w.id)}
                               disabled={approveFineWaiver.isPending || rejectFineWaiver.isPending}
@@ -2316,6 +2339,12 @@ function LibraryContent() {
           onClose={() => setWaiverFor(null)}
         />
       )}
+      {cancelFor && (
+        <RequestCancelDialog
+          fine={{ id: cancelFor.id, borrower: cancelFor.borrowerName, bookTitle: cancelFor.bookTitle, amount: cancelFor.amount }}
+          onClose={() => setCancelFor(null)}
+        />
+      )}
       {returningBorrowing && (
         <ReturnBookModal borrowing={returningBorrowing} onClose={() => setReturningBorrowing(null)} />
       )}
@@ -2453,9 +2482,9 @@ function LibraryContent() {
           Clearance & Audit Reports) matching the screenshot's pill bar,
           with Export CSV / Print trailing it instead of "+ Issue Book". */}
       {tab === 'reports' && isLibStaff && (() => {
-        const totalOutstanding = allFines.filter((f) => f.status === 'PENDING').reduce((sum, f) => sum + f.amount, 0)
-        const collectedTotal   = allFines.filter((f) => f.status === 'PAID').reduce((sum, f) => sum + f.amount, 0)
-        const totalAssessed    = allFines.reduce((sum, f) => sum + f.amount, 0)
+        const totalOutstanding = allFines.reduce((sum, f) => sum + fineOutstanding(f), 0)
+        const collectedTotal   = allFines.reduce((sum, f) => sum + f.amountPaid, 0)
+        const totalAssessed    = allFines.filter((f) => f.status !== 'CANCELLED').reduce((sum, f) => sum + f.amount, 0)
         const totalPhysicalCopies = catalogReport?.byCategory.reduce((sum, c) => sum + c.copyCount, 0) ?? 0
         const categoryBooks = selectedCategory ? (books as ApiBook[]).filter((b) => b.category === selectedCategory) : []
 
@@ -2495,7 +2524,7 @@ function LibraryContent() {
                   <div className="app-tint rounded-xl p-4">
                     <p className="text-xs font-heading font-semibold text-muted">Total outstanding (pending)</p>
                     <p className="text-2xl font-bold text-tone-amber mt-1.5">{formatMWK(totalOutstanding)}</p>
-                    <p className="text-xs text-tone-amber mt-1">{allFines.filter((f) => f.status === 'PENDING').length} uncollected fines</p>
+                    <p className="text-xs text-tone-amber mt-1">{allFines.filter((f) => fineOutstanding(f) > 0).length} uncollected fines</p>
                   </div>
                   <div className="app-tint rounded-xl p-4">
                     <p className="text-xs font-heading font-semibold text-muted">Collected treasury total</p>
@@ -2522,9 +2551,10 @@ function LibraryContent() {
                         className="border border-base rounded-lg px-3 py-1.5 text-sm bg-surface min-h-[36px]"
                         aria-label="Filter fines by status"
                       >
-                        <option value="PENDING">Pending</option>
+                        <option value="OPEN">Still owed</option>
                         <option value="PAID">Paid</option>
                         <option value="WAIVED">Waived</option>
+                        <option value="CANCELLED">Cancelled</option>
                         <option value="">All statuses</option>
                       </select>
                       <PermissionGuard permission="library.applyFine">
@@ -2536,7 +2566,9 @@ function LibraryContent() {
                   </div>
 
                   {fines.length === 0 ? (
-                    <p className="text-sm text-muted">No {fineStatusFilter ? fineStatusFilter.toLowerCase() : ''} fines.</p>
+                    <p className="text-sm text-muted">
+                      {fineStatusFilter === 'OPEN' ? 'No fines are owed.' : `No ${fineStatusFilter.toLowerCase()} fines.`}
+                    </p>
                   ) : (
                     <div className="divide-y divide-base">
                       {fines.map((f) => (
@@ -2544,19 +2576,21 @@ function LibraryContent() {
                           <div>
                             <p className="font-medium text-body">
                               {f.borrowerName} - {f.bookTitle}
-                              {f.status === 'PENDING' && <span className="ml-2 text-xs font-semibold text-status-warning">PENDING</span>}
+                              {fineOutstanding(f) > 0 && <span className="ml-2 text-xs font-semibold text-status-warning">{statusWord(f.status)}</span>}
                             </p>
                             <p className="text-xs text-muted">
+                              {f.fineNumber ? `${f.fineNumber} · ` : ''}
                               <span className="font-semibold">{FINE_KIND_LABEL[f.kind] ?? 'Fine'}</span> · {f.reason} · {formatMWK(f.amount)}
+                              {f.status === 'PARTIALLY_PAID' ? ` (${formatMWK(fineOutstanding(f))} left)` : ''}
                             </p>
                           </div>
-                          {f.status === 'PENDING' ? (
+                          {fineOutstanding(f) > 0 ? (
                             <div className="flex items-center gap-3 shrink-0">
-                              <PermissionGuard permission="library.clearFine">
+                              <PermissionGuard permission="library.applyFine">
                                 {/* [P1-09] The library takes no payment: Finance records it. */}
                                 <button
                                   type="button"
-                                  onClick={() => toast.info(`Send ${f.borrowerName} to Finance with ${formatMWK(f.amount)} for "${f.bookTitle}". Finance records the payment and the fine then shows as paid here.`)}
+                                  onClick={() => toast.info(`Send ${f.borrowerName} to Finance with ${formatMWK(fineOutstanding(f))} for "${f.bookTitle}". Finance records the payment and the fine then shows as paid here.`)}
                                   className="text-xs font-semibold text-tone-teal app-action"
                                 >
                                   Send to Finance
@@ -2565,10 +2599,13 @@ function LibraryContent() {
                               {canRequestWaiverForOthers && (
                                 <button type="button" onClick={() => setWaiverFor(f)} className="text-xs font-semibold text-muted app-action">Request waiver</button>
                               )}
+                              {canRequestCancel && f.status === 'PENDING' && !Number(f.amountPaid ?? 0) && (
+                                <button type="button" onClick={() => setCancelFor(f)} className="text-xs font-semibold text-muted app-action">Ask to cancel</button>
+                              )}
                             </div>
                           ) : (
-                            <span className="text-xs font-semibold shrink-0 text-status-success">
-                              {f.status}
+                            <span className={`text-xs font-semibold shrink-0 ${f.status === 'PAID' ? 'text-status-success' : 'text-muted'}`}>
+                              {statusWord(f.status)}
                             </span>
                           )}
                         </div>

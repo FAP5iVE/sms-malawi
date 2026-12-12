@@ -259,6 +259,12 @@ export const SETTING_VALUE_SCHEMAS: { readonly [K in SettingKey]: z.ZodType } = 
   [SETTING_KEYS.FINANCE_V2_LEDGER_ENGINE]:     z.boolean(),
   [SETTING_KEYS.FINANCE_V2_ACCOUNTS_REGISTRY]: z.boolean(),
   [SETTING_KEYS.FINANCE_FISCAL_YEAR_START_MONTH]: z.number().int().min(1).max(12),
+  // [P4] Expenses and procurement
+  [SETTING_KEYS.FINANCE_EXPENSE_EVIDENCE_THRESHOLD]: z.number().min(0).max(1_000_000_000),
+  [SETTING_KEYS.FINANCE_EXPENSE_PAYMENT_APPROVAL_THRESHOLD]: z.number().min(0).max(1_000_000_000),
+  [SETTING_KEYS.PROCUREMENT_MATCH_QTY_TOLERANCE_PERCENT]: z.number().min(0).max(100),
+  [SETTING_KEYS.PROCUREMENT_MATCH_PRICE_TOLERANCE_PERCENT]: z.number().min(0).max(100),
+  [SETTING_KEYS.ASSETS_ADVANCE_MAX_PERCENT_OF_ORDER]: z.number().min(0).max(100),
   [SETTING_KEYS.FINANCE_V2_RECEIVABLES]:       z.boolean(),
   [SETTING_KEYS.FINANCE_V2_EXPENSES]:          z.boolean(),
   [SETTING_KEYS.FINANCE_V2_PAYROLL]:           z.boolean(),
@@ -268,12 +274,22 @@ export const SETTING_VALUE_SCHEMAS: { readonly [K in SettingKey]: z.ZodType } = 
   [SETTING_KEYS.FINANCE_V2_REPORTS]:           z.boolean(),
   [SETTING_KEYS.FINANCE_V2_PERMISSIONS]:       z.boolean(),
   [SETTING_KEYS.FINANCE_V2_PROPOSALS]:         financeV2ProposalsSchema,
+  // [P3] Receivables settings
+  [SETTING_KEYS.FINANCE_REVENUE_RECOGNITION_MODE]:  z.enum(['TERM_START', 'ON_INVOICE']),
+  [SETTING_KEYS.FINANCE_PAYMENT_MAX_BACKDATE_DAYS]: z.number().int().min(0).max(366),
+  [SETTING_KEYS.FINANCE_PAYMENT_MAX_AMOUNT]:        z.number().positive().max(1_000_000_000_000),
 
   // ── Finance — payroll
   [SETTING_KEYS.FINANCE_PAYROLL_RUN_DAY]:
     dayOfMonthSchema,
   [SETTING_KEYS.FINANCE_PENSION_PERCENT]:
     percentSchema('Pension percent'),
+  [SETTING_KEYS.FINANCE_EMPLOYER_PENSION_PERCENT]:
+    percentSchema('Employer pension percent'), // [P5-01]
+  [SETTING_KEYS.LIBRARY_FINES_STAFF_PAYROLL_DEDUCTION_ENABLED]:
+    z.boolean(), // [P5-08]
+  [SETTING_KEYS.LIBRARY_FINES_MAX_DEDUCTION_PERCENT_OF_NET]:
+    percentSchema('Fine deduction cap'), // [P5-08]
   [SETTING_KEYS.FINANCE_PAYE_BRACKETS]:
     payeBracketsSchema,
   [SETTING_KEYS.STAFF_LOAN_INTEREST_RATE]:
@@ -296,6 +312,10 @@ export const SETTING_VALUE_SCHEMAS: { readonly [K in SettingKey]: z.ZodType } = 
     nonNegativeIntSchema('Fine grace days').max(30),
   [SETTING_KEYS.LIBRARY_REMINDER_DAYS_BEFORE]:
     positiveIntSchema('Reminder days before due').max(30),
+  [SETTING_KEYS.LIBRARY_FINES_ALLOW_PARTIAL]:
+    z.boolean(),
+  [SETTING_KEYS.LIBRARY_FINES_PAY_INSTRUCTIONS]:
+    z.string().max(1000),
 
   // ── HR
   [SETTING_KEYS.HR_MAX_CONCURRENT_LEAVE_PCT]:

@@ -58,6 +58,7 @@
 
 import 'server-only'
 import { prisma }               from '@/lib/prisma'
+import { fineOutstanding, OPEN_FINE_STATUSES } from '@shared/schemas/finance'
 import { logger }               from '@/lib/logger'
 import { getPassMarkThreshold } from '@/server/services/gradeService'
 import { getTermDateRange }     from '@/server/services/attendanceService'
@@ -493,8 +494,8 @@ async function gatherFacts(ids: string[], period: RiskPeriod): Promise<{
         select: { studentId: true, dueDate: true },
       }),
       prisma.libraryFine.findMany({
-        where:  { studentId: { in: part }, status: 'PENDING' },
-        select: { studentId: true, amount: true, borrowing: { select: { status: true } } },
+        where:  { studentId: { in: part }, status: { in: [...OPEN_FINE_STATUSES] } },
+        select: { studentId: true, amount: true, amountPaid: true, status: true, borrowing: { select: { status: true } } },
       }),
     ])
 
@@ -582,7 +583,7 @@ async function gatherFacts(ids: string[], period: RiskPeriod): Promise<{
     for (const fine of fines) {
       const f = fine.studentId ? facts.get(fine.studentId) : undefined
       if (!f) continue
-      f.library.pendingFines += Number(fine.amount)
+      f.library.pendingFines += fineOutstanding(fine)
       if (fine.borrowing?.status === 'LOST') f.library.lostCount++
     }
   }

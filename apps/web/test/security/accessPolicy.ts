@@ -100,6 +100,7 @@ export const ENDPOINT_POLICY: Readonly<Record<string, EndpointPolicy>> = {
   "GET /api/hr/loans/mine": { category: 'own-data', reason: "Subject is the verified uid from the token; no client-supplied owner id is trusted." },
   "POST /api/hr/loans/request": { category: 'own-data', reason: "Subject is the verified uid from the token; no client-supplied owner id is trusted." },
   "POST /api/library/fine-waivers": { category: 'object-checked', reason: "Caller must pass the finance access rule fineWaiver.requestForOthers or own the fine (libService.fineBelongsTo)." },
+  "PATCH /api/library/fine-waivers/:id/withdraw": { category: 'object-checked', reason: "libraryWorkflowService.withdrawFineWaiver compares the request's requestedByUid with the verified uid (403 otherwise) and claims the request only while it is PENDING." },
   "POST /api/auth/log-login-success": { category: 'own-data', reason: "Subject is the verified uid from the token; no client-supplied owner id is trusted." },
   "POST /api/auth/heartbeat": { category: 'own-data', reason: "Subject is the verified uid from the token; no client-supplied owner id is trusted." },
   "POST /api/auth/log-logout": { category: 'own-data', reason: "Subject is the verified uid from the token; no client-supplied owner id is trusted." },
@@ -145,6 +146,7 @@ export const ROUTE_HANDLER_POLICY: Readonly<Record<string, RouteHandlerPolicy>> 
   '/api/cron/fee-reminders': 'cron',
   '/api/cron/installment-check': 'cron',
   '/api/cron/late-penalties': 'cron',
+  '/api/cron/revenue-recognition': 'cron', // [P3-01]
   '/api/cron/overdue-library': 'cron',
   '/api/cron/risk-detection': 'cron',
   '/api/cron/scheduled-announcements': 'cron',

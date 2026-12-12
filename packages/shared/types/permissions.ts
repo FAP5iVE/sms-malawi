@@ -1130,8 +1130,8 @@ export const ROLE_PERMISSIONS: Readonly<Record<UserRole, ReadonlySet<Permission>
 
     // Finance — fines coordination only
     'finance.viewLibraryFines',
-    'finance.clearLibraryFine',
-    'finance.waiveFine',
+    // [P6-02] finance.clearLibraryFine removed: library staff cannot receive or clear a fine payment (D-07).
+    // [P6-03] finance.waiveFine removed: library staff ask for a waiver but never approve one (D-07, X-06).
 
     // Library — full operations
     'library.viewCatalog',
@@ -1140,8 +1140,8 @@ export const ROLE_PERMISSIONS: Readonly<Record<UserRole, ReadonlySet<Permission>
     'library.issueBook',
     'library.processReturn',
     'library.applyFine',
-    'library.clearFine',
-    'library.waiveFine',
+    // [P6-02] library.clearFine removed: the Library no longer clears a fine (D-07). Finance records the payment.
+    // [P6-03] library.waiveFine removed with finance.waiveFine: High Rank decides waivers and cancellations.
     'library.requestFineWaiver',     // [P1-10]
     'library.markLost',
     'library.markDamaged',
@@ -1842,14 +1842,77 @@ export const FINANCE_GATES = {
 
   // Library fines
   'libraryFine.list':      { permissions: ['finance.viewLibraryFines'], before: roles('high_rank', 'finance', 'library') },
-  'libraryFine.report':    { permissions: ['finance.viewLibraryFines'], before: anyOf('library.viewInventoryReports', 'library.clearFine') },
+  'libraryFine.report':    { permissions: ['finance.viewLibraryFines'], before: anyOf('library.viewInventoryReports', 'library.clearFine', 'library.applyFine') },
   'libraryFine.assess':    { permissions: ['library.applyFine'], before: roles('admin', 'library') },
-  'libraryFine.receive':   { permissions: ['finance.receiveLibraryFine'], before: roles('finance', 'library') },
-  'libraryFine.clearClosed': { permissions: ['library.applyFine'], before: anyOf('library.clearFine') },
+  // [P6-02] The Library no longer takes a fine's payment (D-07): Finance only, with the flag on or off.
+  'libraryFine.receive':   { permissions: ['finance.receiveLibraryFine'], before: roles('finance') },
+  'libraryFine.clearClosed': { permissions: ['library.applyFine'], before: anyOf('library.clearFine', 'library.applyFine') },
   'libraryFine.waiveClosed': { permissions: ['library.requestFineWaiver'], before: roles('library') },
-  'fineWaiver.list':       { permissions: ['finance.viewLibraryFines'], before: anyOf('library.waiveFine', 'finance.waiveFine') },
-  'fineWaiver.requestForOthers': { permissions: ['library.requestFineWaiver'], before: anyOf('library.waiveFine', 'finance.waiveFine') },
-  'fineWaiver.decide':     { permissions: ['finance.approveFineWaiver'], before: anyOf('library.waiveFine', 'finance.waiveFine') },
+  // [P6-03] Waivers and cancellations are decided by High Rank only (D-07, X-06), with the flag on or off. The Library
+  // asks (library.requestFineWaiver) and sees its own requests.
+  'fineWaiver.list':       { permissions: ['finance.viewLibraryFines'], before: anyOf('library.requestFineWaiver', 'finance.approveFineWaiver') },
+  'fineWaiver.requestForOthers': { permissions: ['library.requestFineWaiver'], before: anyOf('library.requestFineWaiver') },
+  'fineWaiver.decide':     { permissions: ['finance.approveFineWaiver'], before: anyOf('finance.approveFineWaiver') },
+  'libraryFine.requestCancel': { permissions: ['library.applyFine'], before: roles('library') },
+  // [P6-04] HR's exit check of a staff member's open fines, and the Finance fine reports. Both only read.
+  'libraryFine.staffClearance': unchanged('finance.viewLibraryFines', 'hr.viewAnyProfile'),
+  'libraryFine.fineReports':   { permissions: ['finance.viewReports'], before: roles('admin', 'high_rank', 'finance') },
+  // [P6-02] The new payment workflow (finance.v2.fines): Finance receives and asks for a reversal, High Rank decides.
+  'libraryFine.receivePayment': { permissions: ['finance.receiveLibraryFine'], before: roles('finance') },
+  'libraryFine.reversePayment': { permissions: ['finance.reversePayment'], before: roles('finance') },
+  'libraryFine.decideReversal': { permissions: ['finance.approveReversal'], before: roles('high_rank') },
+
+  // [P3] Receivables: payments v2, credits, refunds, sponsors (Finance Hardening Plan, phase P3). New rows are added here, at the end.
+  'credit.apply':          { permissions: ['finance.applyCredit'], before: roles('admin', 'finance') },
+  // [P3-06] Reversing a payment, voiding an invoice, a credit note. Asking is Finance's; deciding is High Rank's, never the same person.
+  // A void and a credit note are decided under finance.approveReversal: finance.voidInvoice is held by the people who ask.
+  'paymentReversal.request': { permissions: ['finance.reversePayment'], before: roles('admin', 'high_rank', 'finance') },
+  'paymentReversal.approve': { permissions: ['finance.approveReversal'], before: roles('admin', 'high_rank') },
+  'invoiceAdjustment.request': { permissions: ['finance.voidInvoice'], before: roles('admin', 'high_rank', 'finance') },
+  'invoiceAdjustment.approve': { permissions: ['finance.approveReversal'], before: roles('admin', 'high_rank') },
+  // [P3-07] Refunds of student credit: Finance asks and pays, High Rank approves; nobody does two of the three on one refund (SoD-03).
+  'refund.view':    { permissions: ['finance.manageRefunds', 'finance.approveRefund', 'finance.payRefund'], before: roles('admin', 'high_rank', 'finance') },
+  'refund.request': { permissions: ['finance.manageRefunds'], before: roles('admin', 'finance') },
+  'refund.approve': { permissions: ['finance.approveRefund'], before: roles('admin', 'high_rank') },
+  'refund.pay':     { permissions: ['finance.payRefund'], before: roles('admin', 'finance') },
+  // [P3-08] Scholarships need a second person to approve; sponsors are the third party that pays for some of them.
+  'scholarship.submit':  { permissions: ['finance.manageScholarships'], before: roles('admin', 'finance') },
+  'scholarship.approve': { permissions: ['finance.approveScholarship'], before: roles('admin', 'high_rank') },
+  'sponsor.view':        { permissions: ['finance.viewScholarships', 'finance.manageSponsors'], before: roles('admin', 'high_rank', 'finance') },
+  'sponsor.manage':      { permissions: ['finance.manageSponsors'], before: roles('admin', 'finance') },
+  'sponsor.payment':     { permissions: ['finance.recordPayment', 'finance.manageSponsors'], before: roles('admin', 'finance') },
+  // [P3-F3] Giving a sponsor's advance back: same three roles and permissions as a student refund (Finance asks and pays, High Rank approves).
+  'sponsorRefund.view':    { permissions: ['finance.manageRefunds', 'finance.approveRefund', 'finance.payRefund'], before: roles('admin', 'high_rank', 'finance') },
+  'sponsorRefund.request': { permissions: ['finance.manageRefunds'], before: roles('admin', 'finance') },
+  'sponsorRefund.approve': { permissions: ['finance.approveRefund'], before: roles('admin', 'high_rank') },
+  'sponsorRefund.pay':     { permissions: ['finance.payRefund'], before: roles('admin', 'finance') },
+
+  // [P4] Spending, budgets, procurement. New rows are appended here, one block, so the three phases merge cleanly.
+  'budget.submit':         { permissions: ['finance.manageBudget'], before: roles('admin', 'high_rank', 'finance') },
+  'budget.approve':        { permissions: ['finance.approveBudget'], before: roles('admin', 'high_rank') },
+  'expensePayment.view':   { permissions: ['finance.viewExpenses'], before: roles('admin', 'high_rank', 'finance') },
+  'expensePayment.record': { permissions: ['finance.recordExpensePayment'], before: roles('admin', 'finance') },
+  'expensePayment.approve': { permissions: ['finance.approveExpensePayment'], before: roles('admin', 'high_rank') },
+  'supplierInvoice.view':  { permissions: ['finance.manageSupplierInvoices'], before: roles('admin', 'high_rank', 'finance') },
+  // Itemised closing of an advance: Finance records what was spent or returned; High Rank writes off (the service checks which).
+  'advance.reconcileItems': { permissions: ['assets.manageAdvances', 'finance.approveAdvanceWriteOff'], before: anyOf('assets.manageAdvances') },
+
+  // [P5] Payroll payments, statutory remittances and staff loans. Same permissions as before; a void of a run that was
+  // already submitted is limited further inside the service.
+  'payroll.void':                unchanged('finance.runPayroll'),
+  'payroll.disburse':            unchanged('finance.disbursePayroll'),
+  'payroll.confirmDisbursement': unchanged('finance.confirmDisbursement'),
+  'statutory.view':              unchanged('finance.viewPayrollRuns'),
+  'statutory.pay':               unchanged('finance.manageStatutory'),
+  'loan.writeOff':               unchanged('finance.writeOffLoan'),
+  // Library fines taken from salary (P5-08, off): Finance records the consent, HR approves it.
+  // HR's approval permission is the one HR already uses for staff money approvals (Admin does not hold it).
+  'fineDeduction.view':          { permissions: ['finance.receiveLibraryFine', 'hr.approveLoan'], before: anyOf('finance.receiveLibraryFine', 'hr.approveLoan') },
+  'fineDeduction.record':        unchanged('finance.receiveLibraryFine'),
+  'fineDeduction.approve':       unchanged('hr.approveLoan'),
+  'fineDeduction.revoke':        { permissions: ['finance.receiveLibraryFine', 'hr.approveLoan'], before: anyOf('finance.receiveLibraryFine', 'hr.approveLoan') },
+  // A rollback is asked for by Finance and decided by High Rank. `payroll.rollback` (existing) stays the request.
+  'payroll.rollbackDecide':      { permissions: ['finance.rollbackPayroll', 'finance.approveRollback'], before: anyOf('finance.rollbackPayroll') },
 } as const satisfies Record<string, FinanceGateRule>
 
 export type FinanceGate = keyof typeof FINANCE_GATES

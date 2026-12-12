@@ -85,10 +85,11 @@ const payments = [
   pay(1, 100_000, 'CASH', new Date('2025-10-06T10:00:00')), // term 1 — out of scope
 ]
 
+// [P4-01] Only an APPROVED budget line counts as allocated, so the fixture lines are approved ones.
 const budgets = [
-  { academicYear: YEAR, category: 'UTILITIES', term: 1, allocated: 100_000 },
-  { academicYear: YEAR, category: 'UTILITIES', term: 2, allocated: 120_000 },
-  { academicYear: YEAR, category: 'MAINTENANCE', term: null, allocated: 300_000 },
+  { academicYear: YEAR, category: 'UTILITIES', term: 1, allocated: 100_000, approvalStatus: 'APPROVED' },
+  { academicYear: YEAR, category: 'UTILITIES', term: 2, allocated: 120_000, approvalStatus: 'APPROVED' },
+  { academicYear: YEAR, category: 'MAINTENANCE', term: null, allocated: 300_000, approvalStatus: 'APPROVED' },
 ]
 
 const exp = (category: string, term: number, amount: number, status: string) => ({
