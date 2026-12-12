@@ -31,17 +31,21 @@ import {
   useViewExpenseReceipt,
   useApproveExpense,
   useRejectExpense,
+  useBudgetVsActual,
 } from '@/hooks/useFinances'
 import { usePermissions, useFinanceAccess } from '@/hooks/usePermissions'
 import { useAuthStore } from '@/store/authStore'
 import { ApiError } from '@/lib/api-client'
 import { formatMWK } from '@shared/constants/malawi'
 import { format } from 'date-fns'
-import { ExpenseCategorySchema, type CreateExpenseInput } from '@shared/schemas/finance'
+import { ExpenseCategorySchema, type CreateExpenseV2Input } from '@shared/schemas/finance'
 import { z } from 'zod'
 import { Plus, Check, X, Paperclip, FileText, Loader2 } from 'lucide-react'
 import { Modal, MODAL_BTN_PRIMARY, MODAL_BTN_SECONDARY } from '@/components/shared/Modal'
 import { StatusText } from '@/components/shared/StatusText'
+import { ExpensePaymentDialog, outstandingOf } from '@/components/finances/ExpensePaymentDialog'
+import { ExpensePaymentsPanel } from '@/components/finances/ExpensePaymentsPanel'
+import type { ApiExpense } from '@shared/types/api'
 import { statusTone, statusWord } from '@/lib/hills/statusWord'
 
 type ExpenseCategoryType = z.infer<typeof ExpenseCategorySchema>
@@ -56,8 +60,12 @@ const CATEGORY_OPTIONS: ExpenseCategoryType[] = [
   'MISCELLANEOUS',
 ]
 
-const isNoBudget = (error: unknown) =>
-  error instanceof ApiError && (error.details as { code?: unknown } | undefined)?.code === 'NO_BUDGET'
+/** The refusals High Rank may override with a reason: no budget covers the expense, or the budget line is too low [P4-01]. */
+const budgetRefusal = (error: unknown): 'NO_BUDGET' | 'INSUFFICIENT_BUDGET' | null => {
+  if (!(error instanceof ApiError)) return null
+  const code = (error.details as { code?: unknown } | undefined)?.code
+  return code === 'NO_BUDGET' || code === 'INSUFFICIENT_BUDGET' ? code : null
+}
 
 export function ExpensesTab({ academicYear, term }: { academicYear: string; term: number }) {
   const { can } = usePermissions()
@@ -66,6 +74,10 @@ export function ExpensesTab({ academicYear, term }: { academicYear: string; term
   const canCreate = finance.offers('expense.create', can('finance.createExpense'))
   const canApprove = finance.offers('expense.approve', can('finance.approveExpense'))
   const canReject = finance.offers('expense.reject', can('finance.rejectExpense'))
+  // [P4-03] While finance.v2.expenses is on, an approved expense is paid with a payment voucher that another person approves.
+  const canRecordPayment = finance.offers('expensePayment.record', can('finance.recordExpensePayment'))
+  const canApprovePayment = finance.offers('expensePayment.approve', can('finance.approveExpensePayment'))
+  const [payTarget, setPayTarget] = useState<ApiExpense | null>(null)
 
   const { data: expenses = [], isLoading } = useExpenses({ academicYear, term })
   const { mutate: createExpense, isPending: isCreating } = useCreateExpense()
@@ -78,15 +90,16 @@ export function ExpensesTab({ academicYear, term }: { academicYear: string; term
   const { role, superUser } = useAuthStore()
   // Under finance.v2.permissions the super user counts as its own role (plan V-13).
   const mayOverrideBudget = role === 'high_rank' || (!finance.permissionsV2 && superUser)
-  const [override, setOverride] = useState<{ expenseId: string; paidImmediately: boolean; refusal: string } | null>(null)
+  const [override, setOverride] = useState<{ expenseId: string; paidImmediately: boolean; refusal: string; code: 'NO_BUDGET' | 'INSUFFICIENT_BUDGET' } | null>(null)
   const [overrideReason, setOverrideReason] = useState('')
 
   function approve(expenseId: string, paidImmediately: boolean) {
     approveExpense({ expenseId, paidImmediately }, {
       onError: (err) => {
-        if (!mayOverrideBudget || !isNoBudget(err)) return
+        const code = budgetRefusal(err)
+        if (!mayOverrideBudget || !code) return
         setOverrideReason('')
-        setOverride({ expenseId, paidImmediately, refusal: err.message })
+        setOverride({ expenseId, paidImmediately, refusal: err.message, code })
       },
     })
   }
@@ -106,6 +119,14 @@ export function ExpensesTab({ academicYear, term }: { academicYear: string; term
   const [amount, setAmount] = useState('')
   const [incurredAt, setIncurredAt] = useState(() => new Date().toISOString().slice(0, 10))
   const [receiptFile, setReceiptFile] = useState<File | null>(null)
+  // [P4-02] Which budget line pays for it. While finance.v2.expenses is on, approval books the expense as owed (payment is a
+  // separate step) and Salaries are paid through payroll, not recorded as expenses.
+  const [budgetId, setBudgetId] = useState('')
+  const { data: budgetLines = [] } = useBudgetVsActual(academicYear, term)
+  const lineChoices = budgetLines.filter(
+    (b) => b.category === category && b.approvalStatus === 'APPROVED',
+  )
+  const categoryOptions = finance.expensesV2 ? CATEGORY_OPTIONS.filter((c) => c !== 'SALARIES') : CATEGORY_OPTIONS
 
   const uploadInputRef = useRef<HTMLInputElement | null>(null)
   const [uploadTargetId, setUploadTargetId] = useState<string | null>(null)
@@ -116,17 +137,19 @@ export function ExpensesTab({ academicYear, term }: { academicYear: string; term
     setAmount('')
     setIncurredAt(new Date().toISOString().slice(0, 10))
     setReceiptFile(null)
+    setBudgetId('')
   }
 
   function submitCreate() {
     if (!description.trim() || !amount) return
-    const data: CreateExpenseInput = {
+    const data: CreateExpenseV2Input = {
       category,
       description: description.trim(),
       amount: Number(amount),
       academicYear,
       term,
       incurredAt,
+      ...(budgetId ? { budgetId } : {}),
     }
     createExpense(data, {
       onSuccess: (created) => {
@@ -155,6 +178,9 @@ export function ExpensesTab({ academicYear, term }: { academicYear: string; term
 
   return (
     <div className="space-y-4">
+      {finance.expensesV2 && (canRecordPayment || canApprovePayment) && (
+        <ExpensePaymentsPanel canApprove={canApprovePayment} />
+      )}
       {/* Hidden file input shared by every row's "Attach" action */}
       <input
         ref={uploadInputRef}
@@ -264,9 +290,39 @@ export function ExpensesTab({ academicYear, term }: { academicYear: string; term
                     )}
                   </td>
                   <td className="px-4 py-3">
+                    {finance.expensesV2 && e.status === 'APPROVED' && (
+                      <div className="flex items-center gap-2 justify-end">
+                        <span className="text-xs text-muted">
+                          {e.paymentStatus === 'PAID' ? 'Paid' : e.paymentStatus === 'PARTIALLY_PAID' ? 'Part paid' : 'Unpaid'}
+                          {Number(e.heldTotal ?? 0) > 0 ? ', payment waiting' : ''}
+                        </span>
+                        {canRecordPayment && outstandingOf(e) > 0 && (
+                          <button
+                            type="button"
+                            onClick={() => setPayTarget(e)}
+                            className="flex items-center gap-1 text-xs text-tone-amber app-action font-medium min-h-[44px]"
+                            aria-label={`Record payment for ${e.description}`}
+                          >
+                            Record payment
+                          </button>
+                        )}
+                      </div>
+                    )}
                     {e.status === 'PENDING' && (
                       <div className="flex items-center gap-2 justify-end">
-                        {canApprove && (
+                        {canApprove && finance.expensesV2 && (
+                          <button
+                            onClick={() => approve(e.id, false)}
+                            disabled={isApproving}
+                            className="flex items-center gap-1 text-xs text-emerald-700 app-action font-medium min-h-[44px]"
+                            type="button"
+                            aria-label={`Approve expense ${e.description}`}
+                            title="Approve: the expense is booked as owed; pay it from the Payments step"
+                          >
+                            <Check className="w-3.5 h-3.5" /> Approve
+                          </button>
+                        )}
+                        {canApprove && !finance.expensesV2 && (
                           <>
                             <button
                               onClick={() => approve(e.id, true)}
@@ -312,9 +368,11 @@ export function ExpensesTab({ academicYear, term }: { academicYear: string; term
         </div>
       </div>
 
+      {payTarget && <ExpensePaymentDialog expense={payTarget} onClose={() => setPayTarget(null)} />}
+
       {override && (
         <Modal
-          title="Approve without a budget?"
+          title={override.code === 'INSUFFICIENT_BUDGET' ? 'Approve over budget?' : 'Approve without a budget?'}
           size="s"
           onClose={() => setOverride(null)}
           busy={isApproving}
@@ -327,13 +385,17 @@ export function ExpensesTab({ academicYear, term }: { academicYear: string; term
               </button>
               <button type="submit" disabled={isApproving || !overrideReason.trim()} className={MODAL_BTN_PRIMARY}>
                 {isApproving ? <Loader2 className="w-4 h-4 animate-spin" /> : null}
-                Approve without budget
+                {override.code === 'INSUFFICIENT_BUDGET' ? 'Approve over budget' : 'Approve without budget'}
               </button>
             </>
           }
         >
           <p className="text-sm text-muted">{override.refusal}</p>
-          <p className="text-sm text-muted">No budget line will change. Your reason is recorded in the audit log.</p>
+          <p className="text-sm text-muted">
+            {override.code === 'INSUFFICIENT_BUDGET'
+              ? 'The budget line will go over what was set aside for it. Your reason is recorded in the audit log.'
+              : 'No budget line will change. Your reason is recorded in the audit log.'}
+          </p>
           <div>
             <label htmlFor="budget-override-reason" className="block text-sm font-medium mb-1.5">Reason</label>
             <textarea
@@ -392,9 +454,25 @@ export function ExpensesTab({ academicYear, term }: { academicYear: string; term
               className="input w-full"
               aria-label="Expense category"
             >
-              {CATEGORY_OPTIONS.map((c) => (
+              {categoryOptions.map((c) => (
                 <option key={c} value={c}>
                   {c}
+                </option>
+              ))}
+            </select>
+          </div>
+          <div>
+            <label htmlFor="expense-budget-line" className="block text-sm font-medium mb-1.5">Budget line</label>
+            <select
+              id="expense-budget-line"
+              value={budgetId}
+              onChange={(e) => setBudgetId(e.target.value)}
+              className="input w-full"
+            >
+              <option value="">Let the approver choose</option>
+              {lineChoices.map((b) => (
+                <option key={b.id} value={b.id}>
+                  {b.department} ({b.term ? `Term ${b.term}` : 'Full year'}), {formatMWK(b.available)} available
                 </option>
               ))}
             </select>

@@ -18,7 +18,7 @@ const h = vi.hoisted(() => {
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const prisma: any = {
     $queryRaw: vi.fn(),
-    expense: model(), budget: model(), libraryFine: model(), fineWaiverRequest: model(), assetAdvance: model(),
+    expense: model(), budget: model(), expenseBudgetAllocation: model(), budgetCommitment: { aggregate: vi.fn(), findFirst: vi.fn() }, financialEvidence: { count: vi.fn() }, libraryFine: model(), fineWaiverRequest: model(), assetAdvance: model(),
     staffLoan: model(), salaryStructure: model(), staffProfile: model(), student: model(),
     idempotencyRecord: model(), jobRun: { createMany: vi.fn(), updateMany: vi.fn(), deleteMany: vi.fn() },
   }
@@ -43,6 +43,7 @@ vi.mock('@/server/services/feeService', () => ({ applyLatePenalties: h.applyLate
 vi.mock('@sentry/nextjs', () => ({ captureException: vi.fn() }))
 
 import { approveExpense, markExpensePaid } from '../expenseApprovalService'
+import * as settings from '../settingsService'
 import { payLibraryFine, approveFineWaiver, createFineWaiverRequest } from '../libraryWorkflowService'
 import { reconcileAdvance, writeOffAdvance } from '../assetService'
 import { approveLoan, requestLoan, recordLoanRepayment, disburseLoan } from '../hrService'
@@ -72,6 +73,12 @@ beforeEach(() => {
 })
 
 // ─────────────────────────────────────────────────────────────────────────────
+/** A full budget row, as the exact-allocation code reads it. */
+const budgetLine = (id: string, over: Record<string, unknown> = {}) => ({
+  id, academicYear: '2026/2027', term: null, department: 'Admin', category: 'UTILITIES', approvalStatus: 'APPROVED',
+  allocated: dec('10000'), spent: dec('0'), ...over,
+})
+
 describe('expense approval', () => {
   const expense = (over: Record<string, unknown> = {}) => ({
     id: 'exp-00000001', status: 'PENDING', recordedByUid: 'recorder', amount: dec('250.50'), category: 'UTILITIES',
@@ -81,7 +88,7 @@ describe('expense approval', () => {
     h.prisma.expense.findUnique.mockResolvedValue(expense())
     h.prisma.expense.findUniqueOrThrow.mockResolvedValue(expense({ status: 'APPROVED' }))
     h.prisma.expense.updateMany.mockResolvedValue(claimed)
-    h.prisma.budget.findMany.mockResolvedValue([{ id: 'b1' }])
+    h.prisma.budget.findMany.mockResolvedValue([budgetLine('b1')])
   })
   const approve = (...args: [boolean?, Parameters<typeof approveExpense>[4]?]) =>
     approveExpense('exp-00000001', 'boss', 'high_rank', ...args)
@@ -90,6 +97,9 @@ describe('expense approval', () => {
     await approve(true)
     expect(h.prisma.expense.updateMany.mock.calls[0]![0].where).toEqual({ id: 'exp-00000001', status: 'PENDING' })
     expect(h.prisma.budget.update).toHaveBeenCalledWith({ where: { id: 'b1' }, data: { spent: { increment: dec('250.50') } } })
+    expect(h.prisma.expenseBudgetAllocation.create).toHaveBeenCalledWith({
+      data: { expenseId: 'exp-00000001', budgetId: 'b1', amount: dec('250.50'), createdByUid: 'boss' },
+    })
     expect(registeredEvent()).toMatchObject({
       type: 'EXPENSE_RECOGNITION', sourceType: 'EXPENSE', sourceId: 'exp-00000001', eventKey: 'RECOGNITION',
       direction: 'OUT', actorUid: 'boss', approvedByUid: 'boss',
@@ -113,6 +123,75 @@ describe('expense approval', () => {
     expect(h.audit).not.toHaveBeenCalled()
   })
 
+  // [P4-02] finance.v2.expenses ON: owed at approval, never cash (X-27); evidence and goods-receipt rules (A1-F8, EV-A).
+  describe('with finance.v2.expenses on', () => {
+    beforeEach(() => {
+      vi.mocked(settings.isFinanceV2).mockImplementation(async (module) => module === 'expenses')
+      vi.mocked(settings.get).mockResolvedValue(50_000 as never)
+      h.prisma.budgetCommitment.aggregate.mockResolvedValue({ _sum: { amount: null } })
+      h.prisma.financialEvidence.count.mockResolvedValue(0)
+    })
+
+    it('books the expense as owed and credits no cash, even when the caller sends paidImmediately', async () => {
+      await approve(true)
+      const claim = h.prisma.expense.updateMany.mock.calls[0]![0].data
+      expect(claim).not.toHaveProperty('paidAt')
+      expect(claim).toMatchObject({ status: 'APPROVED', version: { increment: 1 } })
+      expect(registeredEvent().direction).toBe('NONE')
+      expect(postedLines()).toEqual([['5100', 250.5, 0], ['2000', 0, 250.5]])
+    })
+
+    it('an expense above the threshold without evidence is refused before anything is claimed', async () => {
+      h.prisma.expense.findUnique.mockResolvedValue(expense({ amount: dec('60000'), receiptKey: null }))
+      await expect(approve(false)).rejects.toMatchObject({ code: 'EVIDENCE_MISSING', status: 422 })
+      expect(h.prisma.expense.updateMany).not.toHaveBeenCalled()
+      expect(h.prisma.budget.update).not.toHaveBeenCalled()
+      expect(h.recordAndPost).not.toHaveBeenCalled()
+    })
+
+    it('a current evidence file, or an older uploaded receipt, satisfies the rule; an amount at the threshold needs none', async () => {
+      h.prisma.expense.findUnique.mockResolvedValue(expense({ amount: dec('60000'), receiptKey: null }))
+      h.prisma.financialEvidence.count.mockResolvedValue(1)
+      await expect(approve(false)).resolves.toBeDefined()
+      expect(h.prisma.financialEvidence.count.mock.calls[0]![0].where).toEqual({ ownerType: 'EXPENSE', ownerId: 'exp-00000001', supersededById: null })
+
+      vi.clearAllMocks()
+      h.prisma.expense.findUnique.mockResolvedValue(expense({ amount: dec('60000'), receiptKey: 'old/receipt.pdf' }))
+      h.prisma.expense.findUniqueOrThrow.mockResolvedValue(expense({ amount: dec('60000'), status: 'APPROVED' }))
+      h.prisma.expense.updateMany.mockResolvedValue(claimed)
+      h.prisma.budget.findMany.mockResolvedValue([budgetLine('b1')])
+      h.prisma.budgetCommitment.aggregate.mockResolvedValue({ _sum: { amount: null } })
+      h.prisma.financialEvidence.count.mockResolvedValue(0)
+      h.recordAndPost.mockResolvedValue({ transactionId: 'ft1', transactionNumber: 'TXN-1', journalEntryId: 'je1' })
+      await expect(approve(false)).resolves.toBeDefined()
+
+      vi.clearAllMocks()
+      h.prisma.expense.findUnique.mockResolvedValue(expense({ amount: dec('50000'), receiptKey: null }))
+      h.prisma.expense.findUniqueOrThrow.mockResolvedValue(expense({ amount: dec('50000'), status: 'APPROVED' }))
+      h.prisma.expense.updateMany.mockResolvedValue(claimed)
+      h.prisma.budget.findMany.mockResolvedValue([budgetLine('b1')])
+      h.prisma.budgetCommitment.aggregate.mockResolvedValue({ _sum: { amount: null } })
+      h.prisma.financialEvidence.count.mockResolvedValue(0)
+      h.recordAndPost.mockResolvedValue({ transactionId: 'ft1', transactionNumber: 'TXN-1', journalEntryId: 'je1' })
+      await expect(approve(false)).resolves.toBeDefined()
+    })
+
+    it('an expense on a purchase order needs its goods receipt unless it is an emergency purchase', async () => {
+      h.prisma.expense.findUnique.mockResolvedValue(expense({ purchaseOrderId: 'po1', goodsReceiptId: null, emergency: false }))
+      await expect(approve(false)).rejects.toMatchObject({ code: 'EVIDENCE_MISSING', status: 422 })
+      expect(h.prisma.expense.updateMany).not.toHaveBeenCalled()
+
+      h.prisma.expense.findUnique.mockResolvedValue(expense({ purchaseOrderId: 'po1', goodsReceiptId: null, emergency: true }))
+      await expect(approve(false)).resolves.toBeDefined()
+    })
+
+    it('an expense that fits the budget line is approved; one over it is refused unless High Rank gives a reason', async () => {
+      h.prisma.budget.findMany.mockResolvedValue([budgetLine('b1', { allocated: dec('100'), spent: dec('0') })])
+      await expect(approve(false)).rejects.toMatchObject({ code: 'INSUFFICIENT_BUDGET' })
+      await expect(approve(false, { budgetOverrideReason: 'Urgent' })).resolves.toBeDefined()
+    })
+  })
+
   it('a posting failure is thrown, not swallowed', async () => {
     h.recordAndPost.mockRejectedValue(new Error('ledger down'))
     await expect(approve()).rejects.toThrow('ledger down')
@@ -120,7 +199,7 @@ describe('expense approval', () => {
   })
 
   it('two budget lines for the same spend: refused as AMBIGUOUS_BUDGET, even with a reason', async () => {
-    h.prisma.budget.findMany.mockResolvedValue([{ id: 'b1' }, { id: 'b2' }])
+    h.prisma.budget.findMany.mockResolvedValue([budgetLine('b1'), budgetLine('b2')])
     await expect(approve(true, { budgetOverrideReason: 'urgent' }))
       .rejects.toMatchObject({ code: 'AMBIGUOUS_BUDGET', status: 422 })
     expect(h.prisma.budget.update).not.toHaveBeenCalled()
@@ -130,7 +209,7 @@ describe('expense approval', () => {
   it('the budget match covers the expense term and the full-year line', async () => {
     await approve()
     expect(h.prisma.budget.findMany.mock.calls[0]![0].where).toEqual({
-      academicYear: '2026/2027', category: 'UTILITIES', OR: [{ term: 1 }, { term: null }],
+      academicYear: '2026/2027', category: 'UTILITIES', approvalStatus: 'APPROVED', OR: [{ term: 1 }, { term: null }],
     })
   })
 
@@ -197,6 +276,19 @@ describe('marking an expense paid', () => {
   it('T-06: marking it paid twice books once', async () => {
     h.prisma.expense.updateMany.mockResolvedValue(lost)
     await expect(pay()).rejects.toMatchObject({ code: 'STATE_CONFLICT', status: 409 })
+    expect(h.recordAndPost).not.toHaveBeenCalled()
+  })
+
+  it('keeps the payment columns true when it books the payment (P4-03)', async () => {
+    await pay()
+    expect(h.prisma.expense.updateMany.mock.calls[0]![0].data)
+      .toMatchObject({ paymentStatus: 'PAID', paidTotal: dec('80'), paidByUid: 'cashier' })
+  })
+
+  it('is gone while finance.v2.expenses is on: payment vouchers replace it (P4-03)', async () => {
+    vi.mocked(settings.isFinanceV2).mockImplementation(async (module) => module === 'expenses')
+    await expect(pay()).rejects.toMatchObject({ code: 'GONE', status: 410 })
+    expect(h.prisma.expense.updateMany).not.toHaveBeenCalled()
     expect(h.recordAndPost).not.toHaveBeenCalled()
   })
 
@@ -293,9 +385,17 @@ describe('asset advances', () => {
     h.prisma.assetAdvance.findUniqueOrThrow.mockResolvedValue(advance)
     await act('a1', { notes: 'n' } as never, 'u1', 'finance' as never)
     expect(h.prisma.assetAdvance.updateMany.mock.calls[0]![0]).toMatchObject({
-      where: { id: 'a1', status: 'PENDING' }, data: { status, reconciledByUid: 'u1' },
+      where: { id: 'a1', status: 'PENDING', financialAccountId: null }, data: { status, reconciledByUid: 'u1' },
     })
     expect(h.audit).toHaveBeenCalledTimes(1)
+  })
+
+  it('an advance paid from a payment account is not closed by the older routes: it needs the itemised reconciliation (P4-08)', async () => {
+    h.prisma.assetAdvance.updateMany.mockResolvedValue(lost)
+    h.prisma.assetAdvance.findUnique.mockResolvedValue({ status: 'PENDING' })
+    await expect(reconcileAdvance('a1', {} as never, 'u1', 'finance' as never))
+      .rejects.toMatchObject({ status: 409, message: expect.stringContaining('itemised reconciliation') })
+    expect(h.audit).not.toHaveBeenCalled()
   })
 
   it.each([

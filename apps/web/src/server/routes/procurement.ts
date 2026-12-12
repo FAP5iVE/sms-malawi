@@ -27,6 +27,12 @@ import {
   CreatePurchaseOrderSchema, CreateGoodsReceiptSchema,
 } from '@shared/schemas/assetsInventoryProcurement'
 import * as procurementService from '@/server/services/procurementService'
+import * as supplierInvoiceService from '@/server/services/supplierInvoiceService'
+import multer from 'multer'
+import { sendError } from '@/server/lib/sendError'
+import {
+  ApproveSupplierInvoiceSchema, RecordSupplierInvoiceSchema, SupplierInvoiceReasonSchema, SupplierPaymentDetailSchema,
+} from '@shared/schemas/finance'
 
 export const procurementRouter = Router()
 
@@ -204,6 +210,141 @@ procurementRouter.post('/purchase-orders/:id/cancel', verifyAuth, requirePermiss
     const id = param(req.params.id)
     if (!id) return res.status(400).json({ error: 'Purchase order id is required.' })
     return res.json(await procurementService.cancelPurchaseOrder(id, req.user.uid, req.user.role))
+  })
+
+// ── SUPPLIER INVOICES AND THE THREE-WAY MATCH [P4-06]
+const invoiceUpload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 10 * 1024 * 1024 } })
+
+procurementRouter.get('/supplier-invoices', verifyAuth, requirePermission('finance.manageSupplierInvoices'), async (req, res) => {
+  const status = typeof req.query.status === 'string' ? req.query.status : undefined
+  if (status && !['RECEIVED', 'MATCHED', 'DISPUTED', 'APPROVED', 'PAID', 'VOID'].includes(status)) {
+    return res.status(400).json({ error: 'Unknown status.' })
+  }
+  return res.json(await supplierInvoiceService.listSupplierInvoices({
+    ...(status ? { status: status as 'RECEIVED' } : {}),
+    ...(typeof req.query.supplierId === 'string' ? { supplierId: req.query.supplierId } : {}),
+  }))
+})
+
+procurementRouter.get('/supplier-invoices/awaiting', verifyAuth, requirePermission('finance.manageSupplierInvoices'), async (_req, res) => {
+  res.json(await supplierInvoiceService.listOrdersAwaitingInvoice())
+})
+
+procurementRouter.get('/supplier-invoices/ageing', verifyAuth, requirePermission('finance.manageSupplierInvoices'), async (_req, res) => {
+  res.json(await supplierInvoiceService.supplierAgeing())
+})
+
+procurementRouter.get('/supplier-invoices/:id', verifyAuth, requirePermission('finance.manageSupplierInvoices'), async (req, res) => {
+  try {
+    return res.json(await supplierInvoiceService.getSupplierInvoice(param(req.params.id) ?? ''))
+  } catch (err: unknown) {
+    return sendError(res, err, { tags: { module: 'procurement', route: 'supplier-invoice-get' } })
+  }
+})
+
+procurementRouter.post('/supplier-invoices', verifyAuth, requirePermission('finance.manageSupplierInvoices'),
+  invoiceUpload.single('evidence'), async (req, res) => {
+    if (!req.user) return res.status(401).json({ error: 'Not authenticated.' })
+    const parsed = RecordSupplierInvoiceSchema.safeParse(req.body ?? {})
+    if (!parsed.success) return res.status(400).json({ errors: parsed.error.flatten() })
+    try {
+      const invoice = await supplierInvoiceService.recordSupplierInvoice(
+        parsed.data,
+        req.file ? { buffer: req.file.buffer, originalname: req.file.originalname, mimetype: req.file.mimetype } : undefined,
+        req.user.uid, req.user.role,
+      )
+      return res.status(201).json(invoice)
+    } catch (err: unknown) {
+      return sendError(res, err, { tags: { module: 'procurement', route: 'supplier-invoice-record' } })
+    }
+  })
+
+procurementRouter.post('/supplier-invoices/:id/match', verifyAuth, requirePermission('finance.manageSupplierInvoices'), async (req, res) => {
+  if (!req.user) return res.status(401).json({ error: 'Not authenticated.' })
+  try {
+    return res.json(await supplierInvoiceService.matchSupplierInvoice(param(req.params.id) ?? '', req.user.uid, req.user.role))
+  } catch (err: unknown) {
+    return sendError(res, err, { tags: { module: 'procurement', route: 'supplier-invoice-match' } })
+  }
+})
+
+procurementRouter.post('/supplier-invoices/:id/dispute', verifyAuth, requirePermission('finance.manageSupplierInvoices'), async (req, res) => {
+  if (!req.user) return res.status(401).json({ error: 'Not authenticated.' })
+  const parsed = SupplierInvoiceReasonSchema.safeParse(req.body ?? {})
+  if (!parsed.success) return res.status(400).json({ errors: parsed.error.flatten() })
+  try {
+    return res.json(await supplierInvoiceService.disputeSupplierInvoice(param(req.params.id) ?? '', parsed.data.reason, req.user.uid, req.user.role))
+  } catch (err: unknown) {
+    return sendError(res, err, { tags: { module: 'procurement', route: 'supplier-invoice-dispute' } })
+  }
+})
+
+procurementRouter.post('/supplier-invoices/:id/void', verifyAuth, requirePermission('finance.manageSupplierInvoices'), async (req, res) => {
+  if (!req.user) return res.status(401).json({ error: 'Not authenticated.' })
+  const parsed = SupplierInvoiceReasonSchema.safeParse(req.body ?? {})
+  if (!parsed.success) return res.status(400).json({ errors: parsed.error.flatten() })
+  try {
+    return res.json(await supplierInvoiceService.voidSupplierInvoice(param(req.params.id) ?? '', parsed.data.reason, req.user.uid, req.user.role))
+  } catch (err: unknown) {
+    return sendError(res, err, { tags: { module: 'procurement', route: 'supplier-invoice-void' } })
+  }
+})
+
+procurementRouter.post('/supplier-invoices/:id/approve', verifyAuth, requirePermission('finance.approveSupplierInvoices'), async (req, res) => {
+  if (!req.user) return res.status(401).json({ error: 'Not authenticated.' })
+  const parsed = ApproveSupplierInvoiceSchema.safeParse(req.body ?? {})
+  if (!parsed.success) return res.status(400).json({ errors: parsed.error.flatten() })
+  try {
+    return res.json(await supplierInvoiceService.approveSupplierInvoice(
+      param(req.params.id) ?? '', parsed.data.acceptVarianceReason, req.user.uid, req.user.role,
+    ))
+  } catch (err: unknown) {
+    return sendError(res, err, { tags: { module: 'procurement', route: 'supplier-invoice-approve' } })
+  }
+})
+
+// ── SUPPLIER PAYMENT DETAILS [P4-06] (X-46): the number is stored encrypted; screens see only its last four digits.
+procurementRouter.get('/suppliers/:id/payment-details', verifyAuth, requirePermission('finance.manageSupplierInvoices'), async (req, res) => {
+  res.json(await supplierInvoiceService.listPaymentDetails(param(req.params.id) ?? ''))
+})
+
+procurementRouter.post('/suppliers/:id/payment-details', verifyAuth, requirePermission('finance.manageSupplierInvoices'), async (req, res) => {
+  if (!req.user) return res.status(401).json({ error: 'Not authenticated.' })
+  const parsed = SupplierPaymentDetailSchema.safeParse(req.body ?? {})
+  if (!parsed.success) return res.status(400).json({ errors: parsed.error.flatten() })
+  try {
+    return res.status(201).json(await supplierInvoiceService.addPaymentDetail(param(req.params.id) ?? '', parsed.data, req.user.uid, req.user.role))
+  } catch (err: unknown) {
+    return sendError(res, err, { tags: { module: 'procurement', route: 'supplier-payment-detail-add' } })
+  }
+})
+
+procurementRouter.post('/supplier-payment-details/:id/approve', verifyAuth, requirePermission('finance.approveSupplierInvoices'), async (req, res) => {
+  if (!req.user) return res.status(401).json({ error: 'Not authenticated.' })
+  try {
+    return res.json(await supplierInvoiceService.approvePaymentDetail(param(req.params.id) ?? '', req.user.uid, req.user.role))
+  } catch (err: unknown) {
+    return sendError(res, err, { tags: { module: 'procurement', route: 'supplier-payment-detail-approve' } })
+  }
+})
+
+procurementRouter.post('/supplier-payment-details/:id/retire', verifyAuth, requirePermission('finance.manageSupplierInvoices'), async (req, res) => {
+  if (!req.user) return res.status(401).json({ error: 'Not authenticated.' })
+  try {
+    return res.json(await supplierInvoiceService.retirePaymentDetail(param(req.params.id) ?? '', req.user.uid, req.user.role))
+  } catch (err: unknown) {
+    return sendError(res, err, { tags: { module: 'procurement', route: 'supplier-payment-detail-retire' } })
+  }
+})
+
+// [P4-04] Close a received order and give back what its budget commitment still holds (OP-11).
+procurementRouter.post('/purchase-orders/:id/close', verifyAuth, requirePermission('procurement.managePurchaseOrders'),
+  async (req, res) => {
+    if (!req.user) return res.status(401).json({ error: 'Not authenticated.' })
+    const id = param(req.params.id)
+    if (!id) return res.status(400).json({ error: 'Purchase order id is required.' })
+    const reason = typeof req.body?.reason === 'string' ? req.body.reason : undefined
+    return res.json(await procurementService.closePurchaseOrder(id, req.user.uid, req.user.role, reason))
   })
 
 // ── GOODS RECEIPTS ──

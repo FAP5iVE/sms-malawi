@@ -60,6 +60,8 @@ export type FinancialErrorCode =
   | 'OVER_LIMIT'
   | 'DUPLICATE_LINE'
   | 'UNBALANCED'
+  // [P4] Spending. New codes are added in this one block.
+  | 'EVIDENCE_MISSING'
 
 /** A money rule was broken. The message is written to be shown to the person; `code` is for the program. */
 export class FinancialError extends Error {

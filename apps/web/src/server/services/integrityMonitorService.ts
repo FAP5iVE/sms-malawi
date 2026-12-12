@@ -14,7 +14,7 @@
  *   INV-08  each account's stored balance equals the sum of its posted lines.
  *
  * Money records with NO entry at all are listed by the posting-recovery job (P1-07), not here.
- * INV-03…05 and INV-09 onwards are added by later phases.
+ * INV-05 (budget spent = its allocations) was added by P4-01. INV-03, INV-04 and INV-09 onwards are added by later phases.
  *
  * The checker REPORTS. It changes no financial record and decides no correct figure: repairs are plan P9.
  * One unresolved item per problem (the fingerprint); an item a person ACCEPTED is not listed again; an item whose
@@ -279,6 +279,49 @@ export const INTEGRITY_RULES: readonly IntegrityRule[] = [
                'difference', ("balance" - "fromLines")::text) AS "detail"
       FROM checked WHERE "balance" <> "fromLines"
       ORDER BY "id" LIMIT ${ROWS}`,
+  },
+  // [P4-01] INV-05: a budget line's `spent` is a cache of its expense allocations. Lines whose history was charged before
+  // allocations existed (and could not be backfilled with certainty) show here until the P9 repair; a WARNING, not an error.
+  {
+    id: 'INV-05.budget-spent', kind: 'LEDGER_CACHE_MISMATCH', severity: 'WARNING', sourceType: 'BUDGET',
+    description: 'Budget spent does not equal the sum of the expense allocations charged to the line',
+    query: () => Prisma.sql`
+      WITH alloc AS (
+        SELECT "budgetId", SUM("amount") AS "total" FROM "expense_budget_allocations" GROUP BY "budgetId"
+      )
+      SELECT b."id" AS "sourceId",
+             jsonb_build_object('department', b."department", 'category', b."category", 'academicYear', b."academicYear",
+               'spent', b."spent"::text, 'allocations', COALESCE(a."total", 0)::text,
+               'difference', (b."spent" - COALESCE(a."total", 0))::text) AS "detail"
+      FROM "budgets" b LEFT JOIN alloc a ON a."budgetId" = b."id"
+      WHERE b."spent" <> COALESCE(a."total", 0)
+      ORDER BY b."id" LIMIT ${ROWS}`,
+  },
+  // [P4-03] INV-21: what the vouchers pay never exceeds the expense, the totals on the expense are the sums of its vouchers
+  // (recorded ones are paid, those waiting for approval are held) and PAID means the whole amount. An expense paid in version 1 has
+  // no vouchers and is not looked at.
+  {
+    id: 'INV-21.expense-payments', kind: 'SUBLEDGER_MISMATCH', severity: 'ERROR', sourceType: 'EXPENSE',
+    description: 'Expense payment totals do not match the vouchers that pay it',
+    query: () => Prisma.sql`
+      WITH vouchers AS (
+        SELECT al."expenseId",
+               SUM(al."amount") AS "live",
+               COALESCE(SUM(al."amount") FILTER (WHERE p."status" = 'RECORDED'), 0) AS "recorded"
+          FROM "expense_payment_allocations" al
+          JOIN "expense_payments" p ON p."id" = al."expensePaymentId"
+         WHERE p."status" IN ('PENDING_APPROVAL', 'RECORDED')
+         GROUP BY al."expenseId"
+      )
+      SELECT e."id" AS "sourceId",
+             jsonb_build_object('amount', e."amount"::text, 'vouchers', v."live"::text, 'recorded', v."recorded"::text,
+               'paidTotal', e."paidTotal"::text, 'heldTotal', e."heldTotal"::text, 'paymentStatus', e."paymentStatus") AS "detail"
+        FROM "expenses" e JOIN vouchers v ON v."expenseId" = e."id"
+       WHERE v."live" > e."amount"
+          OR v."recorded" <> e."paidTotal"
+          OR v."live" - v."recorded" <> e."heldTotal"
+          OR ((e."paymentStatus" = 'PAID') <> (v."recorded" = e."amount"))
+       ORDER BY e."id" LIMIT ${ROWS}`,
   },
 ]
 

@@ -167,8 +167,9 @@ async function projectExpenses(
   academicYear:  string,
   forwardMonths: number,
 ): Promise<MonthlyDataPoint[]> {
+  // [P4-01] Only approved expenses are spending (X-31): a pending or rejected one is not.
   const expenses = await prisma.expense.findMany({
-    where:   { academicYear },
+    where:   { academicYear, status: 'APPROVED' },
     select:  { amount: true, incurredAt: true },
     orderBy: { incurredAt: 'asc' },
   })

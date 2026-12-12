@@ -477,13 +477,21 @@ async function resolveAdvance(
   // [P1-10] With finance.v2.permissions on, whoever paid the advance out does not also close it.
   const segregate = await settingsService.isFinanceV2('permissions')
   return runFinancialTransaction({ actorUid, idempotency }, async (tx) => {
+    // [P4-08] An advance paid from a payment account (it has a ledger entry) is closed only through the itemised reconciliation.
     const claim = await tx.assetAdvance.updateMany({
-      where: { id, status: 'PENDING' },
+      where: { id, status: 'PENDING', financialAccountId: null },
       data: { status, reconciledByUid: actorUid, reconciledAt: new Date(), notes },
     })
     if (claim.count !== 1) {
       const existing = await tx.assetAdvance.findUnique({ where: { id }, select: { status: true } })
       if (!existing) throw new FinancialError('NOT_FOUND', 404, 'Advance not found.')
+      if (existing.status === 'PENDING' || existing.status === 'PARTIALLY_RECONCILED') {
+        throw new FinancialError(
+          'STATE_CONFLICT', 409,
+          'This advance was paid from a payment account. Account for it with the itemised reconciliation (spent, returned, written off).',
+          { status: existing.status },
+        )
+      }
       throw new FinancialError(
         'STATE_CONFLICT', 409, 'This advance has already been resolved.', { status: existing.status },
       )

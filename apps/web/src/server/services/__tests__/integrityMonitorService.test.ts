@@ -81,9 +81,9 @@ beforeEach(() => {
 })
 
 describe('the rules', () => {
-  it('cover INV-01, 02, 06, 07 and 08', () => {
+  it('cover INV-01, 02, 05, 06, 07, 08 and 21', () => {
     expect([...new Set(INTEGRITY_RULES.map((r) => r.id.split('.')[0]))].sort())
-      .toEqual(['INV-01', 'INV-02', 'INV-06', 'INV-07', 'INV-08'])
+      .toEqual(['INV-01', 'INV-02', 'INV-05', 'INV-06', 'INV-07', 'INV-08', 'INV-21'])
   })
 
   it('have names that cannot be confused in a fingerprint', () => {
