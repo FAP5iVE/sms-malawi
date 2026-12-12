@@ -130,6 +130,9 @@ describe('expense approval', () => {
       vi.mocked(settings.get).mockResolvedValue(50_000 as never)
       h.prisma.budgetCommitment.aggregate.mockResolvedValue({ _sum: { amount: null } })
       h.prisma.financialEvidence.count.mockResolvedValue(0)
+      // The evidence-threshold cases below approve 50,000 to 60,000; a line of 10,000 would refuse them (INSUFFICIENT_BUDGET,
+      // which is correct and tested elsewhere), so these cases get a line that can take them.
+      h.prisma.budget.findMany.mockResolvedValue([budgetLine('b1', { allocated: dec('100000') })])
     })
 
     it('books the expense as owed and credits no cash, even when the caller sends paidImmediately', async () => {
@@ -159,7 +162,7 @@ describe('expense approval', () => {
       h.prisma.expense.findUnique.mockResolvedValue(expense({ amount: dec('60000'), receiptKey: 'old/receipt.pdf' }))
       h.prisma.expense.findUniqueOrThrow.mockResolvedValue(expense({ amount: dec('60000'), status: 'APPROVED' }))
       h.prisma.expense.updateMany.mockResolvedValue(claimed)
-      h.prisma.budget.findMany.mockResolvedValue([budgetLine('b1')])
+      h.prisma.budget.findMany.mockResolvedValue([budgetLine('b1', { allocated: dec('100000') })])
       h.prisma.budgetCommitment.aggregate.mockResolvedValue({ _sum: { amount: null } })
       h.prisma.financialEvidence.count.mockResolvedValue(0)
       h.recordAndPost.mockResolvedValue({ transactionId: 'ft1', transactionNumber: 'TXN-1', journalEntryId: 'je1' })
@@ -169,7 +172,7 @@ describe('expense approval', () => {
       h.prisma.expense.findUnique.mockResolvedValue(expense({ amount: dec('50000'), receiptKey: null }))
       h.prisma.expense.findUniqueOrThrow.mockResolvedValue(expense({ amount: dec('50000'), status: 'APPROVED' }))
       h.prisma.expense.updateMany.mockResolvedValue(claimed)
-      h.prisma.budget.findMany.mockResolvedValue([budgetLine('b1')])
+      h.prisma.budget.findMany.mockResolvedValue([budgetLine('b1', { allocated: dec('100000') })])
       h.prisma.budgetCommitment.aggregate.mockResolvedValue({ _sum: { amount: null } })
       h.prisma.financialEvidence.count.mockResolvedValue(0)
       h.recordAndPost.mockResolvedValue({ transactionId: 'ft1', transactionNumber: 'TXN-1', journalEntryId: 'je1' })
