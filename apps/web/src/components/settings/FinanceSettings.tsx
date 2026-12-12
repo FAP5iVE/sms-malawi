@@ -13,6 +13,7 @@ import { apiFetch }            from '@/lib/api-client'
 import { useAuthStore }        from '@/store/authStore'
 import { useFinanceAccess }    from '@/hooks/usePermissions'
 import { FeatureRollout }      from '@/components/settings/finance/FeatureRollout'
+import { EmployerCosts } from '@/components/settings/finance/EmployerCosts' // [P5-01]
 import { ChartOfAccounts }     from '@/components/settings/finance/ChartOfAccounts'
 import { PostingMap }          from '@/components/settings/finance/PostingMap'
 import { PaymentAccounts }     from '@/components/settings/finance/PaymentAccounts'
@@ -262,7 +263,7 @@ function FinanceGeneralSettings() {
   )
 }
 
-type FinanceSection = 'general' | 'accounts' | 'chart' | 'postingMap' | 'periods' | 'rollout'
+type FinanceSection = 'general' | 'accounts' | 'chart' | 'postingMap' | 'periods' | 'rollout' | 'employerCosts' // [P5-01]
 
 /**
  * Settings → Finance. Gains an internal sub-navigation (Finance Hardening
@@ -295,6 +296,7 @@ export function FinanceSettings() {
     ...(showChart ? [{ id: 'chart' as const, label: 'Chart of Accounts' }] : []),
     ...(showMap ? [{ id: 'postingMap' as const, label: 'Posting Map' }] : []),
     ...(showPeriods ? [{ id: 'periods' as const, label: 'Periods' }] : []),
+    ...(finance.can('payroll.view') ? [{ id: 'employerCosts' as const, label: 'Employer costs' }] : []), // [P5-01]
     { id: 'rollout' as const, label: 'Feature rollout' },
   ]
   const [picked, setPicked] = useState<FinanceSection | null>(null)
@@ -326,6 +328,7 @@ export function FinanceSettings() {
       {active === 'chart' && <ChartOfAccounts />}
       {active === 'postingMap' && <PostingMap />}
       {active === 'periods' && <FinancialPeriods />}
+      {active === 'employerCosts' && <EmployerCosts />}
       {active === 'rollout' && <FeatureRollout />}
     </div>
   )

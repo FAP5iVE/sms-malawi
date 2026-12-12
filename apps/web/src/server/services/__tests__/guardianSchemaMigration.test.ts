@@ -19,12 +19,12 @@ const read = (p: string) => fs.readFileSync(path.join(webRoot, p), 'utf8').repla
 const MIGRATION_DIR = 'prisma/migrations/20261104120000_guardian_portal'
 const schemaAll = read('prisma/schema.prisma')
 const sql = read(`${MIGRATION_DIR}/migration.sql`)
-// [P3] The guardian section runs from its marker to the next finance-hardening block ("// [P3] ..." and the like), which is
-// appended at the end of the file and holds other phases' models and enums. Without this the guardian migration would be
-// compared with every enum added after it.
-const fromGuardian = schemaAll.slice(schemaAll.indexOf('// GUARDIAN PORTAL'))
-const nextBlock = fromGuardian.search(/^\/\/ \[P\d+\] /m)
-const schema = nextBlock === -1 ? fromGuardian : fromGuardian.slice(0, nextBlock)
+// The guardian block runs from its marker to the next finance-hardening phase block ("// [P3] ...", "// [P5-08] ..." and the like),
+// which each phase appends at the end of the file and which holds other phases' models and enums, or to the end of the file.
+// Without this the guardian migration would be compared with every enum added after it.
+const guardianStart = schemaAll.indexOf('// GUARDIAN PORTAL')
+const nextPhaseBlock = schemaAll.slice(guardianStart).search(/^\/\/ \[P\d+(-\d+)?\]/m)
+const schema = schemaAll.slice(guardianStart, nextPhaseBlock === -1 ? undefined : guardianStart + nextPhaseBlock)
 
 // ── schema parsing ───────────────────────────────────────────────────────────
 interface Field { name: string; type: string; list: boolean; optional: boolean; attrs: string }

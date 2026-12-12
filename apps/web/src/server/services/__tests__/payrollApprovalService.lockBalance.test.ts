@@ -19,6 +19,11 @@ const h = vi.hoisted(() => {
   const prisma: any = {
     $queryRaw: vi.fn(async () => []),
     payrollRun: { findUnique: vi.fn(), updateMany: vi.fn(async () => ({ count: 1 })) },
+    // [P5-03] What a rollback looks at before it moves a run back: nothing was paid, no loan repayments, no remittances.
+    payslipPayment: { count: vi.fn(async () => 0) },
+    statutoryRemittance: { count: vi.fn(async () => 0), updateMany: vi.fn(async () => ({ count: 0 })) },
+    staffLoanRepayment: { findMany: vi.fn(async () => []) },
+    fineDeductionConsent: { findMany: vi.fn(async () => []) }, // [P5-08] a rollback also looks for fines payroll settled
     financialTransaction: {
       count: vi.fn(async () => 0), findFirst: vi.fn(),
       create: vi.fn(async () => ({ id: 'ft1', transactionNumber: 'TXN-2026-000001' })),
@@ -54,7 +59,8 @@ const run = (gross: string, net: string) => ({
 /** Lines the payroll handed to the journal, as [code, debit, credit]. */
 const registered = () => h.prisma.financialTransaction.create.mock.calls[0]![0].data
 /** The status change the lock or rollback claimed. */
-const claimOf = (from: string, to: string) => ({ where: { id: 'run1', status: from }, data: { status: to } })
+// [P5-03] The lock also records when and by whom, and a rollback counts itself: only the status change is checked here.
+const claimOf = (from: string, to: string) => ({ where: { id: 'run1', status: from }, data: expect.objectContaining({ status: to }) })
 const postedLines = () =>
   (h.prisma.journalEntry.create.mock.calls[0]![0].data.lines.create as Array<{ accountId: string; debit: Decimal; credit: Decimal }>)
     .map((l) => [l.accountId, String(l.debit), String(l.credit)])

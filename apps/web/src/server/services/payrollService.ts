@@ -87,6 +87,14 @@ import type { PayeBracket } from '@shared/types/settings'
 import type { ApiPayrollRunWindow, ApiSalaryStructure } from '@shared/types/api'
 import type { UserRole } from '@shared/types/roles'
 import { monthLeaveReduction, leaveDeductionAmount } from '@shared/utils/leave'
+import type { PayrollStatus } from '@prisma/client'
+import { FinancialError, runFinancialTransaction } from '@/server/lib/financialUnitOfWork'
+import { add, round2, ZERO, toNumber } from '@/lib/money'
+import * as fineDeductionService from '@/server/services/fineDeductionService'
+import { calculatePayslip, PayslipCalculationError, sumPayslips, type PayslipFigures } from '@/server/services/payrollCalculation'
+
+/** [P5-02] A run in one of these states no longer holds its month: a new version can be generated. */
+const RUN_DONE_STATES: PayrollStatus[] = ['VOIDED', 'FAILED']
 
 // ─────────────────────────────────────────────────────────────────────────────
 // RUN WINDOW — payroll_day_of_month / payroll_run_window_days
@@ -139,8 +147,9 @@ export async function getPayrollRunWindow(
   const now = new Date()
 
   const [existingRun, enrolledStaffCount] = await Promise.all([
-    prisma.payrollRun.findUnique({
-      where: { month_year: { month, year } },
+    // [P5-02] The month's live run: a VOIDED or FAILED run no longer holds the month.
+    prisma.payrollRun.findFirst({
+      where: { month, year, status: { notIn: RUN_DONE_STATES } },
       select: { id: true, status: true },
     }),
     prisma.salaryStructure.count(),
@@ -207,19 +216,23 @@ export async function discardStuckRun(
       { status: 409 }
     )
   }
-  // Defensive: a healthy transaction failure already rolls its own payslip
-  // inserts back, but delete any that somehow survived (e.g. a crash
-  // between the transaction committing and the final status update) so
-  // discarding never leaves orphaned Payslip rows behind.
+  // [P5-02] Nothing is deleted any more (TRG-08): the stuck run is marked FAILED and kept with its payslips, and
+  // the month is free for a new version. The claim makes a second discard (or a run that just finished) a 409.
   await prisma.$transaction(async (tx) => {
-    await tx.payslip.deleteMany({ where: { payrollRunId: runId } })
-    await tx.payrollRun.delete({ where: { id: runId } })
+    const claim = await tx.payrollRun.updateMany({
+      where: { id: runId, status: 'PROCESSING' },
+      data: { status: 'FAILED' },
+    })
+    if (claim.count !== 1) {
+      throw new FinancialError('STATE_CONFLICT', 409, 'This payroll run changed while it was being discarded. Reload and check it.')
+    }
     await auditService.recordFinancial(tx, {
       action: 'payroll.discardStuckRun', entityType: 'PayrollRun', entityId: runId, actorUid, actorRole,
       before: {
         month: run.month, year: run.year, status: run.status,
         totalGross: run.totalGross, totalNet: run.totalNet, runByUid: run.runByUid,
       },
+      after: { status: 'FAILED' },
     })
   })
   await auditService.logAfterCommit({
@@ -246,8 +259,8 @@ export async function processMonthlyPayroll(
   // Prevent duplicate payroll runs — once a month is run, it is
   // permanently locked; this constraint is the actual enforcement of that
   // (nothing below can ever re-create a row for the same month/year).
-  const existing = await prisma.payrollRun.findUnique({
-    where: { month_year: { month, year } },
+  const existing = await prisma.payrollRun.findFirst({
+    where: { month, year, status: { notIn: RUN_DONE_STATES } },
   })
   if (existing) {
     throw Object.assign(
@@ -255,6 +268,9 @@ export async function processMonthlyPayroll(
       { status: 409 }
     )
   }
+  // [P5-02] The next version of the month (1 when nothing was ever run; a VOIDED or FAILED run does not block it).
+  const latest = await prisma.payrollRun.findFirst({ where: { month, year }, orderBy: { version: 'desc' }, select: { version: true } })
+  const version = (latest?.version ?? 0) + 1
 
   // [PRODUCTION FIX] Run window enforcement — payroll_day_of_month/
   // payroll_run_window_days were real settings with no reader anywhere;
@@ -270,6 +286,12 @@ export async function processMonthlyPayroll(
       ),
       { status: 403 }
     )
+  }
+
+  // [P5-01] With finance.v2.payroll on, the payslips are worked out exactly (Decimal, rounded per payslip) and the run
+  // is saved in one short transaction without PDFs. Off, the calculation below is unchanged.
+  if (await settingsService.isFinanceV2('payroll')) {
+    return processMonthlyPayrollV2(month, year, version, runByUid)
   }
 
   // Salary structures of everyone still employed. A terminated staff member
@@ -408,7 +430,7 @@ export async function processMonthlyPayroll(
   const runId = await prisma.$transaction(
     async (tx) => {
       const run = await tx.payrollRun.create({
-        data: { month, year, totalGross, totalNet, runByUid, status: 'PROCESSING' },
+        data: { month, year, version, totalGross, totalNet, runByUid, status: 'PROCESSING' },
       })
 
       for (const ps of payslipData) {
@@ -469,6 +491,208 @@ export async function processMonthlyPayroll(
     }
   }
 
+  return runId
+}
+
+/**
+ * [P5-01 to P5-03] The run with finance.v2.payroll on.
+ *
+ * Everything is worked out in Decimal before the transaction opens. The transaction then writes the run and its
+ * payslips and nothing else: no PDF is made inside it (X-42), and no loan is touched (X-35: a loan is repaid when the
+ * run is LOCKED). Payslip PDFs are made afterwards, one at a time; a failure only leaves that payslip without its PDF,
+ * which is then made the first time it is opened (`ensurePayslipPdf`).
+ */
+async function processMonthlyPayrollV2(month: number, year: number, version: number, runByUid: string): Promise<string> {
+  const allSalaries = await prisma.salaryStructure.findMany()
+  if (allSalaries.length === 0) throw new Error('No salary structures found')
+
+  const [settings, employerPensionPercent] = await Promise.all([
+    settingsService.getMany([SETTING_KEYS.FINANCE_PAYE_BRACKETS, SETTING_KEYS.FINANCE_PENSION_PERCENT]),
+    settingsService.get(SETTING_KEYS.FINANCE_EMPLOYER_PENSION_PERCENT),
+  ])
+  const payeBrackets = settings.finance_paye_brackets
+  const pensionPercent = settings.finance_pension_percent
+
+  const profiles = await prisma.staffProfile.findMany({
+    where: { uid: { in: allSalaries.map((s) => s.staffUid) } },
+    select: { id: true, uid: true, firstName: true, lastName: true, status: true },
+  })
+  const terminated = new Set(profiles.filter((p) => p.status === 'TERMINATED').map((p) => p.uid))
+  const salaries = allSalaries.filter((s) => !terminated.has(s.staffUid))
+  if (salaries.length === 0) throw new Error('No active salary structures found')
+  const staffUids = salaries.map((s) => s.staffUid)
+  const profileByUid = new Map(profiles.filter((p) => !terminated.has(p.uid)).map((p) => [p.uid, p]))
+
+  const allowances = await prisma.staffAllowance.findMany({
+    where: {
+      staffUid: { in: staffUids },
+      OR: [{ recurring: true }, { recurring: false, paidMonth: month, paidYear: year }],
+    },
+  })
+  const allowanceTotal = new Map<string, ReturnType<typeof round2>>()
+  const allowanceLines = new Map<string, Array<{ type: string; amount: number }>>()
+  for (const a of allowances) {
+    allowanceTotal.set(a.staffUid, add(allowanceTotal.get(a.staffUid) ?? ZERO, a.amount))
+    const lines = allowanceLines.get(a.staffUid) ?? []
+    lines.push({ type: a.type, amount: toNumber(a.amount) })
+    allowanceLines.set(a.staffUid, lines)
+  }
+
+  const monthStart = new Date(Date.UTC(year, month - 1, 1))
+  const monthEnd = new Date(Date.UTC(year, month, 0))
+  const leaveRows = await prisma.leaveRequest.findMany({
+    where: { status: 'APPROVED', startDate: { lte: monthEnd }, endDate: { gte: monthStart }, staff: { uid: { in: staffUids } } },
+    select: {
+      startDate: true, endDate: true, fullPayDays: true, halfPayDays: true, unpaidDays: true,
+      staff: { select: { uid: true } },
+    },
+  })
+  const leaveByUid = new Map<string, typeof leaveRows>()
+  for (const r of leaveRows) {
+    const list = leaveByUid.get(r.staff.uid) ?? []
+    list.push(r)
+    leaveByUid.set(r.staff.uid, list)
+  }
+
+  // What is still owed on each active loan (a payslip never deducts more than that).
+  const staffIds = [...profileByUid.values()].map((p) => p.id)
+  const loans = await prisma.staffLoan.findMany({
+    where: { staffId: { in: staffIds }, status: { in: ['DISBURSED', 'REPAYING'] } },
+    select: { staffId: true, balance: true },
+  })
+  const loanBalanceByStaffId = new Map(loans.map((l) => [l.staffId, l.balance]))
+
+  // [P5-08] Library fines taken from salary: off unless the owner switched it on (and then only for staff who agreed).
+  // First the pay left before any fine, per person; then the fine each can lose this month; then the real payslips.
+  const netBeforeFine = new Map<string, ReturnType<typeof round2>>()
+  if (await fineDeductionService.isActive()) {
+    for (const sal of salaries) {
+      const profile = profileByUid.get(sal.staffUid)
+      if (!profile) continue
+      const fullGross = add(sal.baseSalary, allowanceTotal.get(sal.staffUid) ?? ZERO)
+      const leave = monthLeaveReduction(leaveByUid.get(sal.staffUid) ?? [], month, year)
+      try {
+        const base = calculatePayslip({
+          fullGross, leaveDeduction: round2(leaveDeductionAmount(toNumber(fullGross), leave.reductionDays, month, year)),
+          payeBrackets, pensionPercent, employerPensionPercent, plannedLoanDeduction: sal.monthlyLoanDeduction,
+          loanOutstanding: loanBalanceByStaffId.get(profile.id) ?? null,
+        })
+        netBeforeFine.set(profile.id, base.net)
+      } catch { /* the real payslip below reports the problem */ }
+    }
+  }
+  const plannedFines = await fineDeductionService.planFor(netBeforeFine)
+
+  const rows: Array<{
+    staffUid: string; staffName: string; staffId: string | null; figures: PayslipFigures
+    earnings: PayslipEarnings; capped: boolean
+  }> = []
+  for (const sal of salaries) {
+    const profile = profileByUid.get(sal.staffUid)
+    const staffName = profile ? `${profile.firstName} ${profile.lastName}` : sal.staffUid
+    const fullGross = add(sal.baseSalary, allowanceTotal.get(sal.staffUid) ?? ZERO)
+    const leave = monthLeaveReduction(leaveByUid.get(sal.staffUid) ?? [], month, year)
+    const leaveDeduction = round2(leaveDeductionAmount(toNumber(fullGross), leave.reductionDays, month, year))
+    let figures: PayslipFigures
+    try {
+      figures = calculatePayslip({
+        fullGross, leaveDeduction, payeBrackets, pensionPercent, employerPensionPercent,
+        plannedLoanDeduction: sal.monthlyLoanDeduction,
+        loanOutstanding: profile ? (loanBalanceByStaffId.get(profile.id) ?? null) : null,
+        fineDeduction: profile ? (plannedFines.get(profile.id)?.amount ?? 0) : 0,
+      })
+    } catch (err) {
+      if (err instanceof PayslipCalculationError) {
+        throw new FinancialError('VALIDATION_ERROR', 422, `${staffName}: ${err.message} Check their salary structure before running payroll.`)
+      }
+      throw err
+    }
+    const leaveParts = [
+      leave.unpaidDays > 0 ? `${leave.unpaidDays} unpaid` : '',
+      leave.halfPayDays > 0 ? `${leave.halfPayDays} half-pay` : '',
+    ].filter(Boolean).join(', ')
+    const leaveCount = leave.unpaidDays + leave.halfPayDays
+    rows.push({
+      staffUid: sal.staffUid, staffName, staffId: profile?.id ?? null, figures, capped: figures.loanDeductionCapped,
+      earnings: {
+        baseSalary: toNumber(sal.baseSalary),
+        allowances: allowanceLines.get(sal.staffUid) ?? [],
+        ...(figures.leaveDeduction.gt(0)
+          ? { leaveAdjustment: { label: `Leave pay adjustment (${leaveParts} day${leaveCount === 1 ? '' : 's'})`, amount: toNumber(figures.leaveDeduction) } }
+          : {}),
+      },
+    })
+  }
+  const totals = sumPayslips(rows.map((r) => r.figures))
+
+  let runId: string
+  try {
+    runId = await runFinancialTransaction({ actorUid: runByUid }, async (tx) => {
+      const run = await tx.payrollRun.create({
+        data: {
+          month, year, version, runByUid, status: 'COMPLETED', completedAt: new Date(),
+          totalGross: totals.gross, totalNet: totals.net, totalPaye: totals.paye,
+          totalPensionEmployee: totals.pensionEmployee, totalPensionEmployer: totals.pensionEmployer,
+          totalLoanDeduction: totals.loanDeduction, totalOtherDeductions: totals.otherDeductions,
+          totalLeaveDeduction: totals.leaveDeduction, totalEmployerOther: totals.employerOther,
+          totalFineDeduction: totals.fineDeduction,
+        },
+      })
+      for (const r of rows) {
+        const f = r.figures
+        await tx.payslip.create({
+          data: {
+            payrollRunId: run.id, staffUid: r.staffUid, staffId: r.staffId, staffName: r.staffName, calcVersion: 2,
+            grossSalary: f.gross, paye: f.paye, pension: f.pension, employerPension: f.employerPension,
+            employerOther: f.employerOther, loanDeduction: f.loanDeduction, otherDeduction: f.otherDeduction,
+            fineDeduction: f.fineDeduction, leaveDeduction: f.leaveDeduction, roundingAdjustment: f.roundingAdjustment,
+            netSalary: f.net,
+          },
+        })
+      }
+      await auditService.recordFinancial(tx, {
+        action: 'finance.payroll_run_completed', entityType: 'PayrollRun', entityId: run.id, actorUid: runByUid,
+        after: {
+          month, year, version, status: 'COMPLETED', payslips: rows.length,
+          totalGross: totals.gross, totalNet: totals.net, totalPaye: totals.paye,
+          totalPensionEmployee: totals.pensionEmployee, totalPensionEmployer: totals.pensionEmployer,
+          totalLoanDeduction: totals.loanDeduction,
+        },
+      })
+      return run.id
+    })
+  } catch (err) {
+    if ((err as { code?: string }).code === 'P2002') {
+      throw new FinancialError('STATE_CONFLICT', 409, `Payroll for ${month}/${year} was started by someone else just now. Reload and check it.`)
+    }
+    throw err
+  }
+  logger.info({ event: 'payroll.completed', runId, month, year, version, payslips: rows.length })
+
+  // Payslip PDFs, after the commit. A failure leaves that payslip without a file; it is made when first opened.
+  const created = await prisma.payslip.findMany({ where: { payrollRunId: runId }, select: { id: true, staffUid: true } })
+  const idByUid = new Map(created.map((p) => [p.staffUid, p.id]))
+  for (const r of rows) {
+    const payslipId = idByUid.get(r.staffUid)
+    if (!payslipId) continue
+    try {
+      const f = r.figures
+      const key = await generatePayslipPdf(
+        payslipId,
+        {
+          staffUid: r.staffUid, staffName: r.staffName, grossSalary: toNumber(f.gross), paye: toNumber(f.paye),
+          pension: toNumber(f.pension), pensionPercent, loanDeduction: toNumber(f.loanDeduction),
+          leaveDeduction: toNumber(f.leaveDeduction), netSalary: toNumber(f.net), earnings: r.earnings,
+          runByUid, processedAt: new Date(),
+        },
+        month,
+        year,
+      )
+      await prisma.payslip.update({ where: { id: payslipId }, data: { payslipKey: key } })
+    } catch (err) {
+      logger.warn({ event: 'payroll.payslip_pdf_deferred', runId, payslipId, err })
+    }
+  }
   return runId
 }
 
