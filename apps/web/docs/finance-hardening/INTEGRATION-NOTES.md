@@ -9,9 +9,14 @@ so the owner can test and reconcile them together before anything goes to main. 
 |---|---|---|---|
 | 1 | `chore--enum-error-in-db-resolver` | 947c3c1 | cdc39b8 |
 | 2 | `finance-hardening/p3-receivables` | 1738328, plus fixes 094db55 and b5da0bd | bd3889e, 37e812d, 7e95846 |
-| 3 | `finance-hardening/p4-expenses` | 5919a98, plus fixes 55ccb26 and c9e2365 | 4a79275, d9b6fc9 |
+| 3 | `finance-hardening/p4-expenses` | 5919a98, plus fixes 55ccb26, c9e2365 and 725208d | 4a79275, d9b6fc9, 18c355c |
 | 4 | `finance-hardening/p5-payroll` | ec807a9 | bef4f93 |
 | 5 | `finance-hardening/p6-library-fines` | cf11de3 | 3162b10 |
+
+Vercel (preview builds, with the generated Prisma client and the full type check): `finance-hardening/p3-receivables` at
+b5da0bd READY; `finance-hardening-integration` at 18c355c READY. The first integration build (d7b3d43) failed the type check
+on `budgetService.test.ts` (an untyped `category` in a test fixture; fixed in 725208d), and P4 had the same failure at
+c9e2365. Vercel did not start a build for 725208d on the P4 branch itself, so redeploy it from the dashboard.
 
 ## Decisions taken while integrating
 
