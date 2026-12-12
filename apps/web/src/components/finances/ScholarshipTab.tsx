@@ -34,7 +34,10 @@ import { useState } from 'react'
 import { useForm, useWatch } from 'react-hook-form'
 import { zodResolver } from '@hookform/resolvers/zod'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
-import { useScholarships } from '@/hooks/useFinances'
+import { useScholarships, useScholarshipAction, useSponsors, useUploadScholarshipAgreement } from '@/hooks/useFinances' // [P3-08]
+import { useReceivablesV2 } from '@/hooks/useReceivables' // [P3-08]
+import { useAuthStore } from '@/store/authStore' // [P3-08]
+import { StatusText } from '@/components/shared/StatusText' // [P3-08]
 import { useStudents } from '@/hooks/useStudents'
 import { useFinanceAccess } from '@/hooks/usePermissions'
 import { CreateScholarshipSchema } from '@shared/schemas/finance'
@@ -50,12 +53,109 @@ function scholarshipStudentName(s: ApiScholarship): string {
   return s.student ? `${s.student.firstName} ${s.student.lastName}` : '—'
 }
 
+// [P3-08] How far an award has got. Awards from before are Approved.
+const AWARD_WORD: Record<NonNullable<ApiScholarship['approvalStatus']>, string> = {
+  DRAFT: 'Draft', PENDING: 'Waiting for approval', APPROVED: 'Approved', REJECTED: 'Rejected',
+}
+
+function AwardStatus({ s }: { s: ApiScholarship }) {
+  const status = s.approvalStatus ?? 'APPROVED'
+  if (status === 'APPROVED') {
+    return <StatusText tone={s.isActive ? 'success' : 'neutral'}>{s.isActive ? 'Approved' : 'Ended'}</StatusText>
+  }
+  return (
+    <div>
+      <StatusText tone={status === 'REJECTED' ? 'neutral' : 'warning'}>{AWARD_WORD[status]}</StatusText>
+      {status === 'REJECTED' && s.decisionNotes && <span className="block text-xs text-muted mt-0.5">{s.decisionNotes}</span>}
+    </div>
+  )
+}
+
+/** The buttons for one award, by who the signed-in person is and where the award stands. */
+function AwardActions({ s, uid, canSubmit, canApprove }: { s: ApiScholarship; uid: string | undefined; canSubmit: boolean; canApprove: boolean }) {
+  const act = useScholarshipAction()
+  const upload = useUploadScholarshipAgreement()
+  const [ask, setAsk] = useState<'reject' | 'end' | null>(null)
+  const [text, setText] = useState('')
+  const status = s.approvalStatus ?? 'APPROVED'
+  const mine = uid !== undefined && s.createdByUid === uid
+  const needsAgreement = s.fundingType === 'SPONSOR'
+  const busy = act.isPending || upload.isPending
+  const btn = 'app-action text-xs disabled:opacity-50'
+
+  return (
+    <div className="space-y-1">
+      <div className="flex flex-wrap gap-x-3 gap-y-1">
+        {status === 'DRAFT' && canSubmit && needsAgreement && (
+          <label className={`${btn} cursor-pointer`}>
+            {s.agreementFileName ? 'Replace agreement' : 'Add agreement'}
+            <input
+              type="file" accept="application/pdf,image/png,image/jpeg" className="sr-only" disabled={busy}
+              onChange={(e) => { const f = e.target.files?.[0]; if (f) upload.mutate({ id: s.id, file: f }); e.target.value = '' }}
+            />
+          </label>
+        )}
+        {status === 'DRAFT' && canSubmit && (
+          <button type="button" className={btn} disabled={busy || (needsAgreement && !s.agreementFileName)} onClick={() => act.mutate({ id: s.id, action: 'submit' })}>
+            Send for approval
+          </button>
+        )}
+        {(status === 'DRAFT' || status === 'PENDING') && mine && (
+          <button type="button" className={`${btn} text-muted`} disabled={busy} onClick={() => act.mutate({ id: s.id, action: 'withdraw' })}>Withdraw</button>
+        )}
+        {status === 'PENDING' && canApprove && !mine && (
+          <>
+            <button type="button" className={btn} disabled={busy} onClick={() => act.mutate({ id: s.id, action: 'approve' })}>Approve</button>
+            <button type="button" className={`${btn} text-tone-coral`} disabled={busy} onClick={() => { setAsk('reject'); setText('') }}>Reject</button>
+          </>
+        )}
+        {status === 'APPROVED' && s.isActive && canSubmit && (
+          <button type="button" className={`${btn} text-muted`} disabled={busy} onClick={() => { setAsk('end'); setText('') }}>End award</button>
+        )}
+      </div>
+      {needsAgreement && s.agreementFileName && status !== 'APPROVED' && (
+        <p className="text-xs text-muted">Agreement: {s.agreementFileName}</p>
+      )}
+      {status === 'PENDING' && mine && <p className="text-xs text-muted">A different person has to approve this.</p>}
+      {ask && (
+        <div className="rounded-lg border border-base app-tint p-2 space-y-2 text-xs">
+          <label className="block">
+            <span className="text-muted">{ask === 'reject' ? 'Why is it rejected?' : 'Why does the award end?'}</span>
+            <input value={text} onChange={(e) => setText(e.target.value)} maxLength={500} className="mt-1 w-full border border-base rounded-lg px-2.5 py-1.5 bg-surface text-body" />
+          </label>
+          <div className="flex gap-3">
+            <button
+              type="button" className={btn} disabled={busy || text.trim().length < (ask === 'end' ? 5 : 1)}
+              onClick={() => act.mutate(
+                ask === 'reject' ? { id: s.id, action: 'reject', notes: text.trim() } : { id: s.id, action: 'end', reason: text.trim() },
+                { onSuccess: () => setAsk(null) },
+              )}
+            >
+              {ask === 'reject' ? 'Reject award' : 'End award'}
+            </button>
+            <button type="button" className="text-muted app-action text-xs" onClick={() => setAsk(null)}>Cancel</button>
+          </div>
+        </div>
+      )}
+    </div>
+  )
+}
+
 export function ScholarshipTab({ academicYear }: { academicYear: string }) {
   const qc = useQueryClient()
   const [showForm, setShowForm] = useState(false)
   const { data: scholarships = [], isLoading } = useScholarships()
   // [P1-10] Under finance.v2.permissions only roles that may award scholarships get the button.
-  const canAward = useFinanceAccess().offers('scholarship.manage', true)
+  const finance = useFinanceAccess()
+  const canAward = finance.offers('scholarship.manage', true)
+  // [P3-08] With the new receivables rules on, an award is a draft that someone else approves, and can be paid for by a sponsor.
+  const receivablesV2 = useReceivablesV2() === true
+  const canSubmit = finance.offers('scholarship.submit', true)
+  const canApprove = finance.offers('scholarship.approve', false)
+  const uid = useAuthStore((st) => st.user?.uid)
+  const { data: sponsorList = [] } = useSponsors(receivablesV2)
+  const [fundingType, setFundingType] = useState<'SCHOOL' | 'SPONSOR'>('SCHOOL')
+  const [sponsorId, setSponsorId] = useState('')
 
   const {
     register,
@@ -87,15 +187,18 @@ export function ScholarshipTab({ academicYear }: { academicYear: string }) {
     reset()
     setStudentQuery('')
     setSelectedStudentLabel('')
+    setFundingType('SCHOOL')
+    setSponsorId('')
     setShowForm(false)
   }
 
   const { mutate: create, isPending } = useMutation({
-    mutationFn: (data: CreateScholarshipInput) =>
-      apiFetch<ApiScholarship>('/finances/scholarships', {
-        method: 'POST',
-        body: JSON.stringify(data),
-      }),
+    mutationFn: (data: CreateScholarshipInput) => {
+      // [P3-08] The sponsor is chosen from the sponsor list, not typed in.
+      const { sponsorType: _t, sponsorName: _n, ...rest } = data
+      const payload = receivablesV2 ? { ...rest, fundingType, ...(fundingType === 'SPONSOR' ? { sponsorId } : {}) } : data
+      return apiFetch<ApiScholarship>('/finances/scholarships', { method: 'POST', body: JSON.stringify(payload) })
+    },
     onSuccess: () => {
       closeAndReset()
       void qc.invalidateQueries({ queryKey: queryKeys.finances.scholarships() })
@@ -145,13 +248,14 @@ export function ScholarshipTab({ academicYear }: { academicYear: string }) {
               <th className="text-left px-4 py-3 font-heading text-xs text-muted font-semibold">
                 Status
               </th>
+              {receivablesV2 && <th className="text-left px-4 py-3 font-heading text-xs text-muted font-semibold">Next step</th>}
             </tr>
           </thead>
           <tbody>
             {isLoading ? (
               Array.from({ length: 3 }).map((_, i) => (
                 <tr key={i} className="border-b border-base">
-                  {Array.from({ length: 6 }).map((__, j) => (
+                  {Array.from({ length: receivablesV2 ? 7 : 6 }).map((__, j) => (
                     <td key={j} className="px-4 py-3">
                       <div className="skeleton h-4 rounded w-3/4" />
                     </td>
@@ -160,7 +264,7 @@ export function ScholarshipTab({ academicYear }: { academicYear: string }) {
               ))
             ) : scholarships.length === 0 ? (
               <tr>
-                <td colSpan={6} className="px-4 py-10 text-center text-sm text-muted">
+                <td colSpan={receivablesV2 ? 7 : 6} className="px-4 py-10 text-center text-sm text-muted">
                   No scholarships registered
                 </td>
               </tr>
@@ -172,6 +276,7 @@ export function ScholarshipTab({ academicYear }: { academicYear: string }) {
                   <td className="px-4 py-3 text-xs">
                     {s.sponsorType ? SPONSOR_TYPE_LABELS[s.sponsorType] : <span className="text-muted">-</span>}
                     {s.sponsorName && <span className="block text-muted">{s.sponsorName}</span>}
+                    {s.fundingType === 'SPONSOR' && <span className="block text-muted">Sponsor pays</span>}
                   </td>
                   <td className="px-4 py-3 text-muted text-xs">
                     {s.discountType.replace('_', ' ')}
@@ -180,12 +285,19 @@ export function ScholarshipTab({ academicYear }: { academicYear: string }) {
                     {s.discountType === 'PERCENTAGE' ? `${s.value}%` : formatMWK(s.value)}
                   </td>
                   <td className="px-4 py-3">
-                    <span
-                      className={`inline-flex text-xs font-semibold ${s.isActive ? 'text-tone-teal' : 'text-muted'}`}
-                    >
-                      {s.isActive ? 'Active' : 'Inactive'}
-                    </span>
+                    {receivablesV2 ? (
+                      <AwardStatus s={s} />
+                    ) : (
+                      <span
+                        className={`inline-flex text-xs font-semibold ${s.isActive ? 'text-tone-teal' : 'text-muted'}`}
+                      >
+                        {s.isActive ? 'Active' : 'Inactive'}
+                      </span>
+                    )}
                   </td>
+                  {receivablesV2 && (
+                    <td className="px-4 py-3"><AwardActions s={s} uid={uid} canSubmit={canSubmit} canApprove={canApprove} /></td>
+                  )}
                 </tr>
               ))
             )}
@@ -213,7 +325,7 @@ export function ScholarshipTab({ academicYear }: { academicYear: string }) {
               </button>
               <button
                 type="submit"
-                disabled={isPending || !studentId}
+                disabled={isPending || !studentId || (receivablesV2 && fundingType === 'SPONSOR' && !sponsorId)}
                 className={MODAL_BTN_PRIMARY}
               >
                 {isPending && <Loader2 className="w-4 h-4 animate-spin" />}
@@ -334,6 +446,33 @@ export function ScholarshipTab({ academicYear }: { academicYear: string }) {
             />
           </div>
 
+          {receivablesV2 ? (
+            <>
+              <div>
+                <label className="block text-sm font-medium mb-1">Who pays for this award?</label>
+                <select
+                  value={fundingType}
+                  onChange={(e) => { setFundingType(e.target.value === 'SPONSOR' ? 'SPONSOR' : 'SCHOOL'); setSponsorId('') }}
+                  className="input w-full"
+                  aria-label="Who pays"
+                >
+                  <option value="SCHOOL">The school (a discount)</option>
+                  <option value="SPONSOR">A sponsor (the sponsor is billed)</option>
+                </select>
+              </div>
+              {fundingType === 'SPONSOR' && (
+                <div>
+                  <label className="block text-sm font-medium mb-1">Sponsor</label>
+                  <select value={sponsorId} onChange={(e) => setSponsorId(e.target.value)} className="input w-full" aria-label="Sponsor">
+                    <option value="">Choose a sponsor…</option>
+                    {sponsorList.filter((sp) => sp.isActive).map((sp) => <option key={sp.id} value={sp.id}>{sp.name}</option>)}
+                  </select>
+                  <p className="text-xs text-muted mt-1">Add sponsors on the Sponsors screen. You will attach the sponsor&apos;s agreement before sending the award for approval.</p>
+                </div>
+              )}
+            </>
+          ) : (
+            <>
           <div>
             <label className="block text-sm font-medium mb-1">Sponsor</label>
             <select
@@ -356,6 +495,8 @@ export function ScholarshipTab({ academicYear }: { academicYear: string }) {
               placeholder="CDSS Bursary, Catholic Diocese of Mzuzu"
             />
           </div>
+            </>
+          )}
         </Modal>
       )}
     </div>

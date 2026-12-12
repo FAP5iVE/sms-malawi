@@ -29,6 +29,7 @@ import { contractExpiryJob } from '@/server/jobs/contractExpiryJob'
 import { dailyFeeReminderJob } from '@/server/jobs/feeReminderJob'
 import { dailyInstallmentCheckJob } from '@/server/jobs/installmentCheckJob'
 import { dailyLatePenaltiesJob } from '@/server/jobs/latePenaltiesJob'
+import { dailyRevenueRecognitionJob } from '@/server/jobs/revenueRecognitionJob' // [P3-01]
 import { overdueLibraryJob } from '@/server/jobs/overdueLibraryJob'
 import { runRiskAssessmentJob } from '@/server/services/riskJob'
 import * as settingsService from '@/server/services/settingsService'
@@ -84,6 +85,8 @@ export async function GET() {
         await runTask('contract-alerts', contractExpiryJob),
         await runTask('installment-check', dailyInstallmentCheckJob),
         await runTask('late-penalties', dailyLatePenaltiesJob),
+        // [P3-01] Deferred fee income whose term has started becomes revenue (PR-02). Does nothing while receivables v2 is off.
+        await runTask('revenue-recognition', dailyRevenueRecognitionJob),
         // [P1-07] Post what is still waiting for the ledger, and list money records that have no journal entry.
         await runTask('posting-recovery', () => runPostingRecovery()),
         // [P1-13] Nightly integrity checks (after recovery, so what could be posted is). Lists problems; repairs none.

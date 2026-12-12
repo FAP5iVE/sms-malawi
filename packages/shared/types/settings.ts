@@ -262,6 +262,10 @@ export const SETTING_KEYS = {
   FINANCE_V2_PERMISSIONS:         'finance.v2.permissions',
   // Pending flag-change proposals: { [module]: FinanceV2Proposal }.
   FINANCE_V2_PROPOSALS:           'finance.v2.proposals',
+  // [P3] Receivables settings (Part 4 §3.1; D-01b). All three are changed on the Finance settings screen.
+  FINANCE_REVENUE_RECOGNITION_MODE: 'finance.revenueRecognitionMode',
+  FINANCE_PAYMENT_MAX_BACKDATE_DAYS: 'finance.payment.maxBackdateDays',
+  FINANCE_PAYMENT_MAX_AMOUNT:     'finance.payment.maxAmount',
 
   // ── Library
   LIBRARY_LOAN_PERIOD_STUDENT:    'library_loan_period_student',
@@ -337,6 +341,10 @@ export type FinanceV2Module = keyof typeof FINANCE_V2_FLAG_KEYS
 
 /** Display order for the Feature rollout screen (matches Part 4 §1.8, then permissions). */
 export const FINANCE_V2_MODULES = Object.keys(FINANCE_V2_FLAG_KEYS) as FinanceV2Module[]
+
+/** [P3-01, D-01b] When an invoice's fees become revenue: at the term start (deferred until then) or when invoiced. */
+export const REVENUE_RECOGNITION_MODES = ['TERM_START', 'ON_INVOICE'] as const
+export type RevenueRecognitionMode = (typeof REVENUE_RECOGNITION_MODES)[number]
 
 /** One pending request to switch a module's flag on or off. */
 export interface FinanceV2Proposal {
@@ -463,6 +471,10 @@ export interface SettingValueMap {
   readonly [SETTING_KEYS.FINANCE_V2_REPORTS]:           boolean
   readonly [SETTING_KEYS.FINANCE_V2_PERMISSIONS]:       boolean
   readonly [SETTING_KEYS.FINANCE_V2_PROPOSALS]:         FinanceV2Proposals
+  // [P3] Receivables settings
+  readonly [SETTING_KEYS.FINANCE_REVENUE_RECOGNITION_MODE]:  RevenueRecognitionMode
+  readonly [SETTING_KEYS.FINANCE_PAYMENT_MAX_BACKDATE_DAYS]: number   // days; a payment older than this needs High Rank
+  readonly [SETTING_KEYS.FINANCE_PAYMENT_MAX_AMOUNT]:        number   // MWK; the largest single payment the desk can record
 
   // ── Library
   readonly [SETTING_KEYS.LIBRARY_LOAN_PERIOD_STUDENT]:  number  // days
@@ -996,6 +1008,29 @@ export const SETTING_META: { readonly [K in SettingKey]: SettingMeta<K> } = {
     isPublic: false,
     description: 'Pending Finance v2 flag-change proposals awaiting High Rank approval. Managed by the rollout workflow only.',
     defaultValue: {},
+  },
+
+  // [P3] Receivables settings
+  [SETTING_KEYS.FINANCE_REVENUE_RECOGNITION_MODE]: {
+    key: SETTING_KEYS.FINANCE_REVENUE_RECOGNITION_MODE,
+    category: SETTING_CATEGORIES.FINANCE,
+    isPublic: false,
+    description: 'When invoiced fees become revenue: TERM_START (deferred income until the term starts, default) or ON_INVOICE.',
+    defaultValue: 'TERM_START',
+  },
+  [SETTING_KEYS.FINANCE_PAYMENT_MAX_BACKDATE_DAYS]: {
+    key: SETTING_KEYS.FINANCE_PAYMENT_MAX_BACKDATE_DAYS,
+    category: SETTING_CATEGORIES.FINANCE,
+    isPublic: false,
+    description: 'How many days back a payment date may be set. A payment older than this needs a High Rank decision.',
+    defaultValue: 30,
+  },
+  [SETTING_KEYS.FINANCE_PAYMENT_MAX_AMOUNT]: {
+    key: SETTING_KEYS.FINANCE_PAYMENT_MAX_AMOUNT,
+    category: SETTING_CATEGORIES.FINANCE,
+    isPublic: false,
+    description: 'The largest single payment (MWK) the fees desk can record. Guards against a mistyped amount.',
+    defaultValue: 100000000,
   },
 
   // ── Library

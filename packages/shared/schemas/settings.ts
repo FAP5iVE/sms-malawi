@@ -268,6 +268,10 @@ export const SETTING_VALUE_SCHEMAS: { readonly [K in SettingKey]: z.ZodType } = 
   [SETTING_KEYS.FINANCE_V2_REPORTS]:           z.boolean(),
   [SETTING_KEYS.FINANCE_V2_PERMISSIONS]:       z.boolean(),
   [SETTING_KEYS.FINANCE_V2_PROPOSALS]:         financeV2ProposalsSchema,
+  // [P3] Receivables settings
+  [SETTING_KEYS.FINANCE_REVENUE_RECOGNITION_MODE]:  z.enum(['TERM_START', 'ON_INVOICE']),
+  [SETTING_KEYS.FINANCE_PAYMENT_MAX_BACKDATE_DAYS]: z.number().int().min(0).max(366),
+  [SETTING_KEYS.FINANCE_PAYMENT_MAX_AMOUNT]:        z.number().positive().max(1_000_000_000_000),
 
   // ── Finance — payroll
   [SETTING_KEYS.FINANCE_PAYROLL_RUN_DAY]:
