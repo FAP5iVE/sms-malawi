@@ -8,13 +8,13 @@ Every server entry point, extracted from source by `test/security/endpointInvent
 
 | Measure | Count |
 |---|---:|
-| Express endpoints (mounted under `/api`) | 754 |
-| — mutations (non-GET) | 374 |
-| — with a role/permission gate | 665 (344 mutations) |
-| — signed-in only, with a declared policy | 64 |
+| Express endpoints (mounted under `/api`) | 766 |
+| — mutations (non-GET) | 380 |
+| — with a role/permission gate | 676 (349 mutations) |
+| — signed-in only, with a declared policy | 65 |
 | — public (no identity) | 25 |
 | — declared `cron-or-admin` | 1 |
-| — declared `object-checked` | 31 |
+| — declared `object-checked` | 32 |
 | — declared `own-data` | 26 |
 | — declared `public-site` | 23 |
 | — declared `public-telemetry` | 1 |
@@ -126,8 +126,8 @@ A student token passes `verifyAuth`; any mutation that is reachable without a ga
 | `fineDeduction.record` | finance | finance | `finance.receiveLibraryFine` |
 | `fineDeduction.revoke` | high_rank, finance, hr | high_rank, finance, hr | `finance.receiveLibraryFine`, `hr.approveLoan` |
 | `fineDeduction.view` | high_rank, finance, hr | high_rank, finance, hr | `finance.receiveLibraryFine`, `hr.approveLoan` |
-| `fineWaiver.decide` | library | high_rank | `finance.approveFineWaiver` |
-| `fineWaiver.list` | library | high_rank, finance, library | `finance.viewLibraryFines` |
+| `fineWaiver.decide` | high_rank | high_rank | `finance.approveFineWaiver` |
+| `fineWaiver.list` | high_rank, library | high_rank, finance, library | `finance.viewLibraryFines` |
 | `fineWaiver.requestForOthers` | library | library | `library.requestFineWaiver` |
 | `forecast.view` | admin, high_rank, finance | high_rank, finance | `finance.viewForecast` |
 | `installment.manage` | admin, finance | finance | `finance.manageInstallmentPlans` |
@@ -144,9 +144,15 @@ A student token passes `verifyAuth`; any mutation that is reachable without a ga
 | `ledger.view` | admin, high_rank, finance | high_rank, finance | `finance.viewLedger` |
 | `libraryFine.assess` | admin, library | library | `library.applyFine` |
 | `libraryFine.clearClosed` | library | library | `library.applyFine` |
+| `libraryFine.decideReversal` | high_rank | high_rank | `finance.approveReversal` |
+| `libraryFine.fineReports` | admin, high_rank, finance | high_rank, finance | `finance.viewReports` |
 | `libraryFine.list` | high_rank, finance, library | high_rank, finance, library | `finance.viewLibraryFines` |
-| `libraryFine.receive` | finance, library | finance | `finance.receiveLibraryFine` |
+| `libraryFine.receive` | finance | finance | `finance.receiveLibraryFine` |
+| `libraryFine.receivePayment` | finance | finance | `finance.receiveLibraryFine` |
 | `libraryFine.report` | admin, high_rank, library | high_rank, finance, library | `finance.viewLibraryFines` |
+| `libraryFine.requestCancel` | library | library | `library.applyFine` |
+| `libraryFine.reversePayment` | finance | high_rank, finance | `finance.reversePayment` |
+| `libraryFine.staffClearance` | admin, high_rank, finance, library, hr | admin, high_rank, finance, library, hr | `finance.viewLibraryFines`, `hr.viewAnyProfile` |
 | `libraryFine.waiveClosed` | library | library | `library.requestFineWaiver` |
 | `loan.decide` | high_rank, hr | high_rank, hr | `hr.approveLoan` |
 | `loan.disburse` | admin, finance | finance | `finance.disburseLoan` |
@@ -565,8 +571,18 @@ Columns: **Client IDs** = path params plus `body` / `query` when the handler rea
 | ● | POST | `/api/finances/invoices/generate` | `requireFinancePermission(invoice.generate)` |  | body |
 |  | GET | `/api/finances/library-fines` | `requireFinancePermission(libraryFine.list)` |  | query |
 | ● | POST | `/api/finances/library-fines` | `requireFinancePermission(libraryFine.assess)` |  | body |
+| ● | POST | `/api/finances/library-fines/:id/cancel-requests` | `requireFinancePermission(libraryFine.requestCancel)` |  | :id, body |
 | ● | PATCH | `/api/finances/library-fines/:id/pay` | `requireFinancePermission(libraryFine.receive)` |  | :id |
+|  | GET | `/api/finances/library-fines/:id/payments` | `requireFinancePermission(libraryFine.list)` |  | :id |
+| ● | POST | `/api/finances/library-fines/:id/payments` | `requireFinancePermission(libraryFine.receivePayment)` |  | :id, body |
 | ● | PATCH | `/api/finances/library-fines/:id/waive` | `requireFinancePermission(libraryFine.waiveClosed)` |  | :id |
+|  | GET | `/api/finances/library-fines/payment-options` | `requireFinancePermission(libraryFine.list)` |  | — |
+|  | GET | `/api/finances/library-fines/payments/:id/receipt` | `requireFinancePermission(libraryFine.list)` |  | :id |
+| ● | POST | `/api/finances/library-fines/payments/:id/reversal-requests` | `requireFinancePermission(libraryFine.reversePayment)` |  | :id, body |
+| ● | POST | `/api/finances/library-fines/payments/:id/reversal-requests/approve` | `requireFinancePermission(libraryFine.decideReversal)` |  | :id |
+| ● | POST | `/api/finances/library-fines/payments/:id/reversal-requests/reject` | `requireFinancePermission(libraryFine.decideReversal)` |  | :id, body |
+|  | GET | `/api/finances/library-fines/reports` | `requireFinancePermission(libraryFine.fineReports)` |  | query |
+|  | GET | `/api/finances/library-fines/staff-clearance/:staffId` | `requireFinancePermission(libraryFine.staffClearance)` |  | :staffId |
 | ● | POST | `/api/finances/payments` | `requireFinancePermission(payment.record)` |  | body |
 |  | GET | `/api/finances/payments/:id/receipt` | `requireFinancePermission(receipt.view)` |  | :id |
 | ● | POST | `/api/finances/payments/:id/reversal-requests` | `requireFinancePermission(paymentReversal.request)` |  | :id, body |
@@ -751,8 +767,10 @@ Columns: **Client IDs** = path params plus `body` / `query` when the handler rea
 | ● | POST | `/api/library/fine-waivers` | signed-in user | object-checked | body |
 | ● | PATCH | `/api/library/fine-waivers/:id/approve` | `requireFinancePermission(fineWaiver.decide)` |  | :id |
 | ● | PATCH | `/api/library/fine-waivers/:id/reject` | `requireFinancePermission(fineWaiver.decide)` |  | :id, body |
+| ● | PATCH | `/api/library/fine-waivers/:id/withdraw` | signed-in user | object-checked | :id |
 |  | GET | `/api/library/fines` | `requireFinancePermission(libraryFine.report)` |  | query |
 | ● | PATCH | `/api/library/fines/:id/clear` | `requireFinancePermission(libraryFine.clearClosed)` |  | :id |
+|  | GET | `/api/library/fines/mine` | `requirePermission(library.viewOwnFines)` |  | — |
 |  | GET | `/api/library/my/borrowings` | `requirePermission(library.viewOwnBorrowings)` |  | — |
 |  | GET | `/api/library/my/fines` | `requirePermission(library.viewOwnFines)` |  | — |
 |  | GET | `/api/library/recommendations` | `requirePermission(library.recommendResource)` |  | query |

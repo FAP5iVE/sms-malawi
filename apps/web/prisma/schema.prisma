@@ -55,6 +55,7 @@ model Student {
   class            Class?        @relation(fields: [classId], references: [id])
   transcriptKey    String?    // R2 object key (transcripts bucket) for latest transcript
   borrowings       Borrowing[]
+  libraryFines     LibraryFine[]
   invoices         Invoice[]
   credits          StudentCredit[]
   feeCommitments   StudentFeeCommitment[]
@@ -1209,8 +1210,13 @@ enum InstallmentStatus {
 // ─── LIBRARY FINE  ───────────────────────────────────────
 model LibraryFine {
   id              String          @id @default(cuid())
-  studentId       String?         // R12: made optional — a staff borrower's fine has no studentId (see staffId below)
-  staffId         String?         // R12: NEW — plain, non-relational, mirroring studentId's existing established convention on this model (this model has never used a real Prisma @relation for the borrower, per finances.ts's own documented reasoning); populated when the underlying Borrowing is a STAFF loan
+  /// [P6-01] The number people quote, "LFN-2027-0001". Empty only on a fine written by an older version of the app.
+  fineNumber      String?         @unique
+  // [P6-01] Exactly one of the two is set (CHECK library_fines_one_borrower_check), and each is a real person.
+  studentId       String?
+  student         Student?        @relation(fields: [studentId], references: [id], onDelete: Restrict)
+  staffId         String?
+  staff           StaffProfile?   @relation(fields: [staffId], references: [id], onDelete: Restrict)
   bookTitle       String
   borrowingId     String?                            // NOT unique: one loan can carry several fines (e.g. LATE + DAMAGED/LOST), told apart by `kind`
   borrowing       Borrowing?      @relation(fields: [borrowingId], references: [id])
@@ -1225,13 +1231,81 @@ model LibraryFine {
   createdAt       DateTime        @default(now())
   waivedAt        DateTime?
   waivedByUid     String?
-  waiverRequests  FineWaiverRequest[]
+  waiverRequests  FineWaiverRequest[] @relation("FineWaiverRequests")
+  /// [P6-01] Sum of the payments that are not reversed. Agrees with `status` (CHECK library_fines_paid_status_check).
+  amountPaid      Decimal         @default(0) @db.Decimal(10, 2)
+  /// [P6-01] Set when the fine was booked as money owed (PR-23). Empty: it is booked as revenue when paid.
+  accruedAt       DateTime?
+  /// [P6-01] The approved request that waived it (written by P6-03).
+  waiverRequestId String?         @unique
+  settledByWaiver FineWaiverRequest? @relation("FineSettledByWaiver", fields: [waiverRequestId], references: [id], onDelete: Restrict)
+  cancelledAt     DateTime?
+  cancelledByUid  String?
+  cancelReason    String?
+  version         Int             @default(0)
+  payments        LibraryFinePayment[]
 
   @@index([studentId])
   @@index([staffId])
   @@index([status])
   @@index([borrowingId])
+  // [P6-01] Also in the database, not expressible here: UNIQUE (borrowingId, kind) WHERE borrowingId IS NOT NULL AND
+  // status <> 'CANCELLED' (library_fines_borrowing_kind_key), the CHECKs named above, and the triggers
+  // library_fines_paid_amount_trg and library_fines_no_delete_trg. All live in 20270105020000_library_fine_v2.
   @@map("library_fines")
+}
+
+/// [P6-02] One payment of a library fine, taken at the Finance counter (spec Part 3 §11; D-07). A fine's amountPaid and
+/// status are the sum of the payments that are not reversed. The money fields never change after the row is written, and
+/// a row is never deleted (trigger library_fine_payments_guard_trg). Also in the database, not expressible here: UQ-29,
+/// the partial unique index library_fine_payments_reference_key on (referenceNamespace, referenceNormalized) while the
+/// payment is not REVERSED, and the CHECKs amount > 0, a reference unless CASH, and reversed-means-who-and-when.
+model LibraryFinePayment {
+  id                     String                   @id @default(cuid())
+  paymentNumber          String                   @unique
+  fineId                 String
+  fine                   LibraryFine              @relation(fields: [fineId], references: [id], onDelete: Restrict)
+  amount                 Decimal                  @db.Decimal(10, 2)
+  method                 PaymentMethod
+  financialAccountId     String
+  financialAccount       FinancialAccount         @relation("FinancialAccountFinePayments", fields: [financialAccountId], references: [id], onDelete: Restrict)
+  reference              String?
+  referenceNormalized    String?
+  referenceNamespace     String?
+  paidAt                 DateTime
+  receivedByUid          String
+  /// COUNTER today. PAYROLL_DEDUCTION is reserved for P5-08 (off, OQ-12).
+  source                 LibraryFinePaymentSource @default(COUNTER)
+  /// Set only by the payroll deduction (P5-08); no relation until that exists.
+  payslipId              String?
+  evidenceKey            String?
+  receiptKey             String?
+  status                 LibraryFinePaymentStatus @default(RECORDED)
+  financialTransactionId String?
+  idempotencyKey         String?                  @unique
+  reversalRequestedByUid String?
+  reversalRequestedAt    DateTime?
+  reversalReason         String?
+  reversedByUid          String?
+  reversedAt             DateTime?
+  reversalTransactionId  String?
+  createdAt              DateTime                 @default(now())
+  updatedAt              DateTime                 @default(now()) @updatedAt
+
+  @@index([fineId])
+  @@index([financialAccountId])
+  @@index([paidAt])
+  @@map("library_fine_payments")
+}
+
+enum LibraryFinePaymentStatus {
+  RECORDED
+  REVERSED
+}
+
+enum LibraryFinePaymentSource {
+  COUNTER
+  PAYROLL_DEDUCTION
 }
 
 enum FineKind {
@@ -1244,8 +1318,10 @@ enum FineKind {
 enum FineStatus {
   PENDING  
   PAID 
-  WAIVED 
-  }
+  WAIVED
+  PARTIALLY_PAID
+  CANCELLED
+}
 
   // ─── ACCOUNTING LEDGER (Phase D6) ────────────────────────
 
@@ -1414,6 +1490,7 @@ model FinancialAccount {
   openingEntryId         String?                  @unique  // [P2-06] the posted opening-balance entry
   openingEntry           JournalEntry?            @relation("FinancialAccountOpeningEntry", fields: [openingEntryId], references: [id])
   openingBalances        OpeningBalance[]
+  finePayments           LibraryFinePayment[]     @relation("FinancialAccountFinePayments")
   createdByUid           String
   submittedByUid         String?
   submittedAt            DateTime?
@@ -1663,6 +1740,7 @@ enum FinancialTransactionType {
   LIBRARY_FINE_PAYMENT
   LIBRARY_FINE_WAIVER
   LIBRARY_FINE_CANCEL
+  LIBRARY_FINE_PAYMENT_REVERSAL  // [P6-02]
   ACCOUNT_TRANSFER
   RECONCILIATION_ADJUSTMENT
   OPENING_BALANCE
@@ -1966,18 +2044,24 @@ model ResourceRecommendation {
 model FineWaiverRequest {
   id              String       @id @default(cuid())
   fineId          String
-  fine            LibraryFine  @relation(fields: [fineId], references: [id])
+  fine            LibraryFine  @relation("FineWaiverRequests", fields: [fineId], references: [id])
+  settledFine     LibraryFine? @relation("FineSettledByWaiver")
   requestedByUid  String
   reason          String
   amount          Decimal      @db.Decimal(10, 2)
-  status          String       @default("PENDING")
+  status          String       @default("PENDING")   // PENDING · APPROVED · REJECTED · WITHDRAWN (CHECK in the database)
   reviewedByUid   String?
   reviewNotes     String?
   reviewedAt      DateTime?
+  // [P6-03] 'WAIVER' or 'CANCEL' (a fine raised in error); what the approval actually cleared; optional evidence.
+  requestKind     String       @default("WAIVER")
+  approvedAmount  Decimal?     @db.Decimal(10, 2)
+  evidenceKey     String?
   createdAt       DateTime     @default(now())
 
   @@index([fineId])
   @@index([status])
+  // One open request per fine: partial unique index fine_waiver_requests_open_fine_key on (fineId) WHERE status = 'PENDING'.
   @@map("fine_waiver_requests")
 }
 
@@ -2291,6 +2375,7 @@ model StaffProfile {
   loans               StaffLoan[]
   performanceNotes    PerformanceNote[]
   borrowings          Borrowing[]
+  libraryFines        LibraryFine[]
   assetAssignments    AssetAssignment[]
   departmentRef       Department?    @relation(fields: [departmentId], references: [id])
   custodianOfRooms    Room[]         @relation("RoomCustodian")

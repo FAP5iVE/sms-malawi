@@ -162,8 +162,10 @@ const FINE_KIND_LABEL: Record<ApiStudentFineKind, string> = {
 
 const FINE_STATUS_LABEL: Record<ApiStudentFineRow['status'], string> = {
   PENDING: 'To pay',
+  PARTIALLY_PAID: 'Part paid',
   PAID: 'Paid',
   WAIVED: 'Waived',
+  CANCELLED: 'Cancelled',
 }
 
 export function StudentLibraryTab({ academicYear, term }: Period) {

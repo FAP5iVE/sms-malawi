@@ -62,6 +62,8 @@ export type FinancialErrorCode =
   | 'UNBALANCED'
   // [P4] Spending. New codes are added in this one block.
   | 'EVIDENCE_MISSING'
+  // [P6-02] Taking a fine payment uses ACCOUNT_INCOMPATIBLE, ACCOUNT_INACTIVE, DUPLICATE_REFERENCE and EVIDENCE_REQUIRED too;
+  // they are the same codes P3 declares above, so they are not declared twice.
 
 /** A money rule was broken. The message is written to be shown to the person; `code` is for the program. */
 export class FinancialError extends Error {

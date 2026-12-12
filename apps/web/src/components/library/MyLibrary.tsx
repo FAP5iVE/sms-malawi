@@ -17,9 +17,10 @@
  */
 
 import { useState, type FormEvent } from 'react'
-import { formatMWK } from '@shared/constants/malawi'
+import { formatMWK, PAYMENT_METHOD_LABELS } from '@shared/constants/malawi'
 import type { ApiLibraryFineKind, ApiMyBorrowing, ApiMyFine } from '@shared/types/api'
-import { useCreateFineWaiver, useMyBorrowings, useMyFines } from '@/hooks/useLibrary'
+import { fineOutstanding } from '@shared/schemas/finance'
+import { useCreateFineWaiver, useMyBorrowings, useMyFines, useMyFinesOverview, useRequestFineCancel, useWithdrawFineWaiver } from '@/hooks/useLibrary'
 import { useFinanceAccess } from '@/hooks/usePermissions'
 import { Modal, MODAL_BTN_PRIMARY, MODAL_BTN_SECONDARY } from '@/components/shared/Modal'
 
@@ -203,21 +204,27 @@ export function MyBorrowingsPanel() {
 
 // ─── My fines → request a waiver ────────────────────────────────────────────
 
-const FINE_STATUS_LABEL: Record<ApiMyFine['status'], string> = { PENDING: 'To pay', PAID: 'Paid', WAIVED: 'Waived' }
+const FINE_STATUS_LABEL: Record<ApiMyFine['status'], string> = {
+  PENDING: 'To pay', PARTIALLY_PAID: 'Part paid', PAID: 'Paid', WAIVED: 'Waived', CANCELLED: 'Cancelled',
+}
 const FINE_STATUS_TONE: Record<ApiMyFine['status'], string> = {
   PENDING: 'text-status-warning',
+  PARTIALLY_PAID: 'text-status-warning',
   PAID: 'text-status-success',
   WAIVED: 'text-muted',
+  CANCELLED: 'text-muted',
 }
 
 function WaiverState({ fine }: { fine: ApiMyFine }) {
   const w = fine.waiver
   if (!w) return null
-  if (w.status === 'PENDING') return <span className="text-xs font-semibold text-status-warning">Waiver requested: waiting for review</span>
-  if (w.status === 'APPROVED') return <span className="text-xs font-semibold text-status-success">Waiver approved</span>
+  const what = w.requestKind === 'CANCEL' ? 'Cancellation' : 'Waiver'
+  if (w.status === 'PENDING') return <span className="text-xs font-semibold text-status-warning">{what} requested: waiting for review</span>
+  if (w.status === 'APPROVED') return <span className="text-xs font-semibold text-status-success">{what} approved</span>
+  if (w.status === 'WITHDRAWN') return <span className="text-xs text-muted">{what} request withdrawn</span>
   return (
     <span className="text-xs text-tone-coral">
-      <span className="font-semibold">Waiver declined</span>{w.reviewNotes ? ` - ${w.reviewNotes}` : ''}
+      <span className="font-semibold">{what} declined</span>{w.reviewNotes ? ` - ${w.reviewNotes}` : ''}
     </span>
   )
 }
@@ -225,6 +232,7 @@ function WaiverState({ fine }: { fine: ApiMyFine }) {
 export function FineWaiverRequestPanel() {
   const { data: fines = [], isLoading, isError, refetch } = useMyFines()
   const createWaiver = useCreateFineWaiver()
+  const withdraw = useWithdrawFineWaiver()
   // [P1-10] Under finance.v2.permissions the library no longer decides waivers.
   const { permissionsV2 } = useFinanceAccess()
   const [openFineId, setOpenFineId] = useState<string | null>(null)
@@ -232,7 +240,7 @@ export function FineWaiverRequestPanel() {
   const [message, setMessage] = useState<string | null>(null)
 
   // A fine can be sent for review while it is unpaid and has no request waiting.
-  const canRequest = (f: ApiMyFine) => f.status === 'PENDING' && f.waiver?.status !== 'PENDING'
+  const canRequest = (f: ApiMyFine) => fineOutstanding(f) > 0 && f.waiver?.status !== 'PENDING'
 
   function submit(fine: ApiMyFine) {
     const text = reason.trim()
@@ -249,7 +257,7 @@ export function FineWaiverRequestPanel() {
     })
   }
 
-  const owed = fines.filter((f) => f.status === 'PENDING').reduce((sum, f) => sum + f.amount, 0)
+  const owed = fines.reduce((sum, f) => sum + fineOutstanding(f), 0)
 
   return (
     <div className="space-y-3 pb-4 border-b border-base">
@@ -287,12 +295,25 @@ export function FineWaiverRequestPanel() {
                       {f.bookTitle}
                       <span className="ml-2 text-xs font-semibold text-muted">{FINE_KIND_LABEL[f.kind]}</span>
                     </p>
-                    <p className="text-xs text-muted">{f.reason} · {fmtDate(f.createdAt)}</p>
+                    <p className="text-xs text-muted">
+                      {f.fineNumber ? `${f.fineNumber} · ` : ''}{f.reason} · {fmtDate(f.createdAt)}
+                    </p>
                     <WaiverState fine={f} />
                   </div>
                   <div className="shrink-0 text-right">
                     <p className="text-sm font-semibold text-body">{formatMWK(f.amount)}</p>
                     <p className={`text-xs font-semibold ${FINE_STATUS_TONE[f.status]}`}>{FINE_STATUS_LABEL[f.status]}</p>
+                    {f.status === 'PARTIALLY_PAID' && <p className="text-xs text-muted">{formatMWK(fineOutstanding(f))} left</p>}
+                    {f.waiver?.status === 'PENDING' && f.waiver.requestedByMe && (
+                      <button
+                        type="button"
+                        onClick={() => withdraw.mutate(f.waiver!.id)}
+                        disabled={withdraw.isPending}
+                        className="mt-1 text-xs font-semibold text-muted underline min-h-11 disabled:opacity-60"
+                      >
+                        Withdraw request
+                      </button>
+                    )}
                     {canRequest(f) && !open && (
                       <button
                         type="button"
@@ -400,5 +421,127 @@ export function RequestWaiverDialog({ fine, onClose }: {
         </p>
       )}
     </Modal>
+  )
+}
+
+/**
+ * [P6-03] The Library asks for a fine raised in error to be cancelled. Only for a fine nobody has paid anything against;
+ * High Rank decides it with the waiver requests.
+ */
+export function RequestCancelDialog({ fine, onClose }: {
+  fine: { id: string; borrower: string; bookTitle: string; amount: number }
+  onClose: () => void
+}) {
+  const requestCancel = useRequestFineCancel()
+  const [reason, setReason] = useState('')
+  const trimmed = reason.trim()
+
+  const submit = (e: FormEvent) => {
+    e.preventDefault()
+    if (trimmed.length < 3) return
+    requestCancel.mutate({ fineId: fine.id, reason: trimmed }, { onSuccess: onClose })
+  }
+
+  return (
+    <Modal
+      title="Ask to cancel this fine" size="s" onClose={onClose} busy={requestCancel.isPending} onSubmit={submit} bodyClassName="space-y-3"
+      description={`${fine.borrower} · ${fine.bookTitle} · ${formatMWK(fine.amount)}`}
+      footer={
+        <>
+          <button type="button" onClick={onClose} disabled={requestCancel.isPending} className={MODAL_BTN_SECONDARY}>Close</button>
+          <button type="submit" disabled={requestCancel.isPending || trimmed.length < 3} className={MODAL_BTN_PRIMARY}>
+            {requestCancel.isPending ? 'Sending…' : 'Send request'}
+          </button>
+        </>
+      }
+    >
+      <p className="text-sm text-muted">
+        Use this when the fine should never have been raised (the wrong student or book, for example). The fine stays owed
+        until a High Rank user approves. A fine with a payment against it cannot be cancelled: reverse the payment first.
+      </p>
+      <div>
+        <label htmlFor={`request-cancel-${fine.id}`} className="block text-xs font-medium text-body mb-1">
+          Why was this fine raised in error? <span className="text-tone-coral" aria-hidden>*</span>
+        </label>
+        <textarea
+          id={`request-cancel-${fine.id}`} value={reason} onChange={(e) => setReason(e.target.value)} rows={3} aria-required
+          className="w-full border border-base rounded-xl px-3 py-2.5 text-sm bg-page text-body focus:outline-none focus:ring-2 focus:ring-brand-teal/25"
+        />
+      </div>
+      {requestCancel.error && (
+        <p role="alert" className="text-sm text-tone-coral">
+          {requestCancel.error instanceof Error ? requestCancel.error.message : 'Something went wrong.'}
+        </p>
+      )}
+    </Modal>
+  )
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// HOW TO PAY AND MY RECEIPTS [P6-04]: the money side of "My library fines", for students and staff alike.
+// Fines are paid at the Finance office; the library desk does not take money. Only masked numbers are shown.
+// ─────────────────────────────────────────────────────────────────────────────
+
+export function HowToPayPanel() {
+  const { data, isLoading, isError } = useMyFinesOverview()
+  if (isLoading || isError || !data) return null
+
+  const receipts = data.fines.flatMap((f) => f.payments.map((p) => ({ ...p, fineNumber: f.fineNumber, bookTitle: f.bookTitle })))
+  const pay = data.howToPay
+  if (!pay && receipts.length === 0) return null
+
+  return (
+    <div className="space-y-4 pb-4 border-b border-base">
+      {pay && (
+        <section aria-label="How to pay" className="space-y-2">
+          <div>
+            <h3 className="font-heading font-semibold text-sm text-body">How to pay</h3>
+            <p className="text-xs text-muted">
+              You owe {formatMWK(data.owed)}. Pay at the Finance office; the library desk cannot take fine payments.
+              {pay.allowPartial ? ' You may pay part of a fine now and the rest later.' : ' Each fine is paid in full.'}
+            </p>
+          </div>
+          {pay.instructions && <p className="text-sm text-body whitespace-pre-line">{pay.instructions}</p>}
+          {pay.accounts.length === 0 ? (
+            <p className="text-sm text-muted">Ask the Finance office which account to use.</p>
+          ) : (
+            <ul className="divide-y divide-base border border-base rounded-xl">
+              {pay.accounts.map((a) => (
+                <li key={a.id} className="px-3 py-2.5 text-sm">
+                  <span className="block font-medium text-body">{a.displayName}</span>
+                  <span className="block text-xs text-muted">
+                    {[a.providerName, a.accountNumberMasked].filter(Boolean).join(' · ')}
+                    {a.supportedMethods.length > 0 && ` · ${a.supportedMethods.map((m) => PAYMENT_METHOD_LABELS[m as keyof typeof PAYMENT_METHOD_LABELS] ?? m).join(', ')}`}
+                  </span>
+                </li>
+              ))}
+            </ul>
+          )}
+          <p className="text-xs text-muted">Keep your mobile money or bank reference. Finance asks for it and gives you a receipt.</p>
+        </section>
+      )}
+
+      {receipts.length > 0 && (
+        <section aria-label="My fine receipts" className="space-y-2">
+          <h3 className="font-heading font-semibold text-sm text-body">My receipts</h3>
+          <ul className="divide-y divide-base">
+            {receipts.map((r) => (
+              <li key={r.id} className="py-2 flex items-start justify-between gap-3 text-sm">
+                <span className="min-w-0">
+                  <span className="block font-medium text-body">{r.paymentNumber}</span>
+                  <span className="block text-xs text-muted">
+                    {r.fineNumber ? `${r.fineNumber} · ` : ''}{r.bookTitle} · {fmtDate(r.paidAt)} · {r.accountName}
+                  </span>
+                </span>
+                <span className="shrink-0 text-right">
+                  <span className="block font-semibold text-body">{formatMWK(r.amount)}</span>
+                  {r.status === 'REVERSED' && <span className="block text-xs text-tone-coral">Reversed</span>}
+                </span>
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
+    </div>
   )
 }

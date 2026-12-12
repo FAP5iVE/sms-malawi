@@ -865,8 +865,15 @@ export interface ApiSalaryStructure {
   allowances:           ApiPayrollAllowance[]
 }
 
+/** [P6-01] SM-12. */
+export type ApiLibraryFineStatus = 'PENDING' | 'PARTIALLY_PAID' | 'PAID' | 'WAIVED' | 'CANCELLED'
+
 export interface ApiLibraryFine {
   id: string
+  /** [P6-01] "LFN-2027-0001". Null only on a fine written by an older version of the app. */
+  fineNumber: string | null
+  /** [P6-01] Sum of the payments that are not reversed. */
+  amountPaid: number
   studentId: string | null
   staffId?: string | null
   bookTitle: string
@@ -874,12 +881,17 @@ export interface ApiLibraryFine {
   reason: string
   /** Why it was raised: overdue days, a damaged or lost copy, or a manual fine. */
   kind: 'LATE' | 'DAMAGED' | 'LOST' | 'OTHER'
-  status: 'PENDING' | 'PAID' | 'WAIVED'
+  status: ApiLibraryFineStatus
   createdAt: string
   paidAt?: string
   waivedAt?: string
   /** Joined from Student by studentId — R10: LibraryFine has no Prisma relation to Student. */
   student?: { firstName: string; lastName: string }
+  /** [P6-02] Who owes it: a student or a staff member. */
+  payerType?: 'STUDENT' | 'STAFF'
+  borrowerName?: string | null
+  /** [P6-02] True on a staff fine owed by the signed-in user: they cannot take the payment (SoD-07). */
+  isOwnFine?: boolean
 }
 
 /** R12 — matches libraryWorkflowService.ts's ResourceRecommendation shape.
@@ -911,11 +923,18 @@ export interface ApiFineWaiverRequest {
   requestedByUid: string
   reason: string
   amount: number
-  status: 'PENDING' | 'APPROVED' | 'REJECTED'
+  status: 'PENDING' | 'APPROVED' | 'REJECTED' | 'WITHDRAWN'
   reviewedByUid?: string
   reviewNotes?: string
   reviewedAt?: string
   createdAt: string
+  /** [P6-03] 'CANCEL' asks for a fine raised in error to be cancelled; 'WAIVER' clears what is still owed. */
+  requestKind?: 'WAIVER' | 'CANCEL'
+  /** [P6-03] What the approval cleared (what was still owed when it was decided). */
+  approvedAmount?: number | null
+  /** [P6-03] What has been paid on the fine so far and what is still owed now (what an approval would clear). */
+  fineAmountPaid?: number
+  outstandingNow?: number
   /** Added for reviewers: who owes the fine, for which book, and why it was raised. */
   borrowerName?: string
   bookTitle?: string
@@ -957,17 +976,66 @@ export interface ApiMyBorrowings {
 /** One of the signed-in person's own library fines (GET /library/my/fines). */
 export interface ApiMyFine {
   id: string
+  fineNumber: string | null
+  amountPaid: number
   bookTitle: string
   kind: ApiLibraryFineKind
   amount: number
   reason: string
-  status: 'PENDING' | 'PAID' | 'WAIVED'
+  status: ApiLibraryFineStatus
   borrowingId: string | null
   createdAt: string
-  /** When it was paid or waived; null while pending. */
+  /** When it was paid, waived or cancelled; null while money is still owed. */
   settledAt: string | null
   /** The latest waiver request on this fine, if any. */
-  waiver: { id: string; status: 'PENDING' | 'APPROVED' | 'REJECTED'; reason: string; reviewNotes: string | null; createdAt: string } | null
+  waiver: { id: string; status: 'PENDING' | 'APPROVED' | 'REJECTED' | 'WITHDRAWN'; requestKind?: 'WAIVER' | 'CANCEL'; requestedByMe?: boolean; reason: string; reviewNotes: string | null; createdAt: string } | null
+}
+
+/** [P6-04] A receipt that paid part or all of one of the person's fines (GET /library/fines/mine). */
+export interface ApiMyFinePayment {
+  id: string; paymentNumber: string; amount: number; method: string; paidAt: string; accountName: string
+  status: 'RECORDED' | 'REVERSED'
+}
+/** [P6-04] An account Finance has flagged to take fines. Only the masked number is ever sent. */
+export interface ApiHowToPayAccount {
+  id: string; displayName: string; providerName: string | null; accountNumberMasked: string | null; supportedMethods: string[]
+}
+/** [P6-04] "My library fines": the fines with their receipts, what is owed, and, while something is owed, how to pay. */
+export interface ApiMyFinesOverview {
+  finesV2: boolean
+  owed: number
+  fines: Array<ApiMyFine & { payments: ApiMyFinePayment[] }>
+  howToPay: { instructions: string; allowPartial: boolean; accounts: ApiHowToPayAccount[] } | null
+}
+
+/** [P6-04] HR's view of what a staff member still owes the library (GET /finances/library-fines/staff-clearance/:staffId). */
+export interface ApiStaffFineClearance {
+  staffId: string; staffName: string; cleared: boolean; totalOutstanding: number
+  openFines: Array<{
+    id: string; fineNumber: string | null; bookTitle: string; kind: ApiLibraryFineKind; amount: number; amountPaid: number
+    outstanding: number; status: ApiLibraryFineStatus; createdAt: string; requestPending: 'WAIVER' | 'CANCEL' | null
+  }>
+}
+
+/** [P6-04] The fine reports (GET /finances/library-fines/reports). */
+export interface ApiFineReportRow { key: string; label: string; count: number; amount: number }
+export interface ApiFineReports {
+  asOf: string
+  period: { from: string | null; to: string | null }
+  ageing: {
+    buckets: ApiFineReportRow[]; booked: number; unbooked: number; unbookedCount: number
+    ledgerAccountCode: string; ledgerBalance: number | null; difference: number | null
+  }
+  collected: { total: number; byAccount: ApiFineReportRow[]; byMethod: ApiFineReportRow[]; byPayerType: ApiFineReportRow[] }
+  waived: {
+    total: number
+    rows: Array<{ id: string; fineNumber: string | null; borrowerName: string | null; bookTitle: string; amount: number; reason: string; approvedBy: string | null; approvedAt: string | null; requestedBy: string | null }>
+  }
+  outstandingByStaff: Array<{ staffId: string; staffName: string; openFines: number; outstanding: number }>
+  oversight: Array<{
+    id: string; fineNumber: string | null; borrowerName: string | null; bookTitle: string; amount: number; status: string
+    createdAt: string; assessedBy: string | null; collectedBy: string[]; approvedBy: string[]
+  }>
 }
 
 export interface ApiFinanceSummary {

@@ -106,7 +106,7 @@ describe.skipIf(!integrationEnabled())('financial register and idempotency (P1-0
 
   beforeEach(async () => {
     await db.prisma.$executeRawUnsafe(
-      'TRUNCATE TABLE "journal_lines", "journal_entries", "financial_transactions", "idempotency_records", "financial_evidence", "opening_balances", "financial_account_revisions", "financial_accounts"',
+      'TRUNCATE TABLE "journal_lines", "journal_entries", "financial_transactions", "idempotency_records", "financial_evidence", "opening_balances", "financial_account_revisions", "financial_accounts", "library_fine_payments"',
     )
     await db.prisma.chartOfAccount.updateMany({ data: { balance: 0 } })
   })

@@ -24,7 +24,7 @@ import type {
   CreateRecommendationInput, ReviewRecommendationInput, RejectRecommendationInput,
   CreateFineWaiverInput, RejectFineWaiverInput, CreateDigitalResourceInput,
 } from '@shared/schemas/library'
-import type { ApiResourceRecommendation, ApiFineWaiverRequest, ApiLibraryFine, ApiLibraryConditionEntry, ApiMyBorrowings, ApiMyFine } from '@shared/types/api'
+import type { ApiResourceRecommendation, ApiFineWaiverRequest, ApiLibraryFine, ApiLibraryConditionEntry, ApiMyBorrowings, ApiMyFine, ApiMyFinesOverview } from '@shared/types/api'
 import type { CreateLibraryFineInput } from '@shared/schemas/finance'
 import { apiAction, apiFetch, queryKeys } from '@/lib/api-client'
 import { uploadFileDirectly } from '@/lib/directUpload'
@@ -209,6 +209,15 @@ export function useMyFines(options: { enabled?: boolean } = {}) {
   })
 }
 
+/** [P6-04] "My library fines" with receipts and the How to pay panel. */
+export function useMyFinesOverview(options: { enabled?: boolean } = {}) {
+  return useQuery({
+    queryKey: [...queryKeys.library.myFines(), 'overview'] as const,
+    queryFn: () => apiFetch<ApiMyFinesOverview>('/library/fines/mine'),
+    enabled: options.enabled ?? true,
+  })
+}
+
 // [R21] "Renew (+14d)" circulation action — previously had no mutation at
 // all. Extends the loan's due date 14 days from now and clears an
 // OVERDUE status back to ACTIVE (see libraryService.renewBorrowing()).
@@ -316,6 +325,36 @@ export function useCreateFineWaiver() {
   })
 }
 
+// [P6-03] The person who asked takes a waiting request back.
+export function useWithdrawFineWaiver() {
+  const qc = useQueryClient()
+  return useMutation({
+    meta: { successMessage: 'Request withdrawn', failureTitle: 'Could not withdraw the request' },
+    mutationFn: (id: string) => apiFetch(`/library/fine-waivers/${id}/withdraw`, { method: 'PATCH', body: JSON.stringify({}) }),
+    onSettled: () => {
+      qc.invalidateQueries({ queryKey: queryKeys.library.fineWaivers() })
+      qc.invalidateQueries({ queryKey: queryKeys.library.myFines() })
+    },
+    onError: (err) => { console.error('[useWithdrawFineWaiver] failed', err) },
+  })
+}
+
+// [P6-03] Ask for a fine raised in error to be cancelled (High Rank decides it with the waivers).
+export function useRequestFineCancel() {
+  const qc = useQueryClient()
+  return useMutation({
+    meta: { successMessage: 'Cancellation request sent', failureTitle: 'Could not send the cancellation request' },
+    mutationFn: ({ fineId, reason }: { fineId: string; reason: string }) =>
+      apiFetch(`/finances/library-fines/${fineId}/cancel-requests`, { method: 'POST', body: JSON.stringify({ reason }) }),
+    onSettled: () => {
+      qc.invalidateQueries({ queryKey: queryKeys.library.fineWaivers() })
+      qc.invalidateQueries({ queryKey: ['library', 'fines'] })
+      qc.invalidateQueries({ queryKey: queryKeys.finances.libraryFines() })
+    },
+    onError: (err) => { console.error('[useRequestFineCancel] failed', err) },
+  })
+}
+
 export function useApproveFineWaiver() {
   const qc = useQueryClient()
   return useMutation({
@@ -403,7 +442,8 @@ export function useFines(status?: string, options: { enabled?: boolean } = {}) {
     queryKey: ['library', 'fines', status ?? null] as const,
     enabled: options.enabled ?? true,
     queryFn: () => apiFetch<Array<{
-      id: string; bookTitle: string; amount: number; reason: string; status: string
+      id: string; fineNumber: string | null; amountPaid: number
+      bookTitle: string; amount: number; reason: string; status: string
       kind: 'LATE' | 'DAMAGED' | 'LOST' | 'OTHER'
       studentId?: string | null; staffId?: string | null
       borrowerName: string; createdAt: string; paidAt?: string; waivedAt?: string
@@ -412,7 +452,7 @@ export function useFines(status?: string, options: { enabled?: boolean } = {}) {
     // in listFines() — coerces `amount` again on the client so any future
     // Decimal field that slips through a JSON response can't silently
     // turn the ledger's summary-card totals into string concatenation.
-    select: (data) => data.map((f) => ({ ...f, amount: Number(f.amount) })),
+    select: (data) => data.map((f) => ({ ...f, amount: Number(f.amount), amountPaid: Number(f.amountPaid ?? 0) })),
   })
 }
 
@@ -427,7 +467,11 @@ export function useAssessFine() {
   const qc = useQueryClient()
   return useMutation({
     meta: { successMessage: 'Fine assessed', failureTitle: 'Could not assess the fine', affectsRisk: true },   // refreshes student risk badges (see QueryProvider)
-    mutationFn: (data: CreateLibraryFineInput) => apiFetch<ApiLibraryFine>('/finances/library-fines', { method: 'POST', body: JSON.stringify(data) }),
+    // [P6-01] Raising a fine can book money, so a double click or a lost reply must not raise it twice.
+    mutationFn: (data: CreateLibraryFineInput) => apiAction<ApiLibraryFine>(
+      `fine-assess:${data.studentId ?? data.staffId}`,
+      '/finances/library-fines', { method: 'POST', body: JSON.stringify(data) },
+    ),
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ['library', 'fines'] })
       qc.invalidateQueries({ queryKey: queryKeys.finances.libraryFines() })

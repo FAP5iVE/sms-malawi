@@ -1130,8 +1130,8 @@ export const ROLE_PERMISSIONS: Readonly<Record<UserRole, ReadonlySet<Permission>
 
     // Finance — fines coordination only
     'finance.viewLibraryFines',
-    'finance.clearLibraryFine',
-    'finance.waiveFine',
+    // [P6-02] finance.clearLibraryFine removed: library staff cannot receive or clear a fine payment (D-07).
+    // [P6-03] finance.waiveFine removed: library staff ask for a waiver but never approve one (D-07, X-06).
 
     // Library — full operations
     'library.viewCatalog',
@@ -1140,8 +1140,8 @@ export const ROLE_PERMISSIONS: Readonly<Record<UserRole, ReadonlySet<Permission>
     'library.issueBook',
     'library.processReturn',
     'library.applyFine',
-    'library.clearFine',
-    'library.waiveFine',
+    // [P6-02] library.clearFine removed: the Library no longer clears a fine (D-07). Finance records the payment.
+    // [P6-03] library.waiveFine removed with finance.waiveFine: High Rank decides waivers and cancellations.
     'library.requestFineWaiver',     // [P1-10]
     'library.markLost',
     'library.markDamaged',
@@ -1842,14 +1842,25 @@ export const FINANCE_GATES = {
 
   // Library fines
   'libraryFine.list':      { permissions: ['finance.viewLibraryFines'], before: roles('high_rank', 'finance', 'library') },
-  'libraryFine.report':    { permissions: ['finance.viewLibraryFines'], before: anyOf('library.viewInventoryReports', 'library.clearFine') },
+  'libraryFine.report':    { permissions: ['finance.viewLibraryFines'], before: anyOf('library.viewInventoryReports', 'library.clearFine', 'library.applyFine') },
   'libraryFine.assess':    { permissions: ['library.applyFine'], before: roles('admin', 'library') },
-  'libraryFine.receive':   { permissions: ['finance.receiveLibraryFine'], before: roles('finance', 'library') },
-  'libraryFine.clearClosed': { permissions: ['library.applyFine'], before: anyOf('library.clearFine') },
+  // [P6-02] The Library no longer takes a fine's payment (D-07): Finance only, with the flag on or off.
+  'libraryFine.receive':   { permissions: ['finance.receiveLibraryFine'], before: roles('finance') },
+  'libraryFine.clearClosed': { permissions: ['library.applyFine'], before: anyOf('library.clearFine', 'library.applyFine') },
   'libraryFine.waiveClosed': { permissions: ['library.requestFineWaiver'], before: roles('library') },
-  'fineWaiver.list':       { permissions: ['finance.viewLibraryFines'], before: anyOf('library.waiveFine', 'finance.waiveFine') },
-  'fineWaiver.requestForOthers': { permissions: ['library.requestFineWaiver'], before: anyOf('library.waiveFine', 'finance.waiveFine') },
-  'fineWaiver.decide':     { permissions: ['finance.approveFineWaiver'], before: anyOf('library.waiveFine', 'finance.waiveFine') },
+  // [P6-03] Waivers and cancellations are decided by High Rank only (D-07, X-06), with the flag on or off. The Library
+  // asks (library.requestFineWaiver) and sees its own requests.
+  'fineWaiver.list':       { permissions: ['finance.viewLibraryFines'], before: anyOf('library.requestFineWaiver', 'finance.approveFineWaiver') },
+  'fineWaiver.requestForOthers': { permissions: ['library.requestFineWaiver'], before: anyOf('library.requestFineWaiver') },
+  'fineWaiver.decide':     { permissions: ['finance.approveFineWaiver'], before: anyOf('finance.approveFineWaiver') },
+  'libraryFine.requestCancel': { permissions: ['library.applyFine'], before: roles('library') },
+  // [P6-04] HR's exit check of a staff member's open fines, and the Finance fine reports. Both only read.
+  'libraryFine.staffClearance': unchanged('finance.viewLibraryFines', 'hr.viewAnyProfile'),
+  'libraryFine.fineReports':   { permissions: ['finance.viewReports'], before: roles('admin', 'high_rank', 'finance') },
+  // [P6-02] The new payment workflow (finance.v2.fines): Finance receives and asks for a reversal, High Rank decides.
+  'libraryFine.receivePayment': { permissions: ['finance.receiveLibraryFine'], before: roles('finance') },
+  'libraryFine.reversePayment': { permissions: ['finance.reversePayment'], before: roles('finance') },
+  'libraryFine.decideReversal': { permissions: ['finance.approveReversal'], before: roles('high_rank') },
 
   // [P3] Receivables: payments v2, credits, refunds, sponsors (Finance Hardening Plan, phase P3). New rows are added here, at the end.
   'credit.apply':          { permissions: ['finance.applyCredit'], before: roles('admin', 'finance') },

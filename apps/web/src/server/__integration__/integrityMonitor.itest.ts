@@ -174,8 +174,14 @@ describe.skipIf(!integrationEnabled())('integrity checker on records the applica
       },
     })
     await approveExpense(expense.id, 'itest-boss', 'high_rank', true)
+    const student = await db.prisma.student.create({
+      data: {
+        registrationNo: 'ITEST-IM-1', firstName: 'Test', lastName: 'Student', dateOfBirth: new Date('2010-01-01'),
+        sex: 'FEMALE', district: 'Blantyre', guardianName: 'G', guardianPhone: '0990000000', guardianRelation: 'Parent',
+      },
+    })
     const fine = await db.prisma.libraryFine.create({
-      data: { studentId: 'itest-student', bookTitle: 'Book', amount: 100, reason: 'late', markedByUid: 'u1' },
+      data: { studentId: student.id, bookTitle: 'Book', amount: 100, reason: 'late', markedByUid: 'u1' },
     })
     await payLibraryFine(fine.id, 'itest-boss', 'finance')
     await nothing()

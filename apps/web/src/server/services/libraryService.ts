@@ -64,7 +64,10 @@ import * as algolia from '@/server/services/algoliaService'
 import * as settingsService from '@/server/services/settingsService'
 import * as notificationFeedService from '@/server/services/notificationFeedService'
 import * as auditService from '@/server/services/auditService'
+import { createFine } from '@/server/services/libraryWorkflowService'
+import { FinancialError, runFinancialTransaction } from '@/server/lib/financialUnitOfWork'
 import { SETTING_KEYS } from '@shared/types/settings'
+import { fineOutstanding, OPEN_FINE_STATUSES } from '@shared/schemas/finance'
 
 // ─── CATALOG ─────────────────────────────────────────────
 // [PRODUCTION FIX 2026-07-28] Was category/search/available only, with a
@@ -187,6 +190,7 @@ export async function listFines(status?: string) {
     // summary cards. Coercing to a real number here fixes it for every
     // consumer, not just this one screen.
     amount: Number(f.amount),
+    amountPaid: Number(f.amountPaid),
     borrowerName: f.studentId ? studentById.get(f.studentId) ?? 'Unknown student'
       : f.staffId ? staffById.get(f.staffId) ?? 'Unknown staff' : 'Unknown',
   }))
@@ -296,54 +300,23 @@ export async function returnBook(borrowingId: string, data: ReturnBorrowingInput
 
   let fineId: string | undefined
   let conditionFeeId: string | undefined
+  const accrue = await settingsService.isFinanceV2('fines')
 
   // [FIX] The return and BOTH charges are written in one transaction. Previously the
   // damage / loss fee was a second HTTP call made by the browser after the return had
   // succeeded; that call was rejected by validation (null studentId/staffId) and the
   // error was swallowed, so a copy was marked lost/damaged with no charge ever saved.
-  await prisma.$transaction(async (tx) => {
-    // Overdue fine — a STUDENT and a STAFF borrower both accrue a real fine row.
-    if (fineAmount > 0) {
-      const fine = await tx.libraryFine.create({
-        data: {
-          studentId:     borrowing.studentId,
-          staffId:       borrowing.staffId,
-          bookTitle:     borrowing.book.title,
-          borrowingId:   borrowing.id,
-          kind:          'LATE',
-          amount:        fineAmount,
-          reason:        `${overdueDays} overdue day(s) at MWK ${finePerDayMwk}/day`,
-          markedByUid:   actorUid,
-        },
-      })
-      fineId = fine.id
-    }
-
-    // Damage / loss fine — linked to the same loan (borrowingId is no longer unique).
-    if (conditionFee > 0 && condition !== 'GOOD') {
-      const fee = await tx.libraryFine.create({
-        data: {
-          studentId:     borrowing.studentId,
-          staffId:       borrowing.staffId,
-          bookTitle:     borrowing.book.title,
-          borrowingId:   borrowing.id,
-          kind:          condition,
-          amount:        conditionFee,
-          reason:        conditionNote || `Book returned ${condition.toLowerCase()}.`,
-          markedByUid:   actorUid,
-        },
-      })
-      conditionFeeId = fee.id
-    }
-
+  await runFinancialTransaction({ actorUid }, async (tx) => {
     const status = condition === 'LOST' ? 'LOST' : 'RETURNED'
-
-    // Borrowing.fineAmount / fineId describe the overdue (LATE) fine only, as before;
-    // the damage / loss fine is reachable through LibraryFine.borrowingId.
-    await tx.borrowing.update({
-      where: { id: borrowingId },
-      data: { returnedAt: now, status, condition, fineAmount: fineAmount || null, fineId: fineId ?? null, notes: data.notes ?? null },
+    // [P6-01] The loan is claimed first: the check above reads outside the transaction, so two returns sent together
+    // could both pass it and charge the borrower twice.
+    const claim = await tx.borrowing.updateMany({
+      where: { id: borrowingId, status: { in: ['ACTIVE', 'OVERDUE'] } },
+      data: { returnedAt: now, status },
     })
+    if (claim.count !== 1) {
+      throw new FinancialError('STATE_CONFLICT', 409, 'This loan has already been closed. Reload the list.')
+    }
 
     if (condition === 'LOST') {
       // A lost copy leaves the collection entirely — decrement both
@@ -361,6 +334,40 @@ export async function returnBook(borrowingId: string, data: ReturnBorrowingInput
       })
     }
 
+    const charged = {
+      studentId:   borrowing.studentId,
+      staffId:     borrowing.staffId,
+      bookTitle:   borrowing.book.title,
+      borrowingId: borrowing.id,
+    }
+    const transactionIds = new Map<string, string | undefined>()
+    // Overdue fine — a STUDENT and a STAFF borrower both accrue a real fine row.
+    if (fineAmount > 0) {
+      const { fine, transactionId } = await createFine(tx, {
+        ...charged, kind: 'LATE', amount: fineAmount,
+        reason: `${overdueDays} overdue day(s) at MWK ${finePerDayMwk}/day`,
+      }, { uid: actorUid }, { accrue })
+      fineId = fine.id
+      transactionIds.set(fine.id, transactionId)
+    }
+
+    // Damage / loss fine — linked to the same loan, told apart by `kind`.
+    if (conditionFee > 0 && condition !== 'GOOD') {
+      const { fine, transactionId } = await createFine(tx, {
+        ...charged, kind: condition, amount: conditionFee,
+        reason: conditionNote || `Book returned ${condition.toLowerCase()}.`,
+      }, { uid: actorUid }, { accrue })
+      conditionFeeId = fine.id
+      transactionIds.set(fine.id, transactionId)
+    }
+
+    // Borrowing.fineAmount / fineId describe the overdue (LATE) fine only, as before;
+    // the damage / loss fine is reachable through LibraryFine.borrowingId.
+    await tx.borrowing.update({
+      where: { id: borrowingId },
+      data: { returnedAt: now, status, condition, fineAmount: fineAmount || null, fineId: fineId ?? null, notes: data.notes ?? null },
+    })
+
     // [P1-11] Each charge raised by this return, recorded with it. Last: the audit chain is the last lock.
     const charges = [
       { fineId, kind: 'LATE', amount: fineAmount },
@@ -370,6 +377,7 @@ export async function returnBook(borrowingId: string, data: ReturnBorrowingInput
       if (!charge.fineId) continue
       await auditService.recordFinancial(tx, {
         action: 'library.fine_applied', entityType: 'LibraryFine', entityId: charge.fineId, actorUid,
+        financialTransactionId: transactionIds.get(charge.fineId),
         after: {
           borrowingId, studentId: borrowing.studentId, staffId: borrowing.staffId,
           kind: charge.kind, amount: charge.amount,
@@ -503,7 +511,7 @@ export async function listMyBorrowings(uid: string) {
     where: who,
     include: {
       book:         { select: { title: true, author: true, barcode: true } },
-      libraryFines: { select: { amount: true, status: true } },
+      libraryFines: { select: { amount: true, amountPaid: true, status: true } },
     },
     orderBy: { issuedAt: 'desc' },
   })
@@ -516,8 +524,9 @@ export async function listMyBorrowings(uid: string) {
       // Same rule returnBook() charges by: full 24-hour days past the due date.
       const daysOverdue = open ? Math.max(0, differenceInDays(now, l.dueDate)) : 0
       const status: MyBorrowingStatus = open && now > l.dueDate ? 'OVERDUE' : (l.status === 'OVERDUE' ? 'ACTIVE' : l.status)
-      const charged = l.libraryFines.reduce((sum, f) => sum + Number(f.amount), 0)
-      const chargedPending = l.libraryFines.filter((f) => f.status === 'PENDING').reduce((sum, f) => sum + Number(f.amount), 0)
+      // A cancelled fine was raised in error, so it was never charged.
+      const charged = l.libraryFines.filter((f) => f.status !== 'CANCELLED').reduce((sum, f) => sum + Number(f.amount), 0)
+      const chargedPending = l.libraryFines.reduce((sum, f) => sum + fineOutstanding(f), 0)
       return {
         id:             l.id,
         bookTitle:      l.book.title,
@@ -550,20 +559,81 @@ export async function listMyFines(uid: string) {
     const w = f.waiverRequests[0]
     return {
       id:          f.id,
+      fineNumber:  f.fineNumber ?? null,
       bookTitle:   f.bookTitle,
       kind:        f.kind,
       amount:      Number(f.amount),
+      amountPaid:  Number(f.amountPaid),
       reason:      f.reason,
       status:      f.status,
       borrowingId: f.borrowingId ?? null,
       createdAt:   f.createdAt.toISOString(),
-      settledAt:   (f.paidAt ?? f.waivedAt)?.toISOString() ?? null,
+      settledAt:   (f.paidAt ?? f.waivedAt ?? f.cancelledAt)?.toISOString() ?? null,
       // The latest waiver request on this fine, so the person sees where it stands.
       waiver: w
-        ? { id: w.id, status: w.status as 'PENDING' | 'APPROVED' | 'REJECTED', reason: w.reason, reviewNotes: w.reviewNotes ?? null, createdAt: w.createdAt.toISOString() }
+        ? { id: w.id, status: w.status as 'PENDING' | 'APPROVED' | 'REJECTED' | 'WITHDRAWN', requestKind: (w.requestKind === 'CANCEL' ? 'CANCEL' : 'WAIVER') as 'WAIVER' | 'CANCEL', requestedByMe: w.requestedByUid === uid, reason: w.reason, reviewNotes: w.reviewNotes ?? null, createdAt: w.createdAt.toISOString() }
         : null,
     }
   })
+}
+
+// ─── [P6-04] MY LIBRARY FINES, WITH RECEIPTS AND "HOW TO PAY" (spec Part 4 §9.4, Part 5 §4.9) ───
+// One answer for the "My library fines" screen: every fine of the signed-in student or staff member with the receipts
+// that paid it, and, while something is owed, the accounts Finance has flagged to take fines. Only the masked number of
+// an account leaves here; the reference a payer quoted and the person who took the money stay with Finance.
+
+export interface MyFinePayment {
+  id: string; paymentNumber: string; amount: number; method: string; paidAt: string; accountName: string; status: 'RECORDED' | 'REVERSED'
+}
+export interface HowToPayAccount {
+  id: string; displayName: string; providerName: string | null; accountNumberMasked: string | null; supportedMethods: string[]
+}
+export interface HowToPay { instructions: string; allowPartial: boolean; accounts: HowToPayAccount[] }
+
+export async function getMyFinesOverview(uid: string) {
+  const finesV2 = await settingsService.isFinanceV2('fines')
+  const fines = await listMyFines(uid)
+  if (fines.length === 0) return { finesV2, fines: [] as Array<(typeof fines)[number] & { payments: MyFinePayment[] }>, owed: 0, howToPay: null as HowToPay | null }
+
+  const rows = await prisma.libraryFinePayment.findMany({
+    where: { fineId: { in: fines.map((f) => f.id) } },
+    orderBy: { paidAt: 'asc' },
+    select: {
+      id: true, fineId: true, paymentNumber: true, amount: true, method: true, paidAt: true, status: true,
+      financialAccount: { select: { displayName: true } },
+    },
+  })
+  const byFine = new Map<string, MyFinePayment[]>()
+  for (const r of rows) {
+    const list = byFine.get(r.fineId) ?? []
+    list.push({
+      id: r.id, paymentNumber: r.paymentNumber, amount: Number(r.amount), method: r.method,
+      paidAt: r.paidAt.toISOString(), accountName: r.financialAccount.displayName, status: r.status,
+    })
+    byFine.set(r.fineId, list)
+  }
+  const owed = fines.reduce((sum, f) => sum + fineOutstanding(f), 0)
+
+  // The panel needs the new workflow (the counter takes the money) and a balance to pay. Otherwise nothing is shown.
+  let howToPay: HowToPay | null = null
+  if (finesV2 && owed > 0) {
+    // Loaded here, not at the top: the account service pulls in the whole money stack, which a library read need not.
+    const financialAccountService = await import('@/server/services/financialAccountService')
+    const [accounts, instructions, allowPartial] = await Promise.all([
+      financialAccountService.listSelectable({ use: 'RECEIVE_FINES' }),
+      settingsService.get(SETTING_KEYS.LIBRARY_FINES_PAY_INSTRUCTIONS),
+      settingsService.get(SETTING_KEYS.LIBRARY_FINES_ALLOW_PARTIAL),
+    ])
+    howToPay = {
+      instructions: typeof instructions === 'string' ? instructions : '',
+      allowPartial: allowPartial === true,
+      accounts: accounts.map((a) => ({
+        id: a.id, displayName: a.displayName, providerName: a.providerName ?? null,
+        accountNumberMasked: a.accountNumberMasked ?? null, supportedMethods: [...a.supportedMethods],
+      })),
+    }
+  }
+  return { finesV2, fines: fines.map((f) => ({ ...f, payments: byFine.get(f.id) ?? [] })), owed, howToPay }
 }
 
 /** True when the fine is charged to the person behind this auth uid. */
@@ -830,10 +900,10 @@ export async function getLibraryStats() {
     prisma.book.aggregate({ _sum: { totalCopies: true } }),
     prisma.borrowing.count({ where: { status: 'ACTIVE' } }),
     prisma.borrowing.count({ where: { status: 'OVERDUE' } }),
-    prisma.libraryFine.count({ where: { status: 'PENDING' } }),
+    prisma.libraryFine.count({ where: { status: { in: [...OPEN_FINE_STATUSES] } } }),
     // [R21] The summary tile needs the MK amount outstanding, not just a
     // count — pendingFines (count) is kept for existing callers.
-    prisma.libraryFine.aggregate({ where: { status: 'PENDING' }, _sum: { amount: true } }),
+    prisma.libraryFine.aggregate({ where: { status: { in: [...OPEN_FINE_STATUSES] } }, _sum: { amount: true, amountPaid: true } }),
     prisma.digitalResource.count({ where: { approved: true } }),
   ])
   return {
@@ -841,7 +911,7 @@ export async function getLibraryStats() {
     activeBorrowings,
     overdueBorrowings,
     pendingFines,
-    pendingFinesAmount: Number(pendingFinesSum._sum.amount ?? 0),
+    pendingFinesAmount: fineOutstanding({ status: 'PENDING', amount: pendingFinesSum._sum.amount ?? 0, amountPaid: pendingFinesSum._sum.amountPaid ?? 0 }),
     digitalCount,
   }
 }

@@ -18,7 +18,7 @@ import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import type {
   ApiFinanceSummary, ApiInvoice, ApiExpense, ApiExpensePayment, ApiScholarship, ApiDebtsSummary,
   ApiStudentCredit, ApiRefund, ApiStudentRefund, ApiSponsor, ApiSponsorRefund, ApiSponsorStatement, ApiInstallmentPlan, ApiFeeStructure, ApiStudentFeeCommitment, ApiBulkInvoiceResult,
-  ApiStudentBillingStandingResponse, ApiPostingExceptionList,
+  ApiStudentBillingStandingResponse, ApiPostingExceptionList, ApiLibraryFine, ApiStaffFineClearance, ApiFineReports,
 } from '@shared/types/api'
 import type {
   RecordPaymentInput, RecordPaymentV2Input, CreateExpenseV2Input, CreateBudgetInput,
@@ -1006,5 +1006,131 @@ export function useCreateInstallmentPlan(invoiceId: string) {
     mutationFn: (v: { frequency: 'MONTHLY' | 'TERM_WISE'; count: number; startDate: string }) =>
       apiFetch<{ planId: string }>(`/finances/invoices/${invoiceId}/installments`, { method: 'POST', body: JSON.stringify(v) }),
     onSuccess: () => qc.invalidateQueries({ queryKey: installmentKey(invoiceId) }),
+  })
+}
+
+// ─── [P6-02] LIBRARY FINE PAYMENTS AT THE FINANCE COUNTER ───────────────────────────────────────────
+// One idempotency key per submission: the slot names the fine and the exact details, so the same form sent twice
+// returns the first result, and a corrected form is a new submission.
+
+export interface FineListFilters { status?: string; payerType?: string; kind?: string; accountId?: string; from?: string; to?: string }
+
+export function useFinanceLibraryFines(filters: FineListFilters) {
+  return useQuery({
+    queryKey: queryKeys.finances.libraryFines({ ...filters }),
+    queryFn: () => {
+      const params = new URLSearchParams()
+      for (const [key, value] of Object.entries(filters)) if (value) params.set(key, value)
+      return apiFetch<ApiLibraryFine[]>(`/finances/library-fines?${params}`)
+    },
+  })
+}
+
+// [P6-04] HR's clearance view of one staff member, and the Finance fine reports. Both only read.
+export function useStaffFineClearance(staffId: string | undefined, options: { enabled?: boolean } = {}) {
+  return useQuery({
+    queryKey: [...queryKeys.finances.libraryFines(), 'staff-clearance', staffId ?? ''] as const,
+    queryFn: () => apiFetch<ApiStaffFineClearance>(`/finances/library-fines/staff-clearance/${staffId}`),
+    enabled: (options.enabled ?? true) && !!staffId,
+  })
+}
+
+export function useFineReports(range: { from?: string; to?: string }, options: { enabled?: boolean } = {}) {
+  return useQuery({
+    queryKey: [...queryKeys.finances.libraryFines(), 'reports', range.from ?? '', range.to ?? ''] as const,
+    queryFn: () => {
+      const params = new URLSearchParams()
+      if (range.from && range.to) { params.set('from', range.from); params.set('to', range.to) }
+      return apiFetch<ApiFineReports>(`/finances/library-fines/reports?${params}`)
+    },
+    enabled: options.enabled ?? true,
+  })
+}
+
+export interface FinePaymentOptions { finesV2: boolean; allowPartial: boolean; payInstructions: string }
+export function useFinePaymentOptions(options: { enabled?: boolean } = {}) {
+  return useQuery({
+    queryKey: [...queryKeys.finances.libraryFines(), 'payment-options'] as const,
+    queryFn: () => apiFetch<FinePaymentOptions>('/finances/library-fines/payment-options'),
+    enabled: options.enabled ?? true,
+  })
+}
+
+export interface ApiFinePayment {
+  id: string; paymentNumber: string; fineId: string; amount: number; method: string; financialAccountId: string
+  accountName: string; reference: string | null; paidAt: string; receivedByUid: string; status: 'RECORDED' | 'REVERSED'
+  reversalRequestedByUid: string | null; reversalRequestedAt: string | null; reversalReason: string | null; reversedAt: string | null
+}
+export function useFinePayments(fineId: string | null) {
+  return useQuery({
+    queryKey: [...queryKeys.finances.libraryFines(), 'payments', fineId] as const,
+    enabled: fineId !== null,
+    queryFn: () => apiFetch<ApiFinePayment[]>(`/finances/library-fines/${fineId}/payments`),
+  })
+}
+
+export interface ApiFinePaymentReceipt {
+  paymentNumber: string; status: 'RECORDED' | 'REVERSED'; paidAt: string; amount: number; method: string; reference: string | null
+  account: { name: string; provider: string | null; last4: string | null }
+  receivedBy: string | null
+  borrower: { type: 'STUDENT' | 'STAFF'; name: string; number: string | null }
+  fine: { fineNumber: string | null; bookTitle: string; reason: string; kind: string; amount: number; amountPaid: number; balance: number; status: string }
+}
+export function useFinePaymentReceipt(paymentId: string | null) {
+  return useQuery({
+    queryKey: [...queryKeys.finances.libraryFines(), 'receipt', paymentId] as const,
+    enabled: paymentId !== null,
+    queryFn: () => apiFetch<ApiFinePaymentReceipt>(`/finances/library-fines/payments/${paymentId}/receipt`),
+  })
+}
+
+function refreshFines(qc: ReturnType<typeof useQueryClient>) {
+  return Promise.all([
+    qc.invalidateQueries({ queryKey: queryKeys.finances.all() }),
+    qc.invalidateQueries({ queryKey: ['library', 'fines'] }),
+  ])
+}
+
+export interface ReceiveFinePaymentBody {
+  amount?: number; method: string; financialAccountId: string; reference?: string | null; paidAt?: string
+}
+export function useReceiveFinePayment() {
+  const qc = useQueryClient()
+  return useMutation({
+    meta: { successMessage: 'Payment recorded', failureTitle: 'Could not record the payment' },
+    mutationFn: ({ fineId, body }: { fineId: string; body: ReceiveFinePaymentBody }) =>
+      apiAction<{ payment: ApiFinePayment; fine: ApiLibraryFine }>(
+        `fine-receive:${fineId}:${JSON.stringify(body)}`,
+        `/finances/library-fines/${fineId}/payments`,
+        { method: 'POST', body: JSON.stringify(body) },
+      ),
+    // Also after a refusal: "already paid" means the list on screen is out of date.
+    onSettled: () => refreshFines(qc),
+  })
+}
+
+export function useRequestFinePaymentReversal() {
+  const qc = useQueryClient()
+  return useMutation({
+    meta: { successMessage: 'Reversal requested. A High Rank approver will decide.', failureTitle: 'Could not request the reversal' },
+    mutationFn: ({ paymentId, reason }: { paymentId: string; reason: string }) =>
+      apiAction(`fine-reversal-request:${paymentId}:${reason}`, `/finances/library-fines/payments/${paymentId}/reversal-requests`, {
+        method: 'POST', body: JSON.stringify({ reason }),
+      }),
+    onSettled: () => refreshFines(qc),
+  })
+}
+
+export function useDecideFinePaymentReversal() {
+  const qc = useQueryClient()
+  return useMutation({
+    meta: { successMessage: 'Decision recorded', failureTitle: 'Could not record the decision' },
+    mutationFn: ({ paymentId, approve, reason }: { paymentId: string; approve: boolean; reason?: string }) =>
+      apiAction(
+        `fine-reversal-decide:${paymentId}:${approve}:${reason ?? ''}`,
+        `/finances/library-fines/payments/${paymentId}/reversal-requests/${approve ? 'approve' : 'reject'}`,
+        { method: 'POST', body: approve ? undefined : JSON.stringify({ reason }) },
+      ),
+    onSettled: () => refreshFines(qc),
   })
 }
