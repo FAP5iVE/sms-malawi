@@ -30,6 +30,7 @@ import * as auditService from '@/server/services/auditService'
 import { assertDateOpen } from '@/server/services/financialPeriodService'
 import { createMappingResolver } from '@/server/services/accountMappingService'
 import { nextNumber } from '@/server/services/invoiceNumberService'
+import { assertChequeAccount, chequeNeedsClearing } from '@/server/lib/chequeClearing' // [P7-01]
 import { add, eq, gt, lte, round2, sub, toNumber, ZERO, money } from '@/lib/money'
 import { schoolDayOf } from '@shared/utils/assignment'
 import { SETTING_KEYS } from '@shared/types/settings'
@@ -131,6 +132,7 @@ export async function receiveFinePayment(
   const now = new Date()
   const paidAt = businessDate(input.paidAt, now)
   const allowPartial = (await settingsService.get(SETTING_KEYS.LIBRARY_FINES_ALLOW_PARTIAL)) === true
+  const chequeClearing = await chequeNeedsClearing(input.method) // [P7-01]
 
   const result = await runFinancialTransaction({ actorUid, idempotency: options.idempotency }, async (tx) => {
     const current = await lockFine(tx, input.fineId)
@@ -160,7 +162,7 @@ export async function receiveFinePayment(
       where: { id: input.financialAccountId },
       select: {
         id: true, accountCode: true, displayName: true, status: true, currency: true,
-        allowedUses: true, supportedMethods: true, ledgerAccount: { select: { code: true } },
+        allowedUses: true, supportedMethods: true, category: true, ledgerAccount: { select: { code: true } },
       },
     })
     if (!account) throw new FinancialError('NOT_FOUND', 404, 'The receiving account was not found.')
@@ -173,6 +175,7 @@ export async function receiveFinePayment(
     if (!account.supportedMethods.includes(input.method)) {
       throw new FinancialError('ACCOUNT_INCOMPATIBLE', 422, `${account.displayName} does not take this payment method.`)
     }
+    assertChequeAccount(chequeClearing, account) // [P7-01]
     if (account.currency !== 'MWK') {
       throw new FinancialError('ACCOUNT_INCOMPATIBLE', 422, `${account.displayName} does not hold Malawi kwacha.`)
     }

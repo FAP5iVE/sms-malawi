@@ -171,6 +171,23 @@ After the merge:
   keeps working against the new schema, except that an invoice created by the old code does not move the counter by itself (the trigger does, for numbers
   in the `INV-YYYY-n` format).
 
+## 2g. Merging P7-01 (`20270110000000_financial_source_account_transfer`, `20270110010000_account_transfers`)
+
+Both are additive and safe to run twice. The first only adds `ACCOUNT_TRANSFER` to an enum and has to stay its own migration. The second adds two enums, the table
+`account_transfers` and a guard trigger. No existing row is touched, and the previous application version never reads the new table.
+
+Before the merge: the integration suite has passed on the test branch, including `accountTransfers.itest.ts` (written, never run), and the rolled-back trial (§2) has been done.
+
+Switching "Cash control" on (`finance.v2.reconciliation`, a separate step, not part of the merge). It does nothing unless `finance.v2.accountsRegistry` is on as well.
+**Do not switch it on until Phase P7 is complete** (statements, reconciliation, cashbook).
+- **Create a cheque clearing account first** (Settings → Finance → Payment accounts: category Clearing, method Cheque, the receiving uses). From the moment the switch is on,
+  a cheque can only be received into a clearing account, so with none a cheque receipt cannot be recorded.
+- Give the Transfers use to every account money moves between (bank, wallets, cash boxes, the cheque clearing account).
+- Set each wallet's settlement account, delay in days and expected charge; the "Settle to" shortcut reads them.
+- `finance.transfer.approvalThreshold` is 0: every transfer waits for High Rank.
+
+After the merge: `_prisma_migrations` shows both with `finished_at` set, and `SELECT count(*) FROM account_transfers` is 0.
+
 ## 3. Rolling a migration back
 
 Because migrations are additive, the first response to a problem is **to switch the module's flag off**

@@ -22,6 +22,7 @@ import { applicationAdapter, placementClaimAdapter } from './admissionsAdapters'
 import { announcementAdapter } from './announcementAdapter'
 import { paymentReversalAdapter, invoiceAdjustmentAdapter, refundAdapter, scholarshipAdapter, sponsorRefundAdapter } from './receivablesAdapters'
 import { payrollRollbackAdapter } from './payrollRollbackAdapter' // [P5-03]
+import { accountTransferAdapter } from './cashControlAdapters' // [P7-01]
 
 export const ADAPTERS: Readonly<Record<ApprovalSource, ApprovalAdapter>> = {
   pending_action: pendingActionAdapter,
@@ -49,4 +50,5 @@ export const ADAPTERS: Readonly<Record<ApprovalSource, ApprovalAdapter>> = {
   scholarship: scholarshipAdapter,
   sponsor_refund: sponsorRefundAdapter, // [P3-F3]
   payroll_rollback: payrollRollbackAdapter, // [P5-03]
+  account_transfer: accountTransferAdapter, // [P7-01]
 }

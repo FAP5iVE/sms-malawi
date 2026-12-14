@@ -8,9 +8,9 @@ Every server entry point, extracted from source by `test/security/endpointInvent
 
 | Measure | Count |
 |---|---:|
-| Express endpoints (mounted under `/api`) | 766 |
-| — mutations (non-GET) | 380 |
-| — with a role/permission gate | 676 (349 mutations) |
+| Express endpoints (mounted under `/api`) | 777 |
+| — mutations (non-GET) | 387 |
+| — with a role/permission gate | 687 (356 mutations) |
 | — signed-in only, with a declared policy | 65 |
 | — public (no identity) | 25 |
 | — declared `cron-or-admin` | 1 |
@@ -200,6 +200,9 @@ A student token passes `verifyAuth`; any mutation that is reachable without a ga
 | `statutory.view` | high_rank, finance, hr | high_rank, finance, hr | `finance.viewPayrollRuns` |
 | `summary.view` | admin, high_rank, finance | admin, high_rank, finance | `finance.viewSummary` |
 | `supplierInvoice.view` | admin, high_rank, finance | finance | `finance.manageSupplierInvoices` |
+| `transfer.approve` | admin, high_rank | high_rank | `finance.approveTransfers` |
+| `transfer.manage` | admin, finance | finance | `finance.manageTransfers` |
+| `transfer.view` | admin, high_rank, finance | high_rank, finance | `finance.manageTransfers`, `finance.approveTransfers` |
 
 ## Express endpoints
 
@@ -508,6 +511,22 @@ Columns: **Client IDs** = path params plus `body` / `query` when the handler rea
 | ● | POST | `/api/finance-ledger/mappings/proposals/:id/decision` | `requireFinancePermission(mapping.decide)` |  | :id, body |
 |  | GET | `/api/finance-ledger/periods` | `requireFinancePermission(period.view)` |  | — |
 | ● | POST | `/api/finance-ledger/periods/generate` | `requireFinancePermission(period.generate)` |  | body |
+
+### financeReconciliation
+
+| M | Method | Path | Access | Declared policy | Client IDs |
+|:-:|---|---|---|---|---|
+|  | GET | `/api/finances/transfers` | `requireFinancePermission(transfer.view)` |  | query |
+| ● | POST | `/api/finances/transfers` | `requireFinancePermission(transfer.manage)` |  | body |
+|  | GET | `/api/finances/transfers/:id` | `requireFinancePermission(transfer.view)` |  | :id |
+|  | GET | `/api/finances/transfers/:id/advice` | `requireFinancePermission(transfer.view)` |  | :id |
+| ● | POST | `/api/finances/transfers/:id/approve` | `requireFinancePermission(transfer.approve)` |  | :id, body |
+| ● | POST | `/api/finances/transfers/:id/cancel` | `requireFinancePermission(transfer.manage)` |  | :id, body |
+| ● | POST | `/api/finances/transfers/:id/receive` | `requireFinancePermission(transfer.manage)` |  | :id, body |
+| ● | POST | `/api/finances/transfers/:id/reject` | `requireFinancePermission(transfer.approve)` |  | :id, body |
+| ● | POST | `/api/finances/transfers/:id/reverse` | `requireFinancePermission(transfer.approve)` |  | :id, body |
+| ● | POST | `/api/finances/transfers/:id/send` | `requireFinancePermission(transfer.manage)` |  | :id, body |
+|  | GET | `/api/finances/transfers/options` | `requireFinancePermission(transfer.view)` |  | — |
 
 ### finances
 

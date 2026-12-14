@@ -190,6 +190,9 @@ financesRouter.get('/access', verifyAuth, async (_req, res) => {
       receivablesV2: await settingsService.isFinanceV2('receivables'),
       // [P4-02] The Expenses screen shows the owed-then-paid flow while this is on.
       expensesV2: await settingsService.isFinanceV2('expenses'),
+      // [P7] Transfers, statement reconciliation and cashbook need the accounts registry too.
+      cashControlOn:
+        (await settingsService.isFinanceV2('accountsRegistry')) && (await settingsService.isFinanceV2('reconciliation')),
     })
   } catch (err: unknown) {
     return sendError(res, err, { tags: { module: 'finances', route: 'access' } })

@@ -458,7 +458,7 @@ export const METHODS_BY_FINANCIAL_CATEGORY: Record<(typeof FINANCIAL_ACCOUNT_CAT
   BANK:         ['BANK_TRANSFER', 'CHEQUE', 'POS_CARD'],
   MOBILE_MONEY: ['MOBILE_MONEY', 'AIRTEL_MONEY', 'TNM_MPAMBA'],
   CASH:         ['CASH'],
-  CLEARING:     ['BANK_TRANSFER', 'POS_CARD', 'MOBILE_MONEY', 'AIRTEL_MONEY', 'TNM_MPAMBA'],
+  CLEARING:     ['BANK_TRANSFER', 'CHEQUE', 'POS_CARD', 'MOBILE_MONEY', 'AIRTEL_MONEY', 'TNM_MPAMBA'], // [P7-01] cheques in clearing (OQ-13)
 }
 
 /** Uses that send money OUT of the account; the rest bring money in. */
@@ -1036,3 +1036,56 @@ export const FineDeductionConsentListQuerySchema = z.object({
   status: z.enum(['REQUESTED', 'APPROVED', 'REVOKED', 'USED']).optional(),
 })
 
+// ─────────────────────────────────────────────────────────────────────────────
+// [P7] Cash control: transfers between payment accounts (P7-01; Part 3 §13, PR-26)
+// ─────────────────────────────────────────────────────────────────────────────
+
+export const ACCOUNT_TRANSFER_KINDS = ['SETTLEMENT', 'CASH_DEPOSIT', 'CASH_WITHDRAWAL', 'FUNDING', 'CHEQUE_CLEARING'] as const
+export type AccountTransferKind = (typeof ACCOUNT_TRANSFER_KINDS)[number]
+
+export const ACCOUNT_TRANSFER_STATUSES = [
+  'DRAFT', 'PENDING_APPROVAL', 'APPROVED', 'IN_TRANSIT', 'COMPLETED', 'REJECTED', 'CANCELLED', 'REVERSED',
+] as const
+export type AccountTransferStatus = (typeof ACCOUNT_TRANSFER_STATUSES)[number]
+
+/** A fee: zero or more, at most 2 decimal places. */
+const P7FeeSchema = z.string().trim().regex(/^\d{1,10}(\.\d{1,2})?$/, 'Enter a fee with at most 2 decimal places.')
+const P7ReferenceSchema = z.string().trim().max(100).optional()
+const P7ReasonSchema = z.string().trim().min(3, 'Give a reason of at least 3 characters.').max(500)
+
+export const CreateAccountTransferSchema = z.object({
+  fromAccountId: z.string().min(1, 'Choose the account the money leaves.'),
+  toAccountId: z.string().min(1, 'Choose the account the money goes to.'),
+  amountSent: P5AmountSchema,
+  expectedFeeAmount: P7FeeSchema.optional(),
+  inTransit: z.boolean().default(false),
+  sentReference: P7ReferenceSchema,
+  note: z.string().trim().max(500).optional(),
+}).strict()
+export type CreateAccountTransferInput = z.infer<typeof CreateAccountTransferSchema>
+
+/** Money has left the source account. A transfer that arrives at once also says what arrived. */
+export const SendAccountTransferSchema = z.object({
+  sentDate: P5DaySchema,
+  sentReference: P7ReferenceSchema,
+  amountReceived: P5AmountSchema.optional(),
+  receivedReference: P7ReferenceSchema,
+}).strict()
+export type SendAccountTransferInput = z.infer<typeof SendAccountTransferSchema>
+
+export const ReceiveAccountTransferSchema = z.object({
+  receivedDate: P5DaySchema,
+  amountReceived: P5AmountSchema,
+  receivedReference: P7ReferenceSchema,
+}).strict()
+export type ReceiveAccountTransferInput = z.infer<typeof ReceiveAccountTransferSchema>
+
+export const DecideAccountTransferSchema = z.object({ notes: z.string().trim().max(500).optional() }).strict()
+export const AccountTransferReasonSchema = z.object({ reason: P7ReasonSchema }).strict()
+
+export const AccountTransferListQuerySchema = z.object({
+  status: z.enum(ACCOUNT_TRANSFER_STATUSES).optional(),
+  accountId: z.string().min(1).optional(),
+  page: z.coerce.number().int().min(1).default(1),
+  pageSize: z.coerce.number().int().min(1).max(100).default(25),
+})

@@ -282,6 +282,10 @@ export const SETTING_KEYS = {
   // Advances to a supplier against one purchase order may total at most this percent of the order's value (A1-EV-B).
   ASSETS_ADVANCE_MAX_PERCENT_OF_ORDER: 'assets.advance.maxPercentOfRequest',
 
+  // ── [P7] Cash control. New keys are added in this one block.
+  // A transfer between payment accounts above this amount (MWK) waits for High Rank. 0 = every transfer (OQ-05, D-18).
+  FINANCE_TRANSFER_APPROVAL_THRESHOLD: 'finance.transfer.approvalThreshold',
+
   // ── Library
   LIBRARY_LOAN_PERIOD_STUDENT:    'library_loan_period_student',
   LIBRARY_LOAN_PERIOD_STAFF:      'library_loan_period_staff',
@@ -485,6 +489,8 @@ export interface SettingValueMap {
   readonly [SETTING_KEYS.PROCUREMENT_MATCH_QTY_TOLERANCE_PERCENT]: number // %
   readonly [SETTING_KEYS.PROCUREMENT_MATCH_PRICE_TOLERANCE_PERCENT]: number // %
   readonly [SETTING_KEYS.ASSETS_ADVANCE_MAX_PERCENT_OF_ORDER]: number // %
+  // [P7] Cash control
+  readonly [SETTING_KEYS.FINANCE_TRANSFER_APPROVAL_THRESHOLD]: number // MWK; a transfer above it needs approval
 
   // ── Finance — v2 rollout flags
   readonly [SETTING_KEYS.FINANCE_V2_LEDGER_ENGINE]:     boolean
@@ -998,6 +1004,14 @@ export const SETTING_META: { readonly [K in SettingKey]: SettingMeta<K> } = {
     category: SETTING_CATEGORIES.FINANCE,
     isPublic: false,
     description: 'A payment voucher above this amount (MWK) waits for High Rank to approve it before money is booked as paid; the person who prepared it cannot approve it. 0 means every payment needs one approver (the owner\'s answer to OQ-05); a higher number lets small payments through and is how a second-approval limit can be added later (D-18). Applies while finance.v2.expenses is ON.',
+    defaultValue: 0,
+  },
+  // [P7] Cash control
+  [SETTING_KEYS.FINANCE_TRANSFER_APPROVAL_THRESHOLD]: {
+    key: SETTING_KEYS.FINANCE_TRANSFER_APPROVAL_THRESHOLD,
+    category: SETTING_CATEGORIES.FINANCE,
+    isPublic: false,
+    description: 'A transfer between two payment accounts above this amount (MWK) waits for High Rank to approve it before money is moved; the person who started it cannot approve it. 0 means every transfer needs one approver (the owner\'s answer to OQ-05). Applies while finance.v2.reconciliation is ON.',
     defaultValue: 0,
   },
   [SETTING_KEYS.PROCUREMENT_MATCH_QTY_TOLERANCE_PERCENT]: {

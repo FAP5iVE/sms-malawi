@@ -40,6 +40,7 @@ import * as settingsService from '@/server/services/settingsService'
 import * as auditService from '@/server/services/auditService'
 import * as storage from '@/lib/storage'
 import * as algolia from '@/server/services/algoliaService'
+import { assertChequeAccount, chequeNeedsClearing } from '@/server/lib/chequeClearing' // [P7-01]
 import { SETTING_KEYS } from '@shared/types/settings'
 import { schoolDayOf } from '@shared/utils/assignment'
 import { paidAtInstant, daysBefore } from '@/lib/businessDay'
@@ -293,6 +294,7 @@ export async function recordPaymentV2(
   const referenceNamespace = referenceNormalized
     ? referenceNamespaceFor({ method: data.method, financialAccountId: data.financialAccountId, methodDetails: data.methodDetails })
     : null
+  const chequeClearing = await chequeNeedsClearing(data.method) // [P7-01]
   const evidence = await prepareEvidence(data.evidence)
 
   const result = await runFinancialTransaction({ actorUid, idempotency: opts.idempotency }, async (tx) => {
@@ -312,7 +314,7 @@ export async function recordPaymentV2(
       where: { id: data.financialAccountId },
       select: {
         id: true, accountCode: true, displayName: true, accountNumberLast4: true, status: true, currency: true, allowedUses: true,
-        supportedMethods: true, ledgerAccount: { select: { code: true } },
+        supportedMethods: true, category: true, ledgerAccount: { select: { code: true } },
       },
     })
     if (!account) throw new FinancialError('NOT_FOUND', 404, 'That payment account does not exist.')
@@ -328,6 +330,7 @@ export async function recordPaymentV2(
     if (!account.supportedMethods.includes(data.method as PaymentMethod)) {
       throw new FinancialError('ACCOUNT_INCOMPATIBLE', 422, `${account.displayName} does not take payments by this method.`)
     }
+    assertChequeAccount(chequeClearing, account) // [P7-01]
 
     // The financial period of the payment date must take postings.
     await assertDateOpen(tx, paidAt)

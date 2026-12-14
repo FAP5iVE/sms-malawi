@@ -96,6 +96,8 @@ export const APPROVAL_SOURCES = [
   // [P3-F3] Giving a sponsor's advance back.
   'sponsor_refund',
   'payroll_rollback', // [P5-03]
+  // [P7] Cash control
+  'account_transfer', // [P7-01]
 ] as const
 export type ApprovalSource = (typeof APPROVAL_SOURCES)[number]
 
@@ -515,6 +517,22 @@ export const APPROVAL_SOURCE_META: Record<ApprovalSource, ApprovalSourceMeta> = 
     blockSelfReview: true,
     href: '/finances?tab=sponsors',
     approveHint: 'Approving takes the amount out of the money the sponsor paid in advance right away, so it cannot be used on a student invoice. Finance then pays it out; the person who approves cannot also pay.',
+  },
+  // [P7-01] A transfer between two payment accounts waiting for approval. Approving lets Finance send it.
+  account_transfer: {
+    source: 'account_transfer',
+    module: 'finance',
+    typeLabel: 'Account transfer',
+    approve: { roles: ['admin', 'high_rank'], financeGate: 'transfer.approve' },
+    reject:  { roles: ['admin', 'high_rank'], financeGate: 'transfer.approve' },
+    approveLabel: 'Approve transfer',
+    rejectLabel: 'Reject',
+    returnLabel: 'Return',
+    reasonRequired: true,
+    requesterCanCancel: true,
+    blockSelfReview: true,
+    href: '/finances?tab=transfers',
+    approveHint: 'Approving does not move money. Finance then sends the money and records the reference, and the transfer is posted to the ledger at that point.',
   },
 }
 

@@ -1521,6 +1521,8 @@ model FinancialAccount {
   expensePayments ExpensePayment[]  // [P4-03]
   assetAdvances AssetAdvance[]  // [P4-08]
   advanceReturns AssetAdvanceReconciliation[] @relation("AdvanceReturnAccount")  // [P4-08]
+  transfersOut AccountTransfer[] @relation("TransferFromAccount")  // [P7-01]
+  transfersIn  AccountTransfer[] @relation("TransferToAccount")    // [P7-01]
 
   @@map("financial_accounts")
 }
@@ -1626,6 +1628,7 @@ enum FinancialSourceType {
   SPONSOR_PAYMENT    // [P3-08]
   ASSET_ADVANCE   // [P4-08]
   STAFF_LOAN // [P5-06]
+  ACCOUNT_TRANSFER // [P7-01]
 }
 
 enum PartyType {
@@ -5260,3 +5263,76 @@ model FineDeductionConsent {
   @@map("fine_deduction_consents")
 }
 
+// ═══════════════════════════════════════════════════════════════════════════════════════════════════
+// [P7] Cash control: transfers, statements, reconciliation, cash counts (Finance Hardening Plan M12,
+// migrations 20270110000000 onwards). The links to the finance register are foreign keys in the SQL only.
+// ═══════════════════════════════════════════════════════════════════════════════════════════════════
+
+enum AccountTransferKind {
+  SETTLEMENT
+  CASH_DEPOSIT
+  CASH_WITHDRAWAL
+  FUNDING
+  CHEQUE_CLEARING
+}
+
+/// SM-16. CANCELLED: withdrawn by Finance before any money moved.
+enum AccountTransferStatus {
+  DRAFT
+  PENDING_APPROVAL
+  APPROVED
+  IN_TRANSIT
+  COMPLETED
+  REJECTED
+  CANCELLED
+  REVERSED
+}
+
+/// [P7-01] Money moving between two of the school's own payment accounts (PR-26).
+model AccountTransfer {
+  id                          String                @id @default(cuid())
+  transferNumber              String                @unique
+  kind                        AccountTransferKind
+  fromAccountId               String
+  fromAccount                 FinancialAccount      @relation("TransferFromAccount", fields: [fromAccountId], references: [id], onDelete: Restrict)
+  toAccountId                 String
+  toAccount                   FinancialAccount      @relation("TransferToAccount", fields: [toAccountId], references: [id], onDelete: Restrict)
+  amountSent                  Decimal               @db.Decimal(12, 2)
+  expectedFeeAmount           Decimal               @default(0) @db.Decimal(12, 2)
+  feeAmount                   Decimal?              @db.Decimal(12, 2)
+  amountReceived              Decimal?              @db.Decimal(12, 2)
+  inTransit                   Boolean               @default(false)
+  sentReference               String?
+  sentReferenceNormalized     String?
+  receivedReference           String?
+  receivedReferenceNormalized String?
+  valueDate                   DateTime?
+  receivedDate                DateTime?
+  status                      AccountTransferStatus @default(PENDING_APPROVAL)
+  note                        String?
+  initiatedByUid              String
+  initiatedAt                 DateTime              @default(now())
+  approvedByUid               String?
+  approvedAt                  DateTime?
+  approvalNote                String?
+  sentByUid                   String?
+  sentAt                      DateTime?
+  completedByUid              String?
+  completedAt                 DateTime?
+  closedByUid                 String?
+  closedAt                    DateTime?
+  closedReason                String?
+  reversedByUid               String?
+  reversedAt                  DateTime?
+  reversalReason              String?
+  sendTransactionId           String?               @unique
+  receiveTransactionId        String?               @unique
+  version                     Int                   @default(0)
+  createdAt                   DateTime              @default(now())
+  updatedAt                   DateTime              @default(now()) @updatedAt
+
+  @@index([fromAccountId])
+  @@index([toAccountId])
+  @@index([status])
+  @@map("account_transfers")
+}

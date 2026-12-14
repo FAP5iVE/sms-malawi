@@ -1913,6 +1913,12 @@ export const FINANCE_GATES = {
   'fineDeduction.revoke':        { permissions: ['finance.receiveLibraryFine', 'hr.approveLoan'], before: anyOf('finance.receiveLibraryFine', 'hr.approveLoan') },
   // A rollback is asked for by Finance and decided by High Rank. `payroll.rollback` (existing) stays the request.
   'payroll.rollbackDecide':      { permissions: ['finance.rollbackPayroll', 'finance.approveRollback'], before: anyOf('finance.rollbackPayroll') },
+
+  // [P7] Cash control. New rows are appended here, one block. Finance moves and records money; High Rank approves.
+  // Transfers between payment accounts: the person who starts one cannot approve it (SoD-10, checked in the service).
+  'transfer.view':    { permissions: ['finance.manageTransfers', 'finance.approveTransfers'], before: roles('admin', 'high_rank', 'finance') },
+  'transfer.manage':  { permissions: ['finance.manageTransfers'], before: roles('admin', 'finance') },
+  'transfer.approve': { permissions: ['finance.approveTransfers'], before: roles('admin', 'high_rank') },
 } as const satisfies Record<string, FinanceGateRule>
 
 export type FinanceGate = keyof typeof FINANCE_GATES

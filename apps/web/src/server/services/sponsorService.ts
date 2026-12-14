@@ -27,6 +27,7 @@ import { journalLinesFrom } from '@/server/services/invoiceAccrualService'
 import { nextNumber } from '@/server/services/invoiceNumberService'
 import { assertDateOpen } from '@/server/services/financialPeriodService'
 import * as auditService from '@/server/services/auditService'
+import { assertChequeAccount, chequeNeedsClearing } from '@/server/lib/chequeClearing' // [P7-01]
 import { schoolDayOf } from '@shared/utils/assignment'
 import type { RecordSponsorPaymentInput, SponsorInput, UpdateSponsorInput } from '@shared/schemas/finance'
 
@@ -219,16 +220,16 @@ export async function sponsorStatement(sponsorId: string) {
 type AccountReader = {
   financialAccount: {
     findUnique(a: unknown): Promise<{
-      id: string; displayName: string; status: string; currency: string; allowedUses: string[]; supportedMethods: string[]
+      id: string; displayName: string; status: string; currency: string; allowedUses: string[]; supportedMethods: string[]; category: string
       ledgerAccount: { code: string } | null
     } | null>
   }
 }
 
-async function receivingAccount(tx: AccountReader, id: string, method: string) {
+async function receivingAccount(tx: AccountReader, id: string, method: string, chequeClearing: boolean) {
   const a = await tx.financialAccount.findUnique({
     where: { id },
-    select: { id: true, displayName: true, status: true, currency: true, allowedUses: true, supportedMethods: true, ledgerAccount: { select: { code: true } } },
+    select: { id: true, displayName: true, status: true, currency: true, allowedUses: true, supportedMethods: true, category: true, ledgerAccount: { select: { code: true } } },
   })
   if (!a) throw new FinancialError('NOT_FOUND', 404, 'That payment account does not exist.')
   if (a.status !== 'ACTIVE') throw new FinancialError('ACCOUNT_INACTIVE', 422, `${a.displayName} is not active.`)
@@ -237,6 +238,7 @@ async function receivingAccount(tx: AccountReader, id: string, method: string) {
   }
   if (a.currency !== 'MWK') throw new FinancialError('ACCOUNT_INCOMPATIBLE', 422, `${a.displayName} holds ${a.currency}. Sponsor payments are recorded in MWK.`)
   if (!a.supportedMethods.includes(method)) throw new FinancialError('ACCOUNT_INCOMPATIBLE', 422, `${a.displayName} does not receive money by this method.`)
+  assertChequeAccount(chequeClearing, a) // [P7-01]
   if (!a.ledgerAccount) throw new FinancialError('NOT_CONFIGURED', 422, `${a.displayName} is not linked to a ledger account.`)
   return { ...a, ledgerCode: a.ledgerAccount.code }
 }
@@ -300,10 +302,12 @@ export async function recordSponsorPayment(
   }
   const paidAt = paidAtInstant(data.paidAt, now)
 
+  const chequeClearing = await chequeNeedsClearing(data.method) // [P7-01]
+
   return runFinancialTransaction({ actorUid, idempotency: opts.idempotency }, async (tx) => {
     const sponsor = await tx.sponsor.findUnique({ where: { id: sponsorId } })
     if (!sponsor) throw new FinancialError('NOT_FOUND', 404, 'That sponsor does not exist.')
-    const account = await receivingAccount(tx as unknown as AccountReader, data.financialAccountId, data.method)
+    const account = await receivingAccount(tx as unknown as AccountReader, data.financialAccountId, data.method, chequeClearing)
     await assertDateOpen(tx, paidAt)
 
     const open = await tx.sponsorCharge.findMany({

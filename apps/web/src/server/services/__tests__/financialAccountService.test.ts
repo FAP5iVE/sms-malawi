@@ -24,6 +24,8 @@ const h = vi.hoisted(() => {
     postings: 0,
     draftLines: 0,
     pendingOpenings: 0,
+    openTransfers: [] as Row[],
+    cashControl: false,
     counter: 0,
   }
   return { state, journalLineCount: vi.fn(), createLedger: vi.fn(), recordFinancial: vi.fn(), tx: {} as Row }
@@ -36,9 +38,11 @@ vi.mock('@/server/lib/financialUnitOfWork', async (importOriginal) => {
   return { ...real, runFinancialTransaction: async (_o: unknown, work: (tx: unknown) => unknown) => work(h.tx) }
 })
 vi.mock('@/server/services/auditService', () => ({ recordFinancial: h.recordFinancial }))
+vi.mock('@/server/services/settingsService', () => ({ isFinanceV2: vi.fn(async () => state.cashControl) })) // [P7-01]
 vi.mock('@/server/services/chartOfAccountsService', () => ({ createAccount: h.createLedger }))
 
 import * as svc from '../financialAccountService'
+import { assertChequeAccount, chequeNeedsClearing } from '@/server/lib/chequeClearing' // [P7-01]
 import { FinancialError } from '@/server/lib/financialUnitOfWork'
 
 const { state } = h
@@ -75,6 +79,7 @@ function withLedger(row: Row | undefined, include?: unknown): Row | null {
 function installFakeDb() {
   state.accounts.clear(); state.chart.clear(); state.revisions.length = 0; state.audit.length = 0; state.providers.clear()
   state.postings = 0; state.draftLines = 0; state.counter = 0; state.pendingOpenings = 0
+  state.openTransfers = []; state.cashControl = false
 
   h.tx.$queryRaw = vi.fn().mockResolvedValue([{ held: 1 }])
   h.tx.financialAccount = {
@@ -127,6 +132,7 @@ function installFakeDb() {
     count: vi.fn(async ({ where }: Row) => (where.journalEntry ? state.draftLines : state.postings)),
   }
   h.tx.openingBalance = { count: vi.fn(async () => state.pendingOpenings) } // [P2-06]
+  h.tx.accountTransfer = { findMany: vi.fn(async () => state.openTransfers) } // [P7-01]
   h.tx.staffProfile = {
     findUnique: vi.fn(async ({ where }: Row) => (where.uid ? { id: `staff-${where.uid}` } : { id: where.id })),
   }
@@ -536,6 +542,22 @@ describe('selectable accounts', () => {
     expect((await svc.listSelectable({ use: 'RECEIVE_STUDENT_PAYMENTS', currency: 'USD' })).map((a) => a.displayName)).toEqual(['USD account'])
   })
 
+  it('with cash control on, offers only a clearing account for a cheque being received, and never one for a cheque being paid', async () => {
+    const bank = await activeBank({ supportedMethods: ['BANK_TRANSFER', 'CHEQUE'], allowedUses: ['RECEIVE_STUDENT_PAYMENTS', 'PAY_EXPENSES'] })
+    const offered = async (use: 'RECEIVE_STUDENT_PAYMENTS' | 'PAY_EXPENSES') =>
+      (await svc.listSelectable({ use, method: 'CHEQUE' })).map((a) => a.id)
+
+    expect(await offered('RECEIVE_STUDENT_PAYMENTS')).toEqual([bank.id])
+    state.cashControl = true
+    expect(await offered('RECEIVE_STUDENT_PAYMENTS')).toEqual([])
+    expect(await offered('PAY_EXPENSES')).toEqual([bank.id])
+    expect(await chequeNeedsClearing('CHEQUE')).toBe(true)
+    expect(await chequeNeedsClearing('BANK_TRANSFER')).toBe(false)
+    expect(() => assertChequeAccount(true, { category: 'BANK', displayName: 'Main' })).toThrow(/cheque clearing account/)
+    expect(() => assertChequeAccount(true, { category: 'CLEARING', displayName: 'Cheques' })).not.toThrow()
+    expect(() => assertChequeAccount(false, { category: 'BANK', displayName: 'Main' })).not.toThrow()
+  })
+
   it('never offers a draft, an inactive account or an archived one', async () => {
     const draft = await svc.createAccount(bankInput({ accountNumber: '1111111111' }) as never, 'maker')
     const live = await activeBank({ accountNumber: '2222222222', displayName: 'Live' })
@@ -588,17 +610,19 @@ describe('archive and history', () => {
     await svc.updateAccount(live.id, { allowedUses: ['PAY_EXPENSES'], reason: 'Change use' }, 'maker')
     state.chart.get(live.ledgerAccountId)!.balance = '1500.00'
     state.draftLines = 2
+    state.openTransfers = [{ transferNumber: 'TRF-2026-00001' }]
     await svc.deactivateAccount(live.id, 'Closed', 'maker')
 
     const err = await svc.archiveAccount(live.id, 'Closed for good', 'checker').catch((e: FinancialError) => e)
     expect(err).toBeInstanceOf(FinancialError)
     expect(err).toMatchObject({ code: 'ARCHIVE_BLOCKED', status: 409 })
     const blockers = (err as FinancialError).details as { blockers: string[] }
-    expect(blockers.blockers).toHaveLength(4)
+    expect(blockers.blockers).toHaveLength(5)
     expect(blockers.blockers.join(' ')).toMatch(/balance of 1500\.00/)
     expect(blockers.blockers.join(' ')).toMatch(/2 draft journal entries/)
     expect(blockers.blockers.join(' ')).toMatch(/waiting for approval/)
     expect(blockers.blockers.join(' ')).toMatch(/settles into this account/)
+    expect(blockers.blockers.join(' ')).toMatch(/Transfer TRF-2026-00001 is not finished/)
     expect(state.accounts.get(live.id)!.status).toBe('INACTIVE')
   })
 
