@@ -8,9 +8,9 @@ Every server entry point, extracted from source by `test/security/endpointInvent
 
 | Measure | Count |
 |---|---:|
-| Express endpoints (mounted under `/api`) | 777 |
-| — mutations (non-GET) | 387 |
-| — with a role/permission gate | 687 (356 mutations) |
+| Express endpoints (mounted under `/api`) | 795 |
+| — mutations (non-GET) | 398 |
+| — with a role/permission gate | 705 (367 mutations) |
 | — signed-in only, with a declared policy | 65 |
 | — public (no identity) | 25 |
 | — declared `cron-or-admin` | 1 |
@@ -196,6 +196,9 @@ A student token passes `verifyAuth`; any mutation that is reachable without a ga
 | `sponsorRefund.pay` | admin, finance | finance | `finance.payRefund` |
 | `sponsorRefund.request` | admin, finance | finance | `finance.manageRefunds` |
 | `sponsorRefund.view` | admin, high_rank, finance | high_rank, finance | `finance.manageRefunds`, `finance.approveRefund`, `finance.payRefund` |
+| `statement.import` | admin, finance | finance | `finance.importStatements` |
+| `statement.match` | admin, finance | finance | `finance.reconcile` |
+| `statement.view` | admin, high_rank, finance | high_rank, finance | `finance.importStatements`, `finance.reconcile`, `finance.approveReconciliation` |
 | `statutory.pay` | finance | finance | `finance.manageStatutory` |
 | `statutory.view` | high_rank, finance, hr | high_rank, finance, hr | `finance.viewPayrollRuns` |
 | `summary.view` | admin, high_rank, finance | admin, high_rank, finance | `finance.viewSummary` |
@@ -516,6 +519,24 @@ Columns: **Client IDs** = path params plus `body` / `query` when the handler rea
 
 | M | Method | Path | Access | Declared policy | Client IDs |
 |:-:|---|---|---|---|---|
+|  | GET | `/api/finances/reconciliation/accounts` | `requireFinancePermission(statement.view)` |  | — |
+|  | GET | `/api/finances/reconciliation/accounts/:id/movements` | `requireFinancePermission(statement.view)` |  | :id, query |
+|  | GET | `/api/finances/reconciliation/imports` | `requireFinancePermission(statement.view)` |  | query |
+| ● | POST | `/api/finances/reconciliation/imports` | `requireFinancePermission(statement.import)` |  | body |
+|  | GET | `/api/finances/reconciliation/imports/:id` | `requireFinancePermission(statement.view)` |  | :id |
+|  | GET | `/api/finances/reconciliation/imports/:id/lines` | `requireFinancePermission(statement.view)` |  | :id, query |
+| ● | POST | `/api/finances/reconciliation/imports/:id/rematch` | `requireFinancePermission(statement.match)` |  | :id |
+| ● | POST | `/api/finances/reconciliation/imports/:id/remove` | `requireFinancePermission(statement.import)` |  | :id, body |
+|  | GET | `/api/finances/reconciliation/imports/:id/summary` | `requireFinancePermission(statement.view)` |  | :id |
+| ● | POST | `/api/finances/reconciliation/imports/preview` | `requireFinancePermission(statement.import)` |  | body |
+| ● | POST | `/api/finances/reconciliation/lines/:id/adjust` | `requireFinancePermission(statement.match)` |  | :id, body |
+| ● | POST | `/api/finances/reconciliation/lines/:id/exclude` | `requireFinancePermission(statement.match)` |  | :id, body |
+| ● | POST | `/api/finances/reconciliation/lines/:id/match` | `requireFinancePermission(statement.match)` |  | :id, body |
+| ● | POST | `/api/finances/reconciliation/lines/:id/restore` | `requireFinancePermission(statement.match)` |  | :id |
+| ● | POST | `/api/finances/reconciliation/lines/:id/split` | `requireFinancePermission(statement.match)` |  | :id, body |
+|  | GET | `/api/finances/reconciliation/lines/:id/suggestions` | `requireFinancePermission(statement.view)` |  | :id |
+| ● | POST | `/api/finances/reconciliation/lines/:id/undo-adjustment` | `requireFinancePermission(statement.match)` |  | :id, body |
+| ● | POST | `/api/finances/reconciliation/lines/:id/unmatch` | `requireFinancePermission(statement.match)` |  | :id |
 |  | GET | `/api/finances/transfers` | `requireFinancePermission(transfer.view)` |  | query |
 | ● | POST | `/api/finances/transfers` | `requireFinancePermission(transfer.manage)` |  | body |
 |  | GET | `/api/finances/transfers/:id` | `requireFinancePermission(transfer.view)` |  | :id |

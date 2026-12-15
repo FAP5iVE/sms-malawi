@@ -285,6 +285,8 @@ export const SETTING_KEYS = {
   // ── [P7] Cash control. New keys are added in this one block.
   // A transfer between payment accounts above this amount (MWK) waits for High Rank. 0 = every transfer (OQ-05, D-18).
   FINANCE_TRANSFER_APPROVAL_THRESHOLD: 'finance.transfer.approvalThreshold',
+  // [P7-02] How many days apart a statement line and a recorded movement may be and still match on amount (Part 4 §11.3).
+  RECONCILIATION_MATCH_DATE_WINDOW_DAYS: 'reconciliation.matchDateWindowDays',
 
   // ── Library
   LIBRARY_LOAN_PERIOD_STUDENT:    'library_loan_period_student',
@@ -491,6 +493,7 @@ export interface SettingValueMap {
   readonly [SETTING_KEYS.ASSETS_ADVANCE_MAX_PERCENT_OF_ORDER]: number // %
   // [P7] Cash control
   readonly [SETTING_KEYS.FINANCE_TRANSFER_APPROVAL_THRESHOLD]: number // MWK; a transfer above it needs approval
+  readonly [SETTING_KEYS.RECONCILIATION_MATCH_DATE_WINDOW_DAYS]: number // days
 
   // ── Finance — v2 rollout flags
   readonly [SETTING_KEYS.FINANCE_V2_LEDGER_ENGINE]:     boolean
@@ -1013,6 +1016,13 @@ export const SETTING_META: { readonly [K in SettingKey]: SettingMeta<K> } = {
     isPublic: false,
     description: 'A transfer between two payment accounts above this amount (MWK) waits for High Rank to approve it before money is moved; the person who started it cannot approve it. 0 means every transfer needs one approver (the owner\'s answer to OQ-05). Applies while finance.v2.reconciliation is ON.',
     defaultValue: 0,
+  },
+  [SETTING_KEYS.RECONCILIATION_MATCH_DATE_WINDOW_DAYS]: {
+    key: SETTING_KEYS.RECONCILIATION_MATCH_DATE_WINDOW_DAYS,
+    category: SETTING_CATEGORIES.FINANCE,
+    isPublic: false,
+    description: 'When a statement line has no matching reference, it is matched on amount only to a movement dated within this many days of it. Applies while finance.v2.reconciliation is ON.',
+    defaultValue: 3,
   },
   [SETTING_KEYS.PROCUREMENT_MATCH_QTY_TOLERANCE_PERCENT]: {
     key: SETTING_KEYS.PROCUREMENT_MATCH_QTY_TOLERANCE_PERCENT,

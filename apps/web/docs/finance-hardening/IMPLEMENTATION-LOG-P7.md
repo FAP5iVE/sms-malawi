@@ -2,7 +2,7 @@
 
 Branch `finance-hardening/p7-cash-control`, from `main` at `424589d`. Decisions: `DECISIONS-P7.md` (I-500 onward). Merge and switch-on notes: `runbooks/backup-and-freeze.md` §2g.
 
-Status: P7-01 done. P7-02 to P7-05 not started.
+Status: P7-01 and P7-02 done. P7-03 to P7-05 not started.
 
 ## P7-01 Transfers and settlement (2026-12-14)
 
@@ -36,3 +36,23 @@ Remains in P7: statement import and matching (P7-02); reconciliation sign-off an
 the integrity check left open by P6 (I-442); `postingRecoveryService`'s locked-payroll scan should also accept a `PAYROLL_RECOGNITION` register row (note from P5).
 
 Question for the owner: should a staff loan repaid by cheque also wait in the clearing account (I-509)?
+
+## P7-02 Statement import and matching (2026-12-15)
+
+What was built:
+- Migrations `20270110020000` (enum value `RECONCILIATION`) and `20270110030000` (enums, `financial_accounts.statementMapping`, tables `statement_imports`, `statement_lines`, `reconciliation_matches`, `reconciliation_adjustments`, UQ-25, UQ-26, one-side and reversed checks, three guard triggers).
+- `lib/statementFile` (reader, columns, amounts, dates, add-up check), `lib/statementMatching` (automatic match and suggestions), `reconciliationService` (preview, import, rematch, match, unmatch, divide, exclude, restore, book a bank charge or an unidentified receipt, undo, remove, summary, listings).
+- Routes `/api/finances/reconciliation/...` (18), gates `statement.view`, `statement.import`, `statement.match`, setting `reconciliation.matchDateWindowDays`.
+- Screen: Finances, Cash & banks, Reconciliation (shown only with cash control on): import dialog with the saved column choice, statements list, the statement's lines with the summary box, match, divide, exclude, book, undo, remove, paging, mobile layout.
+- Payments matched on a statement become verified (MATCHED) and go back when a match is removed (I-523).
+
+Verification:
+- Unit suite (throwaway config), after regenerating the security documents: **32 failed**, the same names as the baseline on `main` (32 failed, 3271 passed, 3303); none new. 96 tests added since P7-01 (statement reader, matcher, service, screen, and the account archive blockers).
+- tsc: all new errors are the missing-client class (names not exported from `@prisma/client`, callbacks typed from them) in `reconciliationService`, `statementFile`, `statementMatching` and the screen's hook. One real error (a duplicate key in a test mock) was found and fixed.
+- eslint: 0 errors on all changed and new files (one `set-state-in-effect` error in the screen was found and fixed). `hills:test`, `finance:baseline:test`, `hills:contrast` pass. `hills:ratchets`: breach exactly as on `main`. `hills:inventory:check`: fails as on `main`, two more files listed (the new screen and hook; not regenerated).
+- Security documents regenerated (`endpoint-inventory.md`: 795 endpoints, 18 new, all gated); `securityDocs` and `accessPolicy` tests pass.
+- Postgres 16 (local): both migrations apply twice. Refused as intended: delete of a line, an import or a booking; a changed line, import or booking; both sides or neither side of a line; the same line hash twice; the same file live twice; a reversed period; removal without who and why; a second live booking on one line; a reversal without its fields; reversing twice. A removed statement frees its file.
+
+**Not run:** the integration suite (`reconciliation.itest.ts` is new and has never run; needs `TEST_DATABASE_URL`), `prisma validate/generate/migrate diff`, a type check against the generated client, the migrations on a Neon branch, the screen and the import in a browser, a real bank CSV and an XLSX file through the screen.
+
+Remains in P7: sign-off and lock (P7-03), cashbook and cash counts (P7-04), verification status in reports (P7-05), the closing items listed under P7-01.

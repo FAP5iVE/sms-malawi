@@ -25,6 +25,7 @@ const h = vi.hoisted(() => {
     draftLines: 0,
     pendingOpenings: 0,
     openTransfers: [] as Row[],
+    openStatementLines: 0,
     cashControl: false,
     counter: 0,
   }
@@ -79,7 +80,7 @@ function withLedger(row: Row | undefined, include?: unknown): Row | null {
 function installFakeDb() {
   state.accounts.clear(); state.chart.clear(); state.revisions.length = 0; state.audit.length = 0; state.providers.clear()
   state.postings = 0; state.draftLines = 0; state.counter = 0; state.pendingOpenings = 0
-  state.openTransfers = []; state.cashControl = false
+  state.openTransfers = []; state.openStatementLines = 0; state.cashControl = false
 
   h.tx.$queryRaw = vi.fn().mockResolvedValue([{ held: 1 }])
   h.tx.financialAccount = {
@@ -133,6 +134,7 @@ function installFakeDb() {
   }
   h.tx.openingBalance = { count: vi.fn(async () => state.pendingOpenings) } // [P2-06]
   h.tx.accountTransfer = { findMany: vi.fn(async () => state.openTransfers) } // [P7-01]
+  h.tx.statementLine = { count: vi.fn(async () => state.openStatementLines) } // [P7-02]
   h.tx.staffProfile = {
     findUnique: vi.fn(async ({ where }: Row) => (where.uid ? { id: `staff-${where.uid}` } : { id: where.id })),
   }
@@ -611,18 +613,20 @@ describe('archive and history', () => {
     state.chart.get(live.ledgerAccountId)!.balance = '1500.00'
     state.draftLines = 2
     state.openTransfers = [{ transferNumber: 'TRF-2026-00001' }]
+    state.openStatementLines = 3
     await svc.deactivateAccount(live.id, 'Closed', 'maker')
 
     const err = await svc.archiveAccount(live.id, 'Closed for good', 'checker').catch((e: FinancialError) => e)
     expect(err).toBeInstanceOf(FinancialError)
     expect(err).toMatchObject({ code: 'ARCHIVE_BLOCKED', status: 409 })
     const blockers = (err as FinancialError).details as { blockers: string[] }
-    expect(blockers.blockers).toHaveLength(5)
+    expect(blockers.blockers).toHaveLength(6)
     expect(blockers.blockers.join(' ')).toMatch(/balance of 1500\.00/)
     expect(blockers.blockers.join(' ')).toMatch(/2 draft journal entries/)
     expect(blockers.blockers.join(' ')).toMatch(/waiting for approval/)
     expect(blockers.blockers.join(' ')).toMatch(/settles into this account/)
     expect(blockers.blockers.join(' ')).toMatch(/Transfer TRF-2026-00001 is not finished/)
+    expect(blockers.blockers.join(' ')).toMatch(/3 statement lines are not matched yet/)
     expect(state.accounts.get(live.id)!.status).toBe('INACTIVE')
   })
 

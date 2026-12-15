@@ -1523,6 +1523,8 @@ model FinancialAccount {
   advanceReturns AssetAdvanceReconciliation[] @relation("AdvanceReturnAccount")  // [P4-08]
   transfersOut AccountTransfer[] @relation("TransferFromAccount")  // [P7-01]
   transfersIn  AccountTransfer[] @relation("TransferToAccount")    // [P7-01]
+  statementMapping Json?              // [P7-02] which statement column is which
+  statementImports StatementImport[]  // [P7-02]
 
   @@map("financial_accounts")
 }
@@ -1629,6 +1631,7 @@ enum FinancialSourceType {
   ASSET_ADVANCE   // [P4-08]
   STAFF_LOAN // [P5-06]
   ACCOUNT_TRANSFER // [P7-01]
+  RECONCILIATION   // [P7-02]
 }
 
 enum PartyType {
@@ -5335,4 +5338,131 @@ model AccountTransfer {
   @@index([toAccountId])
   @@index([status])
   @@map("account_transfers")
+}
+
+enum StatementImportStatus {
+  IMPORTED
+  REMOVED
+}
+
+enum StatementFormat {
+  CSV
+  XLSX
+}
+
+/// SM-20
+enum StatementLineStatus {
+  UNMATCHED
+  SUGGESTED
+  MATCHED
+  EXCLUDED
+  ADJUSTED
+}
+
+enum ReconciliationMatchMethod {
+  AUTO
+  MANUAL
+}
+
+enum ReconciliationAdjustmentKind {
+  BANK_CHARGE
+  UNIDENTIFIED_RECEIPT
+  DIFFERENCE
+}
+
+/// [P7-02] One bank or mobile-money statement file. UQ-25 (one live import per account and file) is a partial index.
+model StatementImport {
+  id                 String                @id @default(cuid())
+  financialAccountId String
+  financialAccount   FinancialAccount      @relation(fields: [financialAccountId], references: [id], onDelete: Restrict)
+  periodStart        DateTime              @db.Date
+  periodEnd          DateTime              @db.Date
+  openingBalance     Decimal               @db.Decimal(14, 2)
+  closingBalance     Decimal               @db.Decimal(14, 2)
+  sourceFileKey      String
+  fileName           String
+  fileHash           String
+  format             StatementFormat
+  lineCount          Int                   @default(0)
+  status             StatementImportStatus @default(IMPORTED)
+  importedByUid      String
+  importedAt         DateTime              @default(now())
+  removedByUid       String?
+  removedAt          DateTime?
+  removedReason      String?
+  lines              StatementLine[]
+
+  @@index([financialAccountId, periodEnd])
+  @@map("statement_imports")
+}
+
+/// [P7-02] A line of a statement. debit is money out of the account, credit is money in (the bank's convention).
+model StatementLine {
+  id                  String                  @id @default(cuid())
+  importId            String
+  import              StatementImport         @relation(fields: [importId], references: [id], onDelete: Restrict)
+  financialAccountId  String
+  lineNumber          Int
+  parentLineId        String?
+  parentLine          StatementLine?          @relation("StatementLineParts", fields: [parentLineId], references: [id], onDelete: Restrict)
+  parts               StatementLine[]         @relation("StatementLineParts")
+  lineDate            DateTime                @db.Date
+  description         String                  @default("")
+  reference           String?
+  referenceNormalized String?
+  debit               Decimal                 @default(0) @db.Decimal(14, 2)
+  credit              Decimal                 @default(0) @db.Decimal(14, 2)
+  runningBalance      Decimal?                @db.Decimal(14, 2)
+  lineHash            String
+  matchStatus         StatementLineStatus     @default(UNMATCHED)
+  isSplit             Boolean                 @default(false)
+  excludeReason       String?
+  excludedByUid       String?
+  excludedAt          DateTime?
+  version             Int                     @default(0)
+  matches             ReconciliationMatch[]
+
+  @@unique([importId, lineHash])
+  @@index([financialAccountId, matchStatus])
+  @@index([importId, lineNumber])
+  @@index([parentLineId])
+  @@map("statement_lines")
+}
+
+/// [P7-02] Part or all of a money event in the register, tied to a statement line.
+model ReconciliationMatch {
+  id                     String                    @id @default(cuid())
+  statementLineId        String
+  statementLine          StatementLine             @relation(fields: [statementLineId], references: [id], onDelete: Restrict)
+  financialTransactionId String
+  financialAccountId     String
+  amount                 Decimal                   @db.Decimal(14, 2)
+  method                 ReconciliationMatchMethod
+  matchedByUid           String
+  matchedAt              DateTime                  @default(now())
+
+  @@unique([statementLineId, financialTransactionId], map: "reconciliation_matches_line_transaction_key")
+  @@index([financialAccountId, financialTransactionId], map: "reconciliation_matches_account_transaction_idx")
+  @@map("reconciliation_matches")
+}
+
+/// [P7-02] A bank charge or unidentified receipt booked from a statement line (PR-27, PR-30). Reversed, never deleted.
+model ReconciliationAdjustment {
+  id                     String                       @id @default(cuid())
+  kind                   ReconciliationAdjustmentKind
+  financialAccountId     String
+  statementLineId        String?
+  amount                 Decimal                      @db.Decimal(14, 2)
+  adjustmentDate         DateTime                     @db.Date
+  reason                 String
+  financialTransactionId String                       @unique
+  createdByUid           String
+  createdAt              DateTime                     @default(now())
+  reversedByUid          String?
+  reversedAt             DateTime?
+  reversalReason         String?
+  reversalTransactionId  String?                      @unique
+
+  @@index([financialAccountId, adjustmentDate], map: "reconciliation_adjustments_account_date_idx")
+  @@map("reconciliation_adjustments")
 }

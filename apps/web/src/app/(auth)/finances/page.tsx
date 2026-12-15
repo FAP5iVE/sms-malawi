@@ -69,6 +69,7 @@ import { DebtsLoansTab }         from '@/components/finances/DebtsLoansTab'
 import { ProcurementWorkspace, PROCUREMENT_TABS } from '@/components/finances/ProcurementWorkspace'
 import { SupplierInvoicesTab }   from '@/components/finances/SupplierInvoicesTab'
 import { TransfersTab }          from '@/components/finances/TransfersTab' // [P7-01]
+import { ReconciliationTab }     from '@/components/finances/ReconciliationTab' // [P7-02]
 import { formatMWK }             from '@shared/constants/malawi'
 import { Banknote, TrendingDown, TrendingUp, PieChart, TriangleAlert } from 'lucide-react'
 import { ModuleTabs }            from '@/components/shared/ModuleTabs'
@@ -99,6 +100,8 @@ type Tab =
   | 'supplierInvoices'
   // [P7-01] Money moved between the school's own payment accounts.
   | 'transfers'
+  // [P7-02] Bank and mobile money statements checked against the books.
+  | 'reconciliation'
 
 /** Every ?tab= value this page knows. */
 const TAB_IDS: readonly Tab[] = [
@@ -107,6 +110,7 @@ const TAB_IDS: readonly Tab[] = [
   'credits', // [P3]
   'sponsors', // [P3]
   'transfers', // [P7-01]
+  'reconciliation', // [P7-02]
 ]
 
 type GroupId =
@@ -259,6 +263,7 @@ function FinancesContent() {
       // [P7] Shown only while cash control is switched on.
       id: 'cashBanks', label: 'Cash & banks', leaves: [
         { id: 'transfers', label: 'Transfers', show: !isStudent && access.cashControlOn && access.can('transfer.view') },
+        { id: 'reconciliation', label: 'Reconciliation', show: !isStudent && access.cashControlOn && access.can('statement.view') },
       ],
     },
     {
@@ -421,6 +426,7 @@ function FinancesContent() {
       {currentLeaf === 'expenses'     && <ExpensesTab      academicYear={YEAR} term={TERM} />}
       {currentLeaf === 'supplierInvoices' && <SupplierInvoicesTab />}
       {currentLeaf === 'transfers'    && <TransfersTab />} {/* [P7-01] */}
+      {currentLeaf === 'reconciliation' && <ReconciliationTab />} {/* [P7-02] */}
       {/* [PRODUCTION FIX] PayrollTab now mounts the full Payroll workspace
          (Runs & Approvals / Salary Structure & Allowances / My Pay /
          Financial Insights & Trends / PAYE & Pension Settings — see

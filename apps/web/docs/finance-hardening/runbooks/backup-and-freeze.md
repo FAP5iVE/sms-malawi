@@ -188,6 +188,20 @@ Switching "Cash control" on (`finance.v2.reconciliation`, a separate step, not p
 
 After the merge: `_prisma_migrations` shows both with `finished_at` set, and `SELECT count(*) FROM account_transfers` is 0.
 
+### 2g (continued). Merging P7-02 (`20270110020000_financial_source_reconciliation`, `20270110030000_statement_imports`)
+
+Both are additive and safe to run twice. The first only adds `RECONCILIATION` to an enum and has to stay its own migration. The second adds five enums, the column `financial_accounts.statementMapping` (empty), four tables and three guard triggers.
+No existing row is touched, and the previous application version never reads the new tables or column.
+
+Before the merge: `reconciliation.itest.ts` has passed on the test branch (written, never run), and the rolled-back trial (§2) has been done.
+
+When cash control is switched on (after all of Phase P7):
+- Statements are imported per bank or mobile money account; the first import of an account asks for the column choice, then remembers it.
+- `reconciliation.matchDateWindowDays` is 3 (days either side of a statement line within which a single movement of the same amount is matched by itself).
+- An account with a statement line not yet matched cannot be archived.
+
+After the merge: `_prisma_migrations` shows both with `finished_at` set, and `SELECT count(*) FROM statement_imports` is 0.
+
 ## 3. Rolling a migration back
 
 Because migrations are additive, the first response to a problem is **to switch the module's flag off**

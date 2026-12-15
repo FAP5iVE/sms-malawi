@@ -19,17 +19,43 @@
  *     POST   /transfers/:id/send         the money has left
  *     POST   /transfers/:id/receive      the money has arrived
  *     POST   /transfers/:id/reverse      High Rank undoes it
+ *
+ *   Statements and matching (P7-02; Part 4 §14.6)
+ *     GET    /reconciliation/accounts               bank and mobile money accounts a statement can be imported for
+ *     POST   /reconciliation/imports/preview        read the headings of a file (multipart: file, financialAccountId)
+ *     POST   /reconciliation/imports                import a file (multipart: file, fields of StatementImportSchema)
+ *     GET    /reconciliation/imports                list (accountId, page, pageSize)
+ *     GET    /reconciliation/imports/:id            one statement with its counts
+ *     GET    /reconciliation/imports/:id/lines      lines, server-paged (status, page, pageSize)
+ *     GET    /reconciliation/imports/:id/summary    the two sides of the reconciliation at the end of the statement
+ *     POST   /reconciliation/imports/:id/rematch    run automatic matching again
+ *     POST   /reconciliation/imports/:id/remove     take the statement out again, with a reason
+ *     GET    /reconciliation/accounts/:id/movements recorded movements no statement accounts for yet
+ *     GET    /reconciliation/lines/:id/suggestions  ranked suggestions for one line
+ *     POST   /reconciliation/lines/:id/match | unmatch | split | exclude | restore | adjust | undo-adjustment
  * [WHY NEW]: finances.ts is already the size of three routers; these routes have their own gates, tests and key handling.
  */
 import 'server-only'
-import { Router, type Request, type Response } from 'express'
+import { Router, type NextFunction, type Request, type Response } from 'express'
+import multer from 'multer'
 import { verifyAuth } from '@/lib/verifyAuth'
 import { requireFinancePermission } from '@/server/middleware/verifyPermission'
 import { sendError } from '@/server/lib/sendError'
 import { financialIdempotency, replayAwareStatus, type IdempotencyContext } from '@/server/lib/financialUnitOfWork'
 import * as transfers from '@/server/services/accountTransferService'
+import * as reconciliation from '@/server/services/reconciliationService'
+import { STATEMENT_MAX_BYTES } from '@/server/lib/statementFile'
 import { generateTransferAdvice } from '@/server/services/transferAdviceService'
 import {
+  AdjustStatementLineSchema,
+  MatchStatementLineSchema,
+  SplitStatementLineSchema,
+  StatementImportListQuerySchema,
+  StatementImportSchema,
+  StatementLineListQuerySchema,
+  StatementPreviewSchema,
+  StatementReasonSchema,
+  UnmatchedMovementQuerySchema,
   AccountTransferListQuerySchema,
   AccountTransferReasonSchema,
   CreateAccountTransferSchema,
@@ -147,4 +173,170 @@ financeReconciliationRouter.post('/transfers/:id/reverse', verifyAuth, requireFi
   if (!parsed.success) return res.status(400).json({ errors: parsed.error.flatten() })
   return change(req, res, 'reverse', 200, (idempotency) =>
     transfers.reverseTransfer(String(req.params.id), parsed.data.reason, req.user!.uid, req.user!.role, { idempotency }))
+})
+
+// ── STATEMENTS AND MATCHING (P7-02) ───────────────────────────────────────────
+
+const statementUpload = multer({ storage: multer.memoryStorage(), limits: { fileSize: STATEMENT_MAX_BYTES, files: 1 } })
+function statementFile(req: Request, res: Response, next: NextFunction): void {
+  statementUpload.single('file')(req, res, (err: unknown) => {
+    if (!err) return next()
+    const tooLarge = (err as { code?: string }).code === 'LIMIT_FILE_SIZE'
+    res.status(400).json({ error: tooLarge ? 'The file is larger than 4 MB.' : 'The upload could not be read.' })
+  })
+}
+
+const NO_FILE = { error: 'Choose the statement file to import.' }
+
+financeReconciliationRouter.get('/reconciliation/accounts', verifyAuth, requireFinancePermission('statement.view'), async (_req, res) => {
+  try {
+    return res.json(await reconciliation.statementAccounts())
+  } catch (err) {
+    return sendError(res, err, tag('statement-accounts'))
+  }
+})
+
+financeReconciliationRouter.post('/reconciliation/imports/preview', verifyAuth, requireFinancePermission('statement.import'), statementFile, async (req, res) => {
+  const parsed = StatementPreviewSchema.safeParse(req.body ?? {})
+  if (!parsed.success) return res.status(400).json({ errors: parsed.error.flatten() })
+  if (!req.file) return res.status(400).json(NO_FILE)
+  try {
+    return res.json(await reconciliation.previewImport(parsed.data.financialAccountId, req.file))
+  } catch (err) {
+    return sendError(res, err, tag('statement-preview'))
+  }
+})
+
+financeReconciliationRouter.post('/reconciliation/imports', verifyAuth, requireFinancePermission('statement.import'), statementFile, async (req, res) => {
+  const parsed = StatementImportSchema.safeParse(req.body ?? {})
+  if (!parsed.success) return res.status(400).json({ errors: parsed.error.flatten() })
+  if (!req.file) return res.status(400).json(NO_FILE)
+  const file = req.file
+  return changeStatement(req, res, 'import', 201, (idempotency) =>
+    reconciliation.importStatement(parsed.data, file, req.user!.uid, req.user!.role, { idempotency }))
+})
+
+financeReconciliationRouter.get('/reconciliation/imports', verifyAuth, requireFinancePermission('statement.view'), async (req, res) => {
+  const parsed = StatementImportListQuerySchema.safeParse(req.query)
+  if (!parsed.success) return res.status(400).json({ errors: parsed.error.flatten() })
+  try {
+    return res.json(await reconciliation.listImports(parsed.data))
+  } catch (err) {
+    return sendError(res, err, tag('statement-list'))
+  }
+})
+
+financeReconciliationRouter.get('/reconciliation/imports/:id', verifyAuth, requireFinancePermission('statement.view'), async (req, res) => {
+  try {
+    return res.json(await reconciliation.getImport(String(req.params.id)))
+  } catch (err) {
+    return sendError(res, err, tag('statement-get'))
+  }
+})
+
+financeReconciliationRouter.get('/reconciliation/imports/:id/lines', verifyAuth, requireFinancePermission('statement.view'), async (req, res) => {
+  const parsed = StatementLineListQuerySchema.safeParse(req.query)
+  if (!parsed.success) return res.status(400).json({ errors: parsed.error.flatten() })
+  try {
+    return res.json(await reconciliation.listLines(String(req.params.id), parsed.data))
+  } catch (err) {
+    return sendError(res, err, tag('statement-lines'))
+  }
+})
+
+financeReconciliationRouter.get('/reconciliation/imports/:id/summary', verifyAuth, requireFinancePermission('statement.view'), async (req, res) => {
+  try {
+    return res.json(await reconciliation.reconciliationSummary(String(req.params.id)))
+  } catch (err) {
+    return sendError(res, err, tag('statement-summary'))
+  }
+})
+
+financeReconciliationRouter.get('/reconciliation/accounts/:id/movements', verifyAuth, requireFinancePermission('statement.view'), async (req, res) => {
+  const parsed = UnmatchedMovementQuerySchema.safeParse(req.query)
+  if (!parsed.success) return res.status(400).json({ errors: parsed.error.flatten() })
+  try {
+    return res.json(await reconciliation.unmatchedMovements(String(req.params.id), parsed.data))
+  } catch (err) {
+    return sendError(res, err, tag('statement-movements'))
+  }
+})
+
+financeReconciliationRouter.get('/reconciliation/lines/:id/suggestions', verifyAuth, requireFinancePermission('statement.view'), async (req, res) => {
+  try {
+    return res.json(await reconciliation.lineSuggestions(String(req.params.id)))
+  } catch (err) {
+    return sendError(res, err, tag('statement-suggestions'))
+  }
+})
+
+/** Same as `change`, for the statement routes (their own idempotency scope). */
+async function changeStatement(
+  req: Request,
+  res: Response,
+  name: string,
+  status: number,
+  work: (idempotency: IdempotencyContext | undefined) => Promise<unknown>,
+) {
+  try {
+    const idempotency = await financialIdempotency(req, `statement.${name}`)
+    const result = await work(idempotency)
+    return res.status(replayAwareStatus(res, idempotency, status)).json(result)
+  } catch (err) {
+    return sendError(res, err, tag(`statement-${name}`))
+  }
+}
+
+financeReconciliationRouter.post('/reconciliation/imports/:id/rematch', verifyAuth, requireFinancePermission('statement.match'), (req, res) =>
+  changeStatement(req, res, 'rematch', 200, (idempotency) =>
+    reconciliation.rematchImport(String(req.params.id), req.user!.uid, req.user!.role, { idempotency })))
+
+financeReconciliationRouter.post('/reconciliation/imports/:id/remove', verifyAuth, requireFinancePermission('statement.import'), (req, res) => {
+  const parsed = StatementReasonSchema.safeParse(req.body ?? {})
+  if (!parsed.success) return res.status(400).json({ errors: parsed.error.flatten() })
+  return changeStatement(req, res, 'remove', 200, (idempotency) =>
+    reconciliation.removeImport(String(req.params.id), parsed.data.reason, req.user!.uid, req.user!.role, { idempotency }))
+})
+
+financeReconciliationRouter.post('/reconciliation/lines/:id/match', verifyAuth, requireFinancePermission('statement.match'), (req, res) => {
+  const parsed = MatchStatementLineSchema.safeParse(req.body ?? {})
+  if (!parsed.success) return res.status(400).json({ errors: parsed.error.flatten() })
+  return changeStatement(req, res, 'match', 200, (idempotency) =>
+    reconciliation.matchLine(String(req.params.id), parsed.data, req.user!.uid, req.user!.role, { idempotency }))
+})
+
+financeReconciliationRouter.post('/reconciliation/lines/:id/unmatch', verifyAuth, requireFinancePermission('statement.match'), (req, res) =>
+  changeStatement(req, res, 'unmatch', 200, (idempotency) =>
+    reconciliation.unmatchLine(String(req.params.id), req.user!.uid, req.user!.role, { idempotency })))
+
+financeReconciliationRouter.post('/reconciliation/lines/:id/split', verifyAuth, requireFinancePermission('statement.match'), (req, res) => {
+  const parsed = SplitStatementLineSchema.safeParse(req.body ?? {})
+  if (!parsed.success) return res.status(400).json({ errors: parsed.error.flatten() })
+  return changeStatement(req, res, 'split', 200, (idempotency) =>
+    reconciliation.splitLine(String(req.params.id), parsed.data, req.user!.uid, req.user!.role, { idempotency }))
+})
+
+financeReconciliationRouter.post('/reconciliation/lines/:id/exclude', verifyAuth, requireFinancePermission('statement.match'), (req, res) => {
+  const parsed = StatementReasonSchema.safeParse(req.body ?? {})
+  if (!parsed.success) return res.status(400).json({ errors: parsed.error.flatten() })
+  return changeStatement(req, res, 'exclude', 200, (idempotency) =>
+    reconciliation.excludeLine(String(req.params.id), parsed.data.reason, req.user!.uid, req.user!.role, { idempotency }))
+})
+
+financeReconciliationRouter.post('/reconciliation/lines/:id/restore', verifyAuth, requireFinancePermission('statement.match'), (req, res) =>
+  changeStatement(req, res, 'restore', 200, (idempotency) =>
+    reconciliation.restoreLine(String(req.params.id), req.user!.uid, req.user!.role, { idempotency })))
+
+financeReconciliationRouter.post('/reconciliation/lines/:id/adjust', verifyAuth, requireFinancePermission('statement.match'), (req, res) => {
+  const parsed = AdjustStatementLineSchema.safeParse(req.body ?? {})
+  if (!parsed.success) return res.status(400).json({ errors: parsed.error.flatten() })
+  return changeStatement(req, res, 'adjust', 200, (idempotency) =>
+    reconciliation.adjustLine(String(req.params.id), parsed.data, req.user!.uid, req.user!.role, { idempotency }))
+})
+
+financeReconciliationRouter.post('/reconciliation/lines/:id/undo-adjustment', verifyAuth, requireFinancePermission('statement.match'), (req, res) => {
+  const parsed = StatementReasonSchema.safeParse(req.body ?? {})
+  if (!parsed.success) return res.status(400).json({ errors: parsed.error.flatten() })
+  return changeStatement(req, res, 'undo-adjustment', 200, (idempotency) =>
+    reconciliation.reverseAdjustment(String(req.params.id), parsed.data.reason, req.user!.uid, req.user!.role, { idempotency }))
 })

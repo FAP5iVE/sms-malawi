@@ -1919,6 +1919,10 @@ export const FINANCE_GATES = {
   'transfer.view':    { permissions: ['finance.manageTransfers', 'finance.approveTransfers'], before: roles('admin', 'high_rank', 'finance') },
   'transfer.manage':  { permissions: ['finance.manageTransfers'], before: roles('admin', 'finance') },
   'transfer.approve': { permissions: ['finance.approveTransfers'], before: roles('admin', 'high_rank') },
+  // [P7-02] Statements and matching. High Rank can read them to sign a reconciliation off; only Finance imports and matches.
+  'statement.view':   { permissions: ['finance.importStatements', 'finance.reconcile', 'finance.approveReconciliation'], before: roles('admin', 'high_rank', 'finance') },
+  'statement.import': { permissions: ['finance.importStatements'], before: roles('admin', 'finance') },
+  'statement.match':  { permissions: ['finance.reconcile'], before: roles('admin', 'finance') },
 } as const satisfies Record<string, FinanceGateRule>
 
 export type FinanceGate = keyof typeof FINANCE_GATES

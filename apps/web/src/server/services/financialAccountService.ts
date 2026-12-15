@@ -494,6 +494,13 @@ export async function archiveBlockers(tx: FinancialTx, row: AccountRow): Promise
     take: 5,
   })
   for (const transfer of transfers) blockers.push(`Transfer ${transfer.transferNumber} is not finished. Complete or withdraw it first.`)
+  // [P7-02] Lines of an imported statement that no one has matched, excluded or booked yet.
+  const openLines = await tx.statementLine.count({
+    where: { financialAccountId: row.id, isSplit: false, matchStatus: { in: ['UNMATCHED', 'SUGGESTED'] }, import: { status: 'IMPORTED' } },
+  })
+  if (openLines > 0) {
+    blockers.push(`${openLines} statement ${openLines === 1 ? 'line is' : 'lines are'} not matched yet. Match, exclude or book ${openLines === 1 ? 'it' : 'them'} first.`)
+  }
   return blockers
 }
 

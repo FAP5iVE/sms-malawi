@@ -1089,3 +1089,95 @@ export const AccountTransferListQuerySchema = z.object({
   page: z.coerce.number().int().min(1).default(1),
   pageSize: z.coerce.number().int().min(1).max(100).default(25),
 })
+
+// ─────────────────────────────────────────────────────────────────────────────
+// [P7] Cash control: statement import and matching (P7-02; Part 4 §11.2 and §11.3, Part 3 §13)
+// ─────────────────────────────────────────────────────────────────────────────
+
+export const STATEMENT_LINE_STATUSES = ['UNMATCHED', 'SUGGESTED', 'MATCHED', 'EXCLUDED', 'ADJUSTED'] as const
+export type StatementLineStatus = (typeof STATEMENT_LINE_STATUSES)[number]
+
+export const RECONCILIATION_ADJUSTMENT_KINDS = ['BANK_CHARGE', 'UNIDENTIFIED_RECEIPT'] as const
+export type ReconciliationAdjustmentKind = (typeof RECONCILIATION_ADJUSTMENT_KINDS)[number]
+
+export const STATEMENT_DATE_ORDERS = ['DMY', 'MDY', 'YMD'] as const
+export type StatementDateOrder = (typeof STATEMENT_DATE_ORDERS)[number]
+
+/** The column headings of a statement, by what each one holds. Saved per account. */
+const P7ColumnSchema = z.string().trim().min(1).max(100)
+export const StatementColumnMappingSchema = z.object({
+  date: P7ColumnSchema,
+  description: P7ColumnSchema,
+  reference: P7ColumnSchema.optional(),
+  moneyIn: P7ColumnSchema.optional(),
+  moneyOut: P7ColumnSchema.optional(),
+  amount: P7ColumnSchema.optional(),
+  balance: P7ColumnSchema.optional(),
+  dateOrder: z.enum(STATEMENT_DATE_ORDERS),
+}).strict().superRefine((mapping, ctx) => {
+  const separate = Boolean(mapping.moneyIn) && Boolean(mapping.moneyOut)
+  const single = Boolean(mapping.amount)
+  if (single ? Boolean(mapping.moneyIn || mapping.moneyOut) : !separate) {
+    ctx.addIssue({ code: 'custom', path: ['amount'], message: 'Choose one amount column, or both a money in and a money out column.' })
+  }
+})
+export type StatementColumnMapping = z.infer<typeof StatementColumnMappingSchema>
+
+/** A balance as printed on a statement: it can be below zero. */
+const P7BalanceSchema = z.string().trim().regex(/^-?\d{1,10}(\.\d{1,2})?$/, 'Enter a balance with at most 2 decimal places.')
+
+export const StatementPreviewSchema = z.object({ financialAccountId: z.string().min(1, 'Choose the account.') }).strict()
+
+/** The fields that travel with the file (multipart), so the column mapping arrives as JSON text. */
+export const StatementImportSchema = z.object({
+  financialAccountId: z.string().min(1, 'Choose the account.'),
+  periodStart: P5DaySchema,
+  periodEnd: P5DaySchema,
+  openingBalance: P7BalanceSchema,
+  closingBalance: P7BalanceSchema,
+  mapping: z.preprocess((value) => {
+    if (typeof value !== 'string') return value
+    try { return JSON.parse(value) as unknown } catch { return value }
+  }, StatementColumnMappingSchema),
+}).strict().refine((input) => input.periodStart <= input.periodEnd, {
+  path: ['periodEnd'], message: 'The period must end on or after the day it starts.',
+})
+export type StatementImportInput = z.infer<typeof StatementImportSchema>
+
+export const MatchStatementLineSchema = z.object({
+  items: z.array(z.object({ transactionId: z.string().min(1), amount: P5AmountSchema }).strict()).min(1).max(50),
+}).strict()
+export type MatchStatementLineInput = z.infer<typeof MatchStatementLineSchema>
+
+export const SplitStatementLineSchema = z.object({
+  parts: z.array(z.object({ amount: P5AmountSchema, note: z.string().trim().max(200).optional() }).strict()).min(2).max(20),
+}).strict()
+export type SplitStatementLineInput = z.infer<typeof SplitStatementLineSchema>
+
+export const StatementReasonSchema = z.object({ reason: P7ReasonSchema }).strict()
+
+export const AdjustStatementLineSchema = z.object({
+  kind: z.enum(RECONCILIATION_ADJUSTMENT_KINDS),
+  reason: P7ReasonSchema,
+}).strict()
+export type AdjustStatementLineInput = z.infer<typeof AdjustStatementLineSchema>
+
+export const StatementImportListQuerySchema = z.object({
+  accountId: z.string().min(1).optional(),
+  page: z.coerce.number().int().min(1).default(1),
+  pageSize: z.coerce.number().int().min(1).max(100).default(25),
+})
+
+export const StatementLineListQuerySchema = z.object({
+  status: z.enum(STATEMENT_LINE_STATUSES).optional(),
+  page: z.coerce.number().int().min(1).default(1),
+  pageSize: z.coerce.number().int().min(1).max(200).default(50),
+})
+
+/** Recorded movements on an account that no statement line accounts for yet. */
+export const UnmatchedMovementQuerySchema = z.object({
+  search: z.string().trim().max(100).optional(),
+  direction: z.enum(['IN', 'OUT']).optional(),
+  page: z.coerce.number().int().min(1).default(1),
+  pageSize: z.coerce.number().int().min(1).max(100).default(25),
+})
