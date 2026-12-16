@@ -1923,6 +1923,10 @@ export const FINANCE_GATES = {
   'statement.view':   { permissions: ['finance.importStatements', 'finance.reconcile', 'finance.approveReconciliation'], before: roles('admin', 'high_rank', 'finance') },
   'statement.import': { permissions: ['finance.importStatements'], before: roles('admin', 'finance') },
   'statement.match':  { permissions: ['finance.reconcile'], before: roles('admin', 'finance') },
+  // [P7-03] Sign-off. Finance sends a reconciliation for review; High Rank approves it, which locks the statement.
+  'reconciliation.view':    { permissions: ['finance.reconcile', 'finance.approveReconciliation'], before: roles('admin', 'high_rank', 'finance') },
+  'reconciliation.prepare': { permissions: ['finance.reconcile'], before: roles('admin', 'finance') },
+  'reconciliation.approve': { permissions: ['finance.approveReconciliation'], before: roles('admin', 'high_rank') },
 } as const satisfies Record<string, FinanceGateRule>
 
 export type FinanceGate = keyof typeof FINANCE_GATES

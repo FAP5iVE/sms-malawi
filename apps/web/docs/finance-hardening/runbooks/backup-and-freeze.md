@@ -202,6 +202,20 @@ When cash control is switched on (after all of Phase P7):
 
 After the merge: `_prisma_migrations` shows both with `finished_at` set, and `SELECT count(*) FROM statement_imports` is 0.
 
+### 2g (continued). Merging P7-03 (`20270110040000_reconciliation_signoff`)
+
+Additive and safe to run twice. Adds one enum, the table `reconciliations`, one function and the lock triggers on `statement_lines`, `reconciliation_matches`, `reconciliation_adjustments`, `statement_imports` and `financial_transactions`. It also replaces two existing guard functions (`statement_lines_guard`, `statement_imports_guard`) with versions that do the same plus one more refusal.
+No existing row is touched. The previous application version never creates a reconciliation, so the new triggers never fire for it (nothing is locked until a reconciliation is approved).
+
+Before the merge: the rolled-back trial (§2) has been done, and `reconciliation.itest.ts` has passed on the test branch.
+
+When cash control is switched on:
+- Finance sends each statement for approval; a different High Rank person approves, which locks it.
+- A locked statement and the movements it counts cannot be changed or reversed until High Rank reopens it with a reason.
+- Reconciliations show in the Approvals inbox.
+
+After the merge: `_prisma_migrations` shows it with `finished_at` set, and `SELECT count(*) FROM reconciliations` is 0.
+
 ## 3. Rolling a migration back
 
 Because migrations are additive, the first response to a problem is **to switch the module's flag off**

@@ -6,8 +6,11 @@
  * [PURPOSE]: Cash & banks, Reconciliation. Choose a bank or mobile money account, import its statement (CSV or XLSX, with
  *   the column choice remembered), then work through the lines: automatic matches are already done, the rest are matched by
  *   hand against what the books recorded, divided, excluded with a reason, or booked as a bank charge or an unidentified
- *   receipt. The summary box shows whether the statement and the books explain each other. Sending a reconciliation for
- *   sign-off is P7-03.
+ *   receipt. The summary box shows whether the statement and the books explain each other.
+ *   [P7-03] Sign-off (SM-17): when every line is dealt with, Finance sends the statement for approval (a difference that
+ *   remains needs a reason and is written off at approval). Someone else in High Rank approves, which locks the statement:
+ *   matching is switched off here and the server refuses changes. High Rank can reopen a locked one with a reason. The
+ *   report is a PDF.
  */
 'use client'
 
@@ -16,16 +19,20 @@ import { Loader2 } from 'lucide-react'
 import { Modal, MODAL_BTN_DANGER, MODAL_BTN_PRIMARY, MODAL_BTN_SECONDARY } from '@/components/shared/Modal'
 import { StatusText, type StatusTone } from '@/components/shared/StatusText'
 import {
-  IMPORT_PAGE_SIZE, MOVEMENT_PAGE_SIZE, STATEMENT_PAGE_SIZE, useAdjustLine, useExcludeLine, useImportStatement, useLineSuggestions,
-  useMatchLine, usePreviewStatement, useReconciliationSummary, useRematchStatement, useRemoveStatement, useRestoreLine,
-  useSplitLine, useStatementAccounts, useStatementImport, useStatementImports, useStatementLines, useUndoAdjustment,
-  useUnmatchLine, useUnmatchedMovements, type MovementRow, type StatementImportResult, type StatementImportRow, type StatementLineRow,
-  type StatementPreview, type SuggestionRow,
+  IMPORT_PAGE_SIZE, MOVEMENT_PAGE_SIZE, SIGN_OFF_PAGE_SIZE, STATEMENT_PAGE_SIZE, useAdjustLine, useDecideReconciliation, useExcludeLine,
+  useImportStatement, useLineSuggestions, useMatchLine, usePreviewStatement, useReconciliations, useReconciliationSummary,
+  useRematchStatement, useRemoveStatement, useRestoreLine, useSendReconciliation, useSplitLine, useStatementAccounts,
+  useStatementImport, useStatementImports, useStatementLines, useStatementSignOff, useUndoAdjustment, useUnmatchLine,
+  useUnmatchedMovements, type MovementRow, type ReconciliationSignOffRow, type StatementImportResult,
+  type StatementImportRow, type StatementLineRow, type StatementPreview, type SuggestionRow,
 } from '@/hooks/useReconciliation'
 import { useFinanceAccess } from '@/hooks/usePermissions'
+import { notifyError } from '@/lib/feedback'
+import { openFinancePdf } from '@/lib/openFinancePdf'
+import { useAuthStore } from '@/store/authStore'
 import { formatMWK } from '@shared/constants/malawi'
 import type {
-  ReconciliationAdjustmentKind, StatementColumnMapping, StatementDateOrder, StatementLineStatus,
+  ReconciliationAdjustmentKind, ReconciliationStatus, StatementColumnMapping, StatementDateOrder, StatementLineStatus,
 } from '@shared/schemas/finance'
 
 const LINE_STATUS: Record<StatementLineStatus, { word: string; tone: StatusTone }> = {
@@ -53,6 +60,16 @@ const ADJUSTMENT_WORDS: Record<ReconciliationAdjustmentKind, { action: string; t
     action: 'Hold in suspense', title: 'Hold this receipt in suspense?', busy: 'Booking…',
     about: 'The ledger records the money in this account and holds it in suspense. When the receipt is recorded, undo this booking and match the line to it.',
   },
+}
+
+const SIGN_OFF_STATUS: Record<ReconciliationStatus, { word: string; tone: StatusTone }> = {
+  DRAFT: { word: 'Draft', tone: 'neutral' },
+  IN_REVIEW: { word: 'Waiting for approval', tone: 'warning' },
+  APPROVED: { word: 'Approved', tone: 'success' },
+  LOCKED: { word: 'Approved and locked', tone: 'success' },
+  REJECTED: { word: 'Rejected', tone: 'danger' },
+  CANCELLED: { word: 'Withdrawn', tone: 'neutral' },
+  REOPENED: { word: 'Reopened', tone: 'info' },
 }
 
 const LABEL = 'block text-sm font-medium mb-1.5'
@@ -611,10 +628,182 @@ function SummaryBox({ importId }: { importId: string }) {
   )
 }
 
+// ─── SIGN-OFF (P7-03) ────────────────────────────────────────────────────────
+
+async function openReport(row: ReconciliationSignOffRow) {
+  try {
+    await openFinancePdf(`/finances/reconciliations/${row.id}/pdf`)
+  } catch (err) {
+    notifyError('Could not open the reconciliation report', err)
+  }
+}
+
+function SendDialog({ importId, todo, onClose }: { importId: string; todo: number; onClose: () => void }) {
+  const summary = useReconciliationSummary(importId)
+  const send = useSendReconciliation()
+  const [reason, setReason] = useState('')
+  const difference = summary.data ? toCents(summary.data.difference) : null
+  const needsReason = difference !== null && difference !== 0
+  const ready = summary.data !== undefined && todo === 0 && (!needsReason || reason.trim().length >= 3)
+  return (
+    <Modal
+      title="Send for approval?" size="s" onClose={onClose} busy={send.isPending}
+      onSubmit={(e) => {
+        e.preventDefault()
+        if (ready) send.mutate({ statementImportId: importId, ...(needsReason ? { differenceReason: reason.trim() } : {}) }, { onSuccess: onClose })
+      }}
+      bodyClassName="space-y-4"
+      footer={
+        <>
+          <button type="button" onClick={onClose} disabled={send.isPending} className={MODAL_BTN_SECONDARY}>Keep working</button>
+          <button type="submit" disabled={!ready || send.isPending} className={MODAL_BTN_PRIMARY}>
+            {send.isPending ? <><Spinner /> Sending…</> : 'Send for approval'}
+          </button>
+        </>
+      }
+    >
+      <p className="text-sm text-muted">
+        Someone else in High Rank checks it. Once it is sent, the lines cannot be changed here until it is approved, rejected or withdrawn.
+      </p>
+      {summary.isError && <p role="alert" className="text-sm text-status-danger">Could not load the summary. Close this and try again.</p>}
+      {todo > 0 && <p role="alert" className="text-sm text-status-warning">{plural(todo, 'line is', 'lines are')} still to do. Deal with every line before sending.</p>}
+      {needsReason && todo === 0 && (
+        <div>
+          <p className="text-sm text-body mb-2">
+            Statement and books still differ by {formatMWK(Math.abs(Number(summary.data!.difference)))}. When this is approved, the difference is written off to Reconciliation Differences.
+          </p>
+          <label htmlFor="rc-diff-reason" className={LABEL}>Why does the difference remain?</label>
+          <textarea id="rc-diff-reason" value={reason} onChange={(e) => setReason(e.target.value)} maxLength={500} rows={3} className="input w-full" />
+        </div>
+      )}
+      {difference === 0 && todo === 0 && <p className="text-sm text-body">Statement and books agree.</p>}
+    </Modal>
+  )
+}
+
+function SignOffPanel({ importId, todo, canPrepare, canApprove }: { importId: string; todo: number; canPrepare: boolean; canApprove: boolean }) {
+  const uid = useAuthStore((s) => s.user?.uid)
+  const current = useStatementSignOff(importId)
+  const approve = useDecideReconciliation('approve')
+  const reject = useDecideReconciliation('reject')
+  const cancel = useDecideReconciliation('cancel')
+  const reopen = useDecideReconciliation('reopen')
+  const [dialog, setDialog] = useState<'send' | 'reject' | 'cancel' | 'reopen' | null>(null)
+  const row = current.data ?? null
+
+  if (current.isError) {
+    return (
+      <p role="alert" className="text-sm text-status-danger">
+        Could not load the sign-off. <button type="button" className="app-action min-h-11" onClick={() => void current.refetch()}>Try again</button>
+      </p>
+    )
+  }
+  if (current.isLoading) return <p role="status" className="text-sm text-muted">Loading the sign-off…</p>
+
+  const decisions: Record<'reject' | 'cancel' | 'reopen', { mutation: typeof reject; config: Omit<ReasonConfig, 'run' | 'pending'> }> = {
+    reject: {
+      mutation: reject,
+      config: {
+        title: 'Reject this reconciliation?', about: 'It goes back to Finance, who can fix the lines and send it again. Nothing is locked.',
+        question: 'What needs fixing?', action: 'Reject reconciliation', busy: 'Rejecting…', keep: 'Keep waiting', danger: true,
+      },
+    },
+    cancel: {
+      mutation: cancel,
+      config: {
+        title: 'Withdraw this reconciliation?', about: 'It is taken back from High Rank and the lines can be changed again.',
+        question: 'Why is it withdrawn?', action: 'Withdraw reconciliation', busy: 'Withdrawing…', keep: 'Keep it sent', danger: false,
+      },
+    },
+    reopen: {
+      mutation: reopen,
+      config: {
+        title: 'Reopen this reconciliation?', about: 'The statement is unlocked so lines can be changed, and it needs sending and approving again. A difference that was written off stays posted.',
+        question: 'Why is it reopened?', action: 'Reopen reconciliation', busy: 'Reopening…', keep: 'Keep it locked', danger: true,
+      },
+    },
+  }
+  const chosen = dialog && dialog !== 'send' ? decisions[dialog] : null
+  const mine = row !== null && uid !== undefined && row.preparedByUid === uid
+
+  return (
+    <section aria-label="Sign-off" className="app-tint rounded-xl p-4 space-y-2">
+      {row === null ? (
+        <>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h3 className="font-heading font-semibold text-sm text-body">Sign-off</h3>
+            <StatusText tone="neutral">Not sent</StatusText>
+          </div>
+          {canPrepare ? (
+            <>
+              <p className="text-xs text-muted">
+                {todo > 0
+                  ? `${plural(todo, 'line is', 'lines are')} still to do. When every line is dealt with, send the statement for approval.`
+                  : 'Every line is dealt with. Send the statement for approval to lock it.'}
+              </p>
+              <button type="button" className={MODAL_BTN_PRIMARY} disabled={todo > 0} onClick={() => setDialog('send')}>Send for approval</button>
+            </>
+          ) : (
+            <p className="text-xs text-muted">Finance sends the statement for approval once every line is dealt with.</p>
+          )}
+        </>
+      ) : (
+        <>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h3 className="font-heading font-semibold text-sm text-body">{row.reconciliationNumber}</h3>
+            <StatusText tone={SIGN_OFF_STATUS[row.status].tone}>{SIGN_OFF_STATUS[row.status].word}</StatusText>
+          </div>
+          <p className="text-xs text-muted">
+            Sent {day(row.preparedAt)}{row.preparedByName ? ` by ${row.preparedByName}` : ''}
+            {row.status === 'LOCKED' && row.lockedAt ? ` · approved and locked ${day(row.lockedAt)}${row.reviewedByName ? ` by ${row.reviewedByName}` : ''}` : ''}
+            {toCents(row.adjustedDifference) !== 0 ? ` · ${formatMWK(Math.abs(Number(row.adjustedDifference)))} difference: ${row.differenceReason ?? ''}` : ''}
+          </p>
+          {row.status === 'IN_REVIEW' && mine && <p className="text-xs text-muted">Someone else approves this. Withdraw it to change the lines.</p>}
+          {row.status === 'LOCKED' && <p className="text-xs text-muted">This statement is locked. Lines and the movements they count on cannot be changed.</p>}
+          <div className="flex flex-wrap items-center gap-x-5">
+            {row.status === 'IN_REVIEW' && canApprove && !mine && (
+              <>
+                <button type="button" className={ROW_BUTTON} disabled={approve.isPending} onClick={() => approve.mutate({ id: row.id })} aria-label={`Approve and lock ${row.reconciliationNumber}`}>
+                  {approve.isPending ? 'Approving…' : 'Approve and lock'}
+                </button>
+                <button type="button" className={ROW_BUTTON} onClick={() => setDialog('reject')} aria-label={`Reject ${row.reconciliationNumber}`}>Reject</button>
+              </>
+            )}
+            {row.status === 'IN_REVIEW' && canPrepare && (
+              <button type="button" className={ROW_BUTTON} onClick={() => setDialog('cancel')} aria-label={`Withdraw ${row.reconciliationNumber}`}>Withdraw</button>
+            )}
+            {row.status === 'LOCKED' && canApprove && (
+              <button type="button" className={ROW_BUTTON} onClick={() => setDialog('reopen')} aria-label={`Reopen ${row.reconciliationNumber}`}>Reopen</button>
+            )}
+            <button type="button" className={ROW_BUTTON} onClick={() => void openReport(row)} aria-label={`Report for ${row.reconciliationNumber}`}>Report (PDF)</button>
+          </div>
+        </>
+      )}
+      {dialog === 'send' && <SendDialog importId={importId} todo={todo} onClose={() => setDialog(null)} />}
+      {chosen && row && (
+        <ReasonDialog
+          onClose={() => setDialog(null)}
+          config={{
+            ...chosen.config, pending: chosen.mutation.isPending,
+            run: (reason, done) => chosen.mutation.mutate({ id: row.id, reason }, { onSuccess: done }),
+          }}
+        />
+      )}
+    </section>
+  )
+}
+
 // ─── ONE STATEMENT ───────────────────────────────────────────────────────────
 
-function Workspace({ importId, canMatch, canImport, onClose }: { importId: string; canMatch: boolean; canImport: boolean; onClose: () => void }) {
+function Workspace({ importId, canMatch: mayMatch, canImport: mayImport, canPrepare, canApprove, onClose }: {
+  importId: string; canMatch: boolean; canImport: boolean; canPrepare: boolean; canApprove: boolean; onClose: () => void
+}) {
   const statement = useStatementImport(importId)
+  const signOff = useStatementSignOff(importId)
+  // While it waits for approval or is locked, the statement is read-only here (the server refuses changes too).
+  const frozen = signOff.data?.status === 'IN_REVIEW' || signOff.data?.status === 'LOCKED'
+  const canMatch = mayMatch && !frozen
+  const canImport = mayImport && !frozen
   const [status, setStatus] = useState('')
   const [page, setPage] = useState(1)
   const [open, setOpen] = useState<OpenLine | null>(null)
@@ -680,7 +869,13 @@ function Workspace({ importId, canMatch, canImport, onClose }: { importId: strin
         )}
       </div>
 
-      <SummaryBox importId={importId} />
+ <SummaryBox importId={importId} />
+
+      {s && (
+        <SignOffPanel
+          importId={importId} todo={s.counts.UNMATCHED + s.counts.SUGGESTED} canPrepare={canPrepare} canApprove={canApprove}
+        />
+      )}
 
       <div className="flex flex-wrap items-end gap-3">
         <div>
@@ -778,7 +973,11 @@ export function ReconciliationTab() {
   const access = useFinanceAccess()
   const canImport = access.can('statement.import')
   const canMatch = access.can('statement.match')
+  const canPrepare = access.can('reconciliation.prepare')
+  const canApprove = access.can('reconciliation.approve')
+  const canSeeSignOffs = access.can('reconciliation.view')
   const [accountId, setAccountId] = useState('')
+  const [signOffPage, setSignOffPage] = useState(1)
   const [page, setPage] = useState(1)
   const [importing, setImporting] = useState(false)
   const [openId, setOpenId] = useState<string | null>(null)
@@ -790,8 +989,19 @@ export function ReconciliationTab() {
   const rows = list.data?.rows ?? []
   const total = list.data?.total ?? 0
   const pages = Math.max(1, Math.ceil(total / IMPORT_PAGE_SIZE))
+  const signOffs = useReconciliations('', signOffPage, canSeeSignOffs)
+  const signOffRows = signOffs.data?.rows ?? []
+  const signOffTotal = signOffs.data?.total ?? 0
+  const signOffPages = Math.max(1, Math.ceil(signOffTotal / SIGN_OFF_PAGE_SIZE))
 
-  if (openId) return <Workspace importId={openId} canMatch={canMatch} canImport={canImport} onClose={() => setOpenId(null)} />
+  if (openId) {
+    return (
+      <Workspace
+        importId={openId} canMatch={canMatch} canImport={canImport} canPrepare={canPrepare} canApprove={canApprove}
+        onClose={() => setOpenId(null)}
+      />
+    )
+  }
 
   return (
     <div className="space-y-5">
@@ -852,6 +1062,42 @@ export function ReconciliationTab() {
             )}
           </div>
         </>
+      )}
+
+      {canSeeSignOffs && signOffRows.length > 0 && (
+        <section aria-label="Sign-offs" className="space-y-2">
+          <h3 className="font-heading font-semibold text-sm text-body">Sign-offs</h3>
+          <ul className="divide-y divide-[var(--border)]">
+            {signOffRows.map((row) => (
+              <li key={row.id} className="py-3 space-y-1" data-testid="sign-off-row">
+                <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-sm">
+                  <span className="font-semibold text-body">{row.reconciliationNumber}</span>
+                  <span className="text-body">{row.accountName}</span>
+                  <span className="text-body">Ends {day(row.periodEnd)}</span>
+                  <span className="ml-auto"><StatusText tone={SIGN_OFF_STATUS[row.status].tone}>{SIGN_OFF_STATUS[row.status].word}</StatusText></span>
+                </div>
+                <p className="text-xs text-muted">
+                  Sent {day(row.preparedAt)}{row.preparedByName ? ` by ${row.preparedByName}` : ''}
+                  {row.reviewedByName ? ` · decided by ${row.reviewedByName}` : ''}
+                  {row.closedReason ? ` · ${row.closedReason}` : row.reviewNote ? ` · ${row.reviewNote}` : ''}
+                </p>
+                <div className="flex flex-wrap items-center gap-x-5">
+                  <button type="button" className={ROW_BUTTON} onClick={() => setOpenId(row.statementImportId)} aria-label={`Open the statement for ${row.reconciliationNumber}`}>Open statement</button>
+                  {(row.status === 'IN_REVIEW' || row.status === 'LOCKED' || row.status === 'REOPENED') && (
+                    <button type="button" className={ROW_BUTTON} onClick={() => void openReport(row)} aria-label={`Report for ${row.reconciliationNumber}`}>Report (PDF)</button>
+                  )}
+                </div>
+              </li>
+            ))}
+          </ul>
+          {signOffPages > 1 && (
+            <div className="flex items-center justify-end gap-4 text-xs text-muted">
+              <button type="button" className={ROW_BUTTON} disabled={signOffPage <= 1} onClick={() => setSignOffPage(signOffPage - 1)}>Previous</button>
+              <span>Page {signOffPage} of {signOffPages}</span>
+              <button type="button" className={ROW_BUTTON} disabled={signOffPage >= signOffPages} onClick={() => setSignOffPage(signOffPage + 1)}>Next</button>
+            </div>
+          )}
+        </section>
       )}
 
       {importing && (

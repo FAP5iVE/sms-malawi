@@ -27,7 +27,17 @@ const h = vi.hoisted(() => ({
   adjust: vi.fn(),
   undo: vi.fn(),
   previewResult: null as unknown,
+  signOff: null as unknown,
+  signOffs: [] as unknown[],
+  uid: 'finance-1',
+  send: vi.fn(),
+  decide: vi.fn(),
+  openPdf: vi.fn(),
 }))
+
+vi.mock('@/store/authStore', () => ({ useAuthStore: (select: (s: unknown) => unknown) => select({ user: { uid: h.uid } }) }))
+vi.mock('@/lib/openFinancePdf', () => ({ openFinancePdf: (...args: unknown[]) => h.openPdf(...args) }))
+vi.mock('@/lib/feedback', () => ({ notifyError: vi.fn() }))
 
 vi.mock('@/hooks/usePermissions', () => ({ useFinanceAccess: () => ({ can: (g: string) => h.gates.has(g) }) }))
 vi.mock('@/hooks/useReconciliation', () => {
@@ -36,6 +46,13 @@ vi.mock('@/hooks/useReconciliation', () => {
     STATEMENT_PAGE_SIZE: 50,
     MOVEMENT_PAGE_SIZE: 25,
     IMPORT_PAGE_SIZE: 25,
+    SIGN_OFF_PAGE_SIZE: 25,
+    useStatementSignOff: () => query(h.signOff),
+    useReconciliations: () => query({ rows: h.signOffs, total: h.signOffs.length, page: 1, pageSize: 25 }),
+    useSendReconciliation: () => ({ mutate: h.send, isPending: false }),
+    useDecideReconciliation: (decision: string) => ({
+      mutate: (vars: unknown, options?: unknown) => h.decide(decision, vars, options), isPending: false,
+    }),
     useStatementAccounts: () => query(h.accounts),
     useStatementImports: () => query({ rows: h.imports, total: h.imports.length, page: 1, pageSize: 25 }),
     useStatementImport: () => query(h.statement),
@@ -61,8 +78,8 @@ vi.mock('@/hooks/useReconciliation', () => {
 })
 
 import {
-  AdjustStatementLineSchema, MatchStatementLineSchema, SplitStatementLineSchema, StatementColumnMappingSchema,
-  StatementImportSchema, StatementReasonSchema,
+  AdjustStatementLineSchema, DecideReconciliationSchema, MatchStatementLineSchema, ReconciliationReasonSchema, SendReconciliationSchema,
+  SplitStatementLineSchema, StatementColumnMappingSchema, StatementImportSchema, StatementReasonSchema,
 } from '@shared/schemas/finance'
 import { ReconciliationTab, usableMapping } from '../ReconciliationTab'
 
@@ -100,7 +117,11 @@ beforeEach(() => {
   h.summary = summary()
   h.statement = importRow()
   h.previewResult = null
+  h.signOff = null
+  h.signOffs = []
+  h.uid = 'finance-1'
   finance()
+  for (const fn of [h.send, h.decide, h.openPdf]) fn.mockReset()
   for (const fn of [h.preview, h.importing, h.rematch, h.remove, h.match, h.unmatch, h.restore, h.split, h.exclude, h.adjust, h.undo]) fn.mockReset()
 })
 afterEach(cleanup)
@@ -374,5 +395,205 @@ describe('usableMapping', () => {
   it('is dropped when a heading has gone', () => {
     expect(usableMapping(saved, ['Date', 'Narration', 'In'])).toBeNull()
     expect(usableMapping(null, ['Date'])).toBeNull()
+  })
+})
+
+// ─── SIGN-OFF (P7-03) ────────────────────────────────────────────────────────
+
+const signOff = (over: Record<string, unknown> = {}) => ({
+  id: 'rec1', reconciliationNumber: 'REC-2026-001', statementImportId: 'imp1', financialAccountId: 'bank', accountName: 'National Bank',
+  accountNumberMasked: null, periodStart: '2026-11-01', periodEnd: '2026-11-30', fileName: 'november.csv', status: 'IN_REVIEW',
+  statementClosingBalance: '150000.00', ledgerBalance: '150000.00', outstandingReceipts: '0.00', outstandingPayments: '0.00',
+  adjustedDifference: '0.00', differenceReason: null, differenceWrittenOff: false, summary: summary(), preparedByUid: 'finance-1',
+  preparedByName: 'Grace Banda', preparedAt: '2026-12-01T08:00:00.000Z', reviewedByUid: null, reviewedByName: null, reviewedAt: null,
+  reviewNote: null, lockedAt: null, closedByUid: null, closedByName: null, closedAt: null, closedReason: null, version: 1, ...over,
+})
+const prepares = () => { h.gates = new Set(['statement.view', 'statement.import', 'statement.match', 'reconciliation.view', 'reconciliation.prepare']) }
+const approves = () => { h.gates = new Set(['statement.view', 'reconciliation.view', 'reconciliation.approve']); h.uid = 'head-1' }
+const allDone = () => { h.statement = importRow({ counts: { ...counts, UNMATCHED: 0 } }); h.lines = [line({ matchStatus: 'MATCHED' })] }
+
+describe('sending for approval', () => {
+  it('waits until every line is dealt with, and says how many are left', () => {
+    prepares()
+    render(<ReconciliationTab />)
+    openStatement()
+    expect(screen.getByText(/1 line is still to do/)).toBeTruthy()
+    expect((button('Send for approval') as HTMLButtonElement).disabled).toBe(true)
+  })
+
+  it('sends with no reason when the statement and the books agree, as the server expects', () => {
+    prepares(); allDone()
+    render(<ReconciliationTab />)
+    openStatement()
+    fireEvent.click(button('Send for approval')!)
+    const dialog = screen.getByRole('dialog')
+    expect(within(dialog).getByText('Statement and books agree.')).toBeTruthy()
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Send for approval' }))
+    const sent = h.send.mock.calls[0]![0] as Record<string, unknown>
+    expect(sent).toEqual({ statementImportId: 'imp1' })
+    expect(SendReconciliationSchema.safeParse(sent).error).toBeUndefined()
+    expect(within(dialog).getByRole('button', { name: 'Keep working' })).toBeTruthy()
+  })
+
+  it('asks why a difference remains, says it will be written off, and sends the reason', () => {
+    prepares(); allDone()
+    h.summary = summary({ difference: '1200.00', bookBalance: '148800.00' })
+    render(<ReconciliationTab />)
+    openStatement()
+    fireEvent.click(button('Send for approval')!)
+    const dialog = screen.getByRole('dialog')
+    expect(within(dialog).getByText(/differ by MK 1,200\.00.*written off to Reconciliation Differences/)).toBeTruthy()
+    const submit = within(dialog).getByRole('button', { name: 'Send for approval' }) as HTMLButtonElement
+    expect(submit.disabled).toBe(true)
+    fireEvent.change(within(dialog).getByLabelText('Why does the difference remain?'), { target: { value: 'Interest the bank credited' } })
+    fireEvent.click(submit)
+    const sent = h.send.mock.calls[0]![0] as Record<string, unknown>
+    expect(sent).toEqual({ statementImportId: 'imp1', differenceReason: 'Interest the bank credited' })
+    expect(SendReconciliationSchema.safeParse(sent).error).toBeUndefined()
+  })
+
+  it('offers nothing to send to someone who may only view', () => {
+    h.gates = new Set(['statement.view', 'reconciliation.view']); allDone()
+    render(<ReconciliationTab />)
+    openStatement()
+    expect(button('Send for approval')).toBeNull()
+    expect(screen.getByText(/Finance sends the statement for approval/)).toBeTruthy()
+  })
+})
+
+describe('a statement waiting for approval', () => {
+  beforeEach(() => { h.signOff = signOff(); allDone() })
+
+  it('shows the state in words and offers no matching, to anyone', () => {
+    prepares()
+    render(<ReconciliationTab />)
+    openStatement()
+    expect(screen.getByText('REC-2026-001')).toBeTruthy()
+    expect(screen.getByText('Waiting for approval')).toBeTruthy()
+    expect(button(/^Unmatch line/)).toBeNull()
+    expect(button('Match again')).toBeNull()
+    expect(button('Remove statement')).toBeNull()
+    expect(document.body.textContent).not.toMatch(/IN_REVIEW|LOCKED/)
+  })
+
+  it('lets the person who sent it withdraw it but not approve it', () => {
+    prepares()
+    render(<ReconciliationTab />)
+    openStatement()
+    expect(screen.getByText(/Someone else approves this/)).toBeTruthy()
+    expect(button(/^Approve and lock/)).toBeNull()
+    expect(button(/^Reject/)).toBeNull()
+    fireEvent.click(button(/^Withdraw REC-2026-001/)!)
+    const dialog = screen.getByRole('dialog')
+    fireEvent.change(within(dialog).getByLabelText('Why is it withdrawn?'), { target: { value: 'Found one more line' } })
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Withdraw reconciliation' }))
+    const [decision, vars] = h.decide.mock.calls[0]!
+    expect(decision).toBe('cancel')
+    expect(vars).toEqual({ id: 'rec1', reason: 'Found one more line' })
+    expect(ReconciliationReasonSchema.safeParse({ reason: (vars as { reason: string }).reason }).error).toBeUndefined()
+  })
+
+  it('lets a different High Rank person approve in one click, sending no reason', () => {
+    approves()
+    render(<ReconciliationTab />)
+    openStatement()
+    fireEvent.click(button(/^Approve and lock REC-2026-001/)!)
+    const [decision, vars] = h.decide.mock.calls[0]!
+    expect(decision).toBe('approve')
+    expect(vars).toEqual({ id: 'rec1' })
+    expect(DecideReconciliationSchema.safeParse({}).error).toBeUndefined()
+    expect(button(/^Withdraw/)).toBeNull()
+  })
+
+  it('rejecting asks what needs fixing and sends the reason', () => {
+    approves()
+    render(<ReconciliationTab />)
+    openStatement()
+    fireEvent.click(button(/^Reject REC-2026-001/)!)
+    const dialog = screen.getByRole('dialog')
+    const submit = within(dialog).getByRole('button', { name: 'Reject reconciliation' }) as HTMLButtonElement
+    expect(submit.disabled).toBe(true)
+    fireEvent.change(within(dialog).getByLabelText('What needs fixing?'), { target: { value: 'Charges not booked' } })
+    fireEvent.click(submit)
+    expect(h.decide.mock.calls[0]![0]).toBe('reject')
+    expect(h.decide.mock.calls[0]![1]).toEqual({ id: 'rec1', reason: 'Charges not booked' })
+    expect(within(dialog).getByRole('button', { name: 'Keep waiting' })).toBeTruthy()
+  })
+
+  it('opens the report as a PDF', () => {
+    prepares()
+    render(<ReconciliationTab />)
+    openStatement()
+    fireEvent.click(button(/^Report for REC-2026-001/)!)
+    expect(h.openPdf).toHaveBeenCalledWith('/finances/reconciliations/rec1/pdf')
+  })
+})
+
+describe('a locked statement', () => {
+  beforeEach(() => { h.signOff = signOff({ status: 'LOCKED', reviewedByName: 'Peter Mwale', lockedAt: '2026-12-02T08:00:00.000Z' }); allDone() })
+
+  it('says it is locked, offers no matching, and lets High Rank reopen it with a reason', () => {
+    approves()
+    h.gates.add('statement.match'); h.gates.add('statement.import')
+    render(<ReconciliationTab />)
+    openStatement()
+    expect(screen.getByText('Approved and locked')).toBeTruthy()
+    expect(screen.getByText(/This statement is locked/)).toBeTruthy()
+    expect(button(/^Unmatch line/)).toBeNull()
+    expect(button('Remove statement')).toBeNull()
+    fireEvent.click(button(/^Reopen REC-2026-001/)!)
+    const dialog = screen.getByRole('dialog')
+    expect(within(dialog).getByText(/A difference that was written off stays posted/)).toBeTruthy()
+    fireEvent.change(within(dialog).getByLabelText('Why is it reopened?'), { target: { value: 'Wrong month was reconciled' } })
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Reopen reconciliation' }))
+    expect(h.decide.mock.calls[0]![0]).toBe('reopen')
+    expect(h.decide.mock.calls[0]![1]).toEqual({ id: 'rec1', reason: 'Wrong month was reconciled' })
+    expect(within(dialog).getByRole('button', { name: 'Keep it locked' })).toBeTruthy()
+  })
+
+  it('offers Finance no reopen', () => {
+    prepares()
+    render(<ReconciliationTab />)
+    openStatement()
+    expect(button(/^Reopen/)).toBeNull()
+  })
+})
+
+describe('the sign-offs list', () => {
+  const rows = () => ([
+    signOff(),
+    signOff({ id: 'rec0', reconciliationNumber: 'REC-2026-000', status: 'REJECTED', closedReason: 'Charges not booked', reviewedByName: 'Peter Mwale' }),
+    signOff({ id: 'rec2', reconciliationNumber: 'REC-2026-002', status: 'LOCKED' }),
+    signOff({ id: 'rec3', reconciliationNumber: 'REC-2026-003', status: 'CANCELLED' }),
+    signOff({ id: 'rec4', reconciliationNumber: 'REC-2026-004', status: 'REOPENED' }),
+  ])
+
+  it('shows every state in words, with a report only where something was sent for approval', () => {
+    approves()
+    h.signOffs = rows()
+    render(<ReconciliationTab />)
+    const items = screen.getAllByTestId('sign-off-row')
+    expect(items).toHaveLength(5)
+    const text = items.map((i) => i.textContent).join(' ')
+    for (const word of ['Waiting for approval', 'Rejected', 'Approved and locked', 'Withdrawn', 'Reopened']) expect(text).toContain(word)
+    expect(text).not.toMatch(/IN_REVIEW|REJECTED|LOCKED|CANCELLED|REOPENED/)
+    expect(screen.queryByRole('button', { name: 'Report for REC-2026-000' })).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Report for REC-2026-003' })).toBeNull()
+    expect(screen.getByRole('button', { name: 'Report for REC-2026-002' })).toBeTruthy()
+  })
+
+  it('opens the statement behind a sign-off', () => {
+    approves()
+    h.signOffs = [signOff()]
+    render(<ReconciliationTab />)
+    fireEvent.click(screen.getByRole('button', { name: 'Open the statement for REC-2026-001' }))
+    expect(screen.getByText('Back to statements')).toBeTruthy()
+  })
+
+  it('is left out for someone who may not see sign-offs', () => {
+    viewer()
+    h.signOffs = rows()
+    render(<ReconciliationTab />)
+    expect(screen.queryByTestId('sign-off-row')).toBeNull()
   })
 })

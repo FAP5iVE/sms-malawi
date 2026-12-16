@@ -1181,3 +1181,29 @@ export const UnmatchedMovementQuerySchema = z.object({
   page: z.coerce.number().int().min(1).default(1),
   pageSize: z.coerce.number().int().min(1).max(100).default(25),
 })
+
+// [P7-03] Reconciliation sign-off (SM-17). Finance sends a statement for review, High Rank approves (which locks it).
+export const RECONCILIATION_STATUSES = ['DRAFT', 'IN_REVIEW', 'APPROVED', 'LOCKED', 'REJECTED', 'CANCELLED', 'REOPENED'] as const
+export type ReconciliationStatus = (typeof RECONCILIATION_STATUSES)[number]
+
+/** A difference left after every line is dealt with is written off only with a reason (PR-30). */
+export const SendReconciliationSchema = z.object({
+  statementImportId: z.string().min(1),
+  differenceReason: P7ReasonSchema.optional(),
+}).strict()
+export type SendReconciliationInput = z.infer<typeof SendReconciliationSchema>
+
+export const DecideReconciliationSchema = z.object({ notes: z.string().trim().max(500).optional() }).strict()
+export const ReconciliationReasonSchema = z.object({ reason: P7ReasonSchema }).strict()
+
+export const ReconciliationListQuerySchema = z.object({
+  status: z.enum(RECONCILIATION_STATUSES).optional(),
+  accountId: z.string().min(1).optional(),
+  page: z.coerce.number().int().min(1).default(1),
+  pageSize: z.coerce.number().int().min(1).max(100).default(25),
+})
+
+/** Which accounts are reconciled up to a day (the period close checklist reads this). */
+export const ReconciliationReadinessQuerySchema = z.object({
+  periodEnd: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Use a date like 2026-11-30.'),
+})

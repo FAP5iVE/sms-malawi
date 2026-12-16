@@ -33,6 +33,18 @@
  *     GET    /reconciliation/accounts/:id/movements recorded movements no statement accounts for yet
  *     GET    /reconciliation/lines/:id/suggestions  ranked suggestions for one line
  *     POST   /reconciliation/lines/:id/match | unmatch | split | exclude | restore | adjust | undo-adjustment
+ *
+ *   Sign-off and lock (P7-03; SM-17)
+ *     GET    /reconciliation/imports/:id/sign-off   the sign-off a statement is under now, if any
+ *     GET    /reconciliations                       list (status, accountId, page, pageSize)
+ *     GET    /reconciliations/readiness             which accounts are reconciled up to a day (periodEnd)
+ *     GET    /reconciliations/:id                   one reconciliation
+ *     GET    /reconciliations/:id/pdf               the reconciliation report as a PDF
+ *     POST   /reconciliations                       Finance sends a statement for approval
+ *     POST   /reconciliations/:id/approve           High Rank, never the person who sent it; locks the statement
+ *     POST   /reconciliations/:id/reject            with a reason
+ *     POST   /reconciliations/:id/cancel            Finance withdraws it before it is decided
+ *     POST   /reconciliations/:id/reopen            High Rank reopens a locked one, with a reason
  * [WHY NEW]: finances.ts is already the size of three routers; these routes have their own gates, tests and key handling.
  */
 import 'server-only'
@@ -45,6 +57,8 @@ import { financialIdempotency, replayAwareStatus, type IdempotencyContext } from
 import * as transfers from '@/server/services/accountTransferService'
 import * as reconciliation from '@/server/services/reconciliationService'
 import { STATEMENT_MAX_BYTES } from '@/server/lib/statementFile'
+import * as signOff from '@/server/services/reconciliationSignOffService'
+import { generateReconciliationReport } from '@/server/services/reconciliationReportService'
 import { generateTransferAdvice } from '@/server/services/transferAdviceService'
 import {
   AdjustStatementLineSchema,
@@ -59,6 +73,11 @@ import {
   AccountTransferListQuerySchema,
   AccountTransferReasonSchema,
   CreateAccountTransferSchema,
+  DecideReconciliationSchema,
+  ReconciliationListQuerySchema,
+  ReconciliationReadinessQuerySchema,
+  ReconciliationReasonSchema,
+  SendReconciliationSchema,
   DecideAccountTransferSchema,
   ReceiveAccountTransferSchema,
   SendAccountTransferSchema,
@@ -339,4 +358,106 @@ financeReconciliationRouter.post('/reconciliation/lines/:id/undo-adjustment', ve
   if (!parsed.success) return res.status(400).json({ errors: parsed.error.flatten() })
   return changeStatement(req, res, 'undo-adjustment', 200, (idempotency) =>
     reconciliation.reverseAdjustment(String(req.params.id), parsed.data.reason, req.user!.uid, req.user!.role, { idempotency }))
+})
+
+// ── SIGN-OFF AND LOCK (P7-03) ─────────────────────────────────────────────────
+
+financeReconciliationRouter.get('/reconciliation/imports/:id/sign-off', verifyAuth, requireFinancePermission('statement.view'), async (req, res) => {
+  try {
+    return res.json({ signOff: await signOff.currentForStatement(String(req.params.id)) })
+  } catch (err) {
+    return sendError(res, err, tag('signoff-current'))
+  }
+})
+
+financeReconciliationRouter.get('/reconciliations', verifyAuth, requireFinancePermission('reconciliation.view'), async (req, res) => {
+  const parsed = ReconciliationListQuerySchema.safeParse(req.query)
+  if (!parsed.success) return res.status(400).json({ errors: parsed.error.flatten() })
+  try {
+    return res.json(await signOff.listReconciliations(parsed.data))
+  } catch (err) {
+    return sendError(res, err, tag('signoff-list'))
+  }
+})
+
+// Before `/:id`, so "readiness" is not read as an id.
+financeReconciliationRouter.get('/reconciliations/readiness', verifyAuth, requireFinancePermission('reconciliation.view'), async (req, res) => {
+  const parsed = ReconciliationReadinessQuerySchema.safeParse(req.query)
+  if (!parsed.success) return res.status(400).json({ errors: parsed.error.flatten() })
+  try {
+    return res.json(await signOff.reconciliationReadiness(parsed.data.periodEnd))
+  } catch (err) {
+    return sendError(res, err, tag('signoff-readiness'))
+  }
+})
+
+financeReconciliationRouter.get('/reconciliations/:id', verifyAuth, requireFinancePermission('reconciliation.view'), async (req, res) => {
+  try {
+    return res.json(await signOff.getReconciliation(String(req.params.id)))
+  } catch (err) {
+    return sendError(res, err, tag('signoff-get'))
+  }
+})
+
+financeReconciliationRouter.get('/reconciliations/:id/pdf', verifyAuth, requireFinancePermission('reconciliation.view'), async (req, res) => {
+  try {
+    const { pdf, filename } = await generateReconciliationReport(String(req.params.id))
+    res.setHeader('Content-Type', 'application/pdf')
+    res.setHeader('Content-Disposition', `attachment; filename="${filename}"`)
+    return res.send(pdf)
+  } catch (err) {
+    return sendError(res, err, tag('signoff-pdf'))
+  }
+})
+
+/** Same as `change`, for the sign-off routes (their own idempotency scope). */
+async function changeSignOff(
+  req: Request,
+  res: Response,
+  name: string,
+  status: number,
+  work: (idempotency: IdempotencyContext | undefined) => Promise<unknown>,
+) {
+  try {
+    const idempotency = await financialIdempotency(req, `signoff.${name}`)
+    const result = await work(idempotency)
+    return res.status(replayAwareStatus(res, idempotency, status)).json(result)
+  } catch (err) {
+    return sendError(res, err, tag(`signoff-${name}`))
+  }
+}
+
+financeReconciliationRouter.post('/reconciliations', verifyAuth, requireFinancePermission('reconciliation.prepare'), (req, res) => {
+  const parsed = SendReconciliationSchema.safeParse(req.body ?? {})
+  if (!parsed.success) return res.status(400).json({ errors: parsed.error.flatten() })
+  return changeSignOff(req, res, 'send', 201, (idempotency) =>
+    signOff.sendForReview(parsed.data, req.user!.uid, req.user!.role, { idempotency }))
+})
+
+financeReconciliationRouter.post('/reconciliations/:id/approve', verifyAuth, requireFinancePermission('reconciliation.approve'), (req, res) => {
+  const parsed = DecideReconciliationSchema.safeParse(req.body ?? {})
+  if (!parsed.success) return res.status(400).json({ errors: parsed.error.flatten() })
+  return changeSignOff(req, res, 'approve', 200, (idempotency) =>
+    signOff.approveReconciliation(String(req.params.id), parsed.data.notes, req.user!.uid, req.user!.role, { idempotency }))
+})
+
+financeReconciliationRouter.post('/reconciliations/:id/reject', verifyAuth, requireFinancePermission('reconciliation.approve'), (req, res) => {
+  const parsed = ReconciliationReasonSchema.safeParse(req.body ?? {})
+  if (!parsed.success) return res.status(400).json({ errors: parsed.error.flatten() })
+  return changeSignOff(req, res, 'reject', 200, (idempotency) =>
+    signOff.rejectReconciliation(String(req.params.id), parsed.data.reason, req.user!.uid, req.user!.role, { idempotency }))
+})
+
+financeReconciliationRouter.post('/reconciliations/:id/cancel', verifyAuth, requireFinancePermission('reconciliation.prepare'), (req, res) => {
+  const parsed = ReconciliationReasonSchema.safeParse(req.body ?? {})
+  if (!parsed.success) return res.status(400).json({ errors: parsed.error.flatten() })
+  return changeSignOff(req, res, 'cancel', 200, (idempotency) =>
+    signOff.cancelReconciliation(String(req.params.id), parsed.data.reason, req.user!.uid, req.user!.role, { idempotency }))
+})
+
+financeReconciliationRouter.post('/reconciliations/:id/reopen', verifyAuth, requireFinancePermission('reconciliation.approve'), (req, res) => {
+  const parsed = ReconciliationReasonSchema.safeParse(req.body ?? {})
+  if (!parsed.success) return res.status(400).json({ errors: parsed.error.flatten() })
+  return changeSignOff(req, res, 'reopen', 200, (idempotency) =>
+    signOff.reopenReconciliation(String(req.params.id), parsed.data.reason, req.user!.uid, req.user!.role, { idempotency }))
 })

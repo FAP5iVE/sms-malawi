@@ -78,9 +78,27 @@ function changed(count: number, expected = 1): void {
 }
 
 /** One person at a time may change what is matched on an account. Held until the transaction ends. */
-async function lockReconciliation(tx: FinancialTx, accountId: string): Promise<void> {
+export async function lockReconciliation(tx: FinancialTx, accountId: string): Promise<void> {
   const key = `finance.reconciliation:${accountId}`
   await tx.$queryRaw`SELECT 1 AS "held" FROM (SELECT pg_advisory_xact_lock(hashtextextended(${key}, 0))) AS "lock"`
+}
+
+/**
+ * P7-03: a statement that is with High Rank for sign-off, or signed off, does not change. The database refuses the locked case
+ * too (triggers); this gives the person the reason in words, and also covers the time the sign-off is waiting.
+ */
+export async function assertStatementOpen(db: Db, importId: string): Promise<void> {
+  const held = await db.reconciliation.findFirst({
+    where: { statementImportId: importId, status: { in: ['IN_REVIEW', 'LOCKED'] } },
+    select: { reconciliationNumber: true, status: true },
+  })
+  if (!held) return
+  throw new FinancialError(
+    'STATE_CONFLICT', 409,
+    held.status === 'LOCKED'
+      ? `This statement is signed off and locked in ${held.reconciliationNumber}. Ask High Rank to reopen the reconciliation before changing it.`
+      : `This statement is waiting for sign-off in ${held.reconciliationNumber}. Withdraw the reconciliation before changing the statement.`,
+  )
 }
 
 const ACCOUNT_FIELDS = {
@@ -163,6 +181,8 @@ async function loadMovements(
     WHERE jl."accountId" = ${account.ledgerAccountId}
       AND je."status" IN ('POSTED', 'REVERSED')
       AND ft."type" <> 'OPENING_BALANCE'
+      -- A difference written off at sign-off is a correction of the books, not money the bank will ever show.
+      AND NOT (ft."sourceType" = 'RECONCILIATION' AND ft."eventKey" = 'DIFFERENCE')
       ${filter.through ? Prisma.sql`AND ft."occurredAt" < ${endOfSchoolDay(filter.through)}` : Prisma.empty}
       ${filter.ids ? Prisma.sql`AND ft."id" IN (${Prisma.join(filter.ids)})` : Prisma.empty}
     GROUP BY ft."id"
@@ -618,6 +638,7 @@ export async function removeImport(
     await lockReconciliation(tx, found.financialAccountId)
     const statement = await tx.statementImport.findUniqueOrThrow({ where: { id }, include: { lines: { select: { id: true } } } })
     if (statement.status !== 'IMPORTED') throw new FinancialError('STATE_CONFLICT', 409, 'This statement was already removed.')
+    await assertStatementOpen(tx, id)
     const lineIds = statement.lines.map((l) => l.id)
     const booked = await tx.reconciliationAdjustment.count({ where: { statementLineId: { in: lineIds }, reversedAt: null } })
     if (booked > 0) {
@@ -656,6 +677,7 @@ export async function rematchImport(
     await lockReconciliation(tx, found.financialAccountId)
     const statement = await tx.statementImport.findUniqueOrThrow({ where: { id } })
     if (statement.status !== 'IMPORTED') throw new FinancialError('STATE_CONFLICT', 409, 'This statement was removed.')
+    await assertStatementOpen(tx, id)
     const account = await loadAccount(tx, statement.financialAccountId)
     const auto = await runAutoMatch(tx, account, { id, periodEnd: dayText(statement.periodEnd) }, actorUid, windowDays)
     await auditService.recordFinancial(tx, {
@@ -676,6 +698,7 @@ async function lockLine(tx: FinancialTx, lineId: string): Promise<LineRow> {
   await lockReconciliation(tx, found.financialAccountId)
   const line = await tx.statementLine.findUniqueOrThrow({ where: { id: lineId }, include: { import: true } })
   if (line.import.status !== 'IMPORTED') throw new FinancialError('STATE_CONFLICT', 409, 'This statement was removed.')
+  await assertStatementOpen(tx, line.importId)
   if (line.isSplit) throw new FinancialError('STATE_CONFLICT', 409, 'This line was divided. Work on its parts.')
   return line
 }
@@ -1197,6 +1220,32 @@ export async function unmatchedMovements(
     .reverse()
   const from = (query.page - 1) * query.pageSize
   return { rows: rows.slice(from, from + query.pageSize), total: rows.length, page: query.page, pageSize: query.pageSize }
+}
+
+/** The items a reconciliation report lists: money the bank does not show yet, and the lines set aside or booked. */
+export async function reconcilingItems(importId: string): Promise<{
+  outstanding: MovementView[]
+  excluded: StatementLineView[]
+  booked: StatementLineView[]
+}> {
+  const statement = await prisma.statementImport.findUnique({ where: { id: importId } })
+  if (!statement) throw new FinancialError('NOT_FOUND', 404, 'That statement does not exist.')
+  const account = await loadAccount(prisma, statement.financialAccountId)
+  const asAt = dayText(statement.periodEnd)
+  const open = (await loadMovements(prisma, account, { through: asAt, matchedThrough: asAt })).filter((m) => remainingOf(m) !== 0)
+  const [details, lines] = await Promise.all([
+    describeMovements(prisma, open, account.id),
+    prisma.statementLine.findMany({
+      where: { importId, isSplit: false, matchStatus: { in: ['EXCLUDED', 'ADJUSTED'] } }, include: { matches: true },
+      orderBy: [{ lineDate: 'asc' }, { lineNumber: 'asc' }], take: 500,
+    }),
+  ])
+  const views = await lineViews(account.id, lines)
+  return {
+    outstanding: open.map((m) => movementView(m, details.get(m.id))),
+    excluded: views.filter((l) => l.matchStatus === 'EXCLUDED'),
+    booked: views.filter((l) => l.matchStatus === 'ADJUSTED'),
+  }
 }
 
 export interface ReconciliationSummary {

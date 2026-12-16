@@ -98,6 +98,7 @@ export const APPROVAL_SOURCES = [
   'payroll_rollback', // [P5-03]
   // [P7] Cash control
   'account_transfer', // [P7-01]
+  'reconciliation', // [P7-03]
 ] as const
 export type ApprovalSource = (typeof APPROVAL_SOURCES)[number]
 
@@ -533,6 +534,22 @@ export const APPROVAL_SOURCE_META: Record<ApprovalSource, ApprovalSourceMeta> = 
     blockSelfReview: true,
     href: '/finances?tab=transfers',
     approveHint: 'Approving does not move money. Finance then sends the money and records the reference, and the transfer is posted to the ledger at that point.',
+  },
+  // [P7-03] A bank reconciliation sent by Finance. Approving locks the statement; the person who sent it cannot approve it.
+  reconciliation: {
+    source: 'reconciliation',
+    module: 'finance',
+    typeLabel: 'Bank reconciliation',
+    approve: { roles: ['admin', 'high_rank'], financeGate: 'reconciliation.approve' },
+    reject:  { roles: ['admin', 'high_rank'], financeGate: 'reconciliation.approve' },
+    approveLabel: 'Approve and lock',
+    rejectLabel: 'Reject',
+    returnLabel: 'Return',
+    reasonRequired: true,
+    requesterCanCancel: true,
+    blockSelfReview: true,
+    href: '/finances?tab=reconciliation',
+    approveHint: 'Approving locks the statement. Nothing the reconciliation counts on can be changed or reversed unless High Rank reopens it. A difference that was explained is written off to Reconciliation Differences.',
   },
 }
 

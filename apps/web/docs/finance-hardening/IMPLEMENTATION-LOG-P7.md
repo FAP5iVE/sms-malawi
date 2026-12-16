@@ -56,3 +56,20 @@ Verification:
 **Not run:** the integration suite (`reconciliation.itest.ts` is new and has never run; needs `TEST_DATABASE_URL`), `prisma validate/generate/migrate diff`, a type check against the generated client, the migrations on a Neon branch, the screen and the import in a browser, a real bank CSV and an XLSX file through the screen.
 
 Remains in P7: sign-off and lock (P7-03), cashbook and cash counts (P7-04), verification status in reports (P7-05), the closing items listed under P7-01.
+
+## P7-03 Reconciliation sign-off and lock (2026-12-16)
+
+What was built:
+- Migration `20270110040000_reconciliation_signoff`: enum `ReconciliationStatus`, table `reconciliations` (UQ-27, SoD-09, locked, closed and difference checks, a guard trigger that allows only IN_REVIEW to LOCKED, REJECTED or CANCELLED and LOCKED to REOPENED), `statement_is_locked()`, and lock triggers on statement lines, matches, bookings, imports and on reversing a counted movement.
+- `reconciliationSignOffService` (send, approve and lock, reject, withdraw, reopen, list, readiness), `reconciliationReportService` (PDF), `assertStatementOpen` in the statement service, the register's message for a refused reversal.
+- Approvals hub entry `reconciliation`; routes `/api/finances/reconciliations/...` (9) and `/reconciliation/imports/:id/sign-off`; gates `reconciliation.view`, `reconciliation.prepare`, `reconciliation.approve`.
+- Screen: the sign-off panel on a statement (send for approval with a reason for any difference, approve and lock, reject, withdraw, reopen, report), matching switched off while in review or locked, and a Sign-offs list on the Reconciliation tab.
+
+Verification:
+- Unit tests (throwaway config): 22 sign-off service, 4 report, 13 hub adapter, 14 new screen tests, 1 new statement-service test (statement refuses changes in review and when locked), all pass. The report page was rendered and looked at.
+- Local Postgres 16: the migration applies twice. Refused as intended: a second live reconciliation for an account and day; a difference without a reason; approver = preparer; locked without lock time; rejected or reopened without a reason; delete; change of the saved figures, summary or preparer; every step not on the allowed list (LOCKED to IN_REVIEW, CANCELLED or REJECTED; REJECTED or REOPENED to LOCKED); while LOCKED: line change, exclusion, new line, match removed, added or changed, booking and undoing a booking, statement removal, reversing a counted movement (message names REC-number). Allowed as intended: work on a statement while IN_REVIEW at the database level (the service refuses it), the difference write-off booking while IN_REVIEW, reversing an uncounted movement, a new reconciliation after a rejection or withdrawal, and everything again after reopen. A booking entry alone is not blocked at the database; it is only reversed together with its booking, which is.
+- Full unit suite (throwaway config): **32 failed**, the same 13 files as the baseline on `main` (32 failed, 3271 passed); 3458 passed now, 187 more than on `main`. tsc: new errors are the missing-client class only (names not exported from `@prisma/client`); a real type check needs the generated client. eslint: 0 errors on all changed and new files. `hills:test` (108), `finance:baseline:test` (79) and `hills:contrast` pass; `hills:ratchets` breach exactly as on `main` (1 pill, abbreviation 9, em-dash 11); `hills:inventory:check` fails as on `main` (new files listed, not regenerated). Security documents regenerated (`endpoint-inventory.md`: 805 endpoints, 10 new, all gated); `securityDocs` and `accessPolicy` pass inside the full run.
+
+**Not run:** the integration suite (`reconciliation.itest.ts` has no sign-off cases yet; add them with the P7 closing items), `prisma validate/generate/migrate diff`, a type check against the generated client, the migration on a Neon branch, the screen in a browser, the PDF from a real database row.
+
+Remains in P7: cashbook and cash counts (P7-04), verification status in reports (P7-05), the closing items listed under P7-01 (including the sign-off integration cases and the "reconciliation overdue" notification).

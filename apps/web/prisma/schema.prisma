@@ -1525,6 +1525,7 @@ model FinancialAccount {
   transfersIn  AccountTransfer[] @relation("TransferToAccount")    // [P7-01]
   statementMapping Json?              // [P7-02] which statement column is which
   statementImports StatementImport[]  // [P7-02]
+  reconciliations  Reconciliation[]   // [P7-03]
 
   @@map("financial_accounts")
 }
@@ -1867,6 +1868,7 @@ model FinancialTransaction {
   advanceReconciliations AssetAdvanceReconciliation[] @relation("AdvanceReconciliationTransaction")  // [P4-08]
 
   @@map("financial_transactions")
+  reconciliationDifference Reconciliation? @relation("ReconciliationDifference")  // [P7-03]
 }
 
 // Durable, fail-closed idempotency (UQ-06). Written only inside the money transaction it protects.
@@ -5391,6 +5393,7 @@ model StatementImport {
   removedAt          DateTime?
   removedReason      String?
   lines              StatementLine[]
+  reconciliations    Reconciliation[]      // [P7-03]
 
   @@index([financialAccountId, periodEnd])
   @@map("statement_imports")
@@ -5465,4 +5468,52 @@ model ReconciliationAdjustment {
 
   @@index([financialAccountId, adjustmentDate], map: "reconciliation_adjustments_account_date_idx")
   @@map("reconciliation_adjustments")
+}
+
+/// [P7-03] SM-17. One sign-off per statement. DRAFT and APPROVED are kept for the plan's names and are not used: it is sent
+/// for review (IN_REVIEW), and approving locks it (LOCKED) in one step. UQ-27 (one live one per account and period end, and per
+/// statement) is a partial index. While LOCKED, the statement behind it cannot change (triggers).
+model Reconciliation {
+  id                      String               @id @default(cuid())
+  reconciliationNumber    String               @unique
+  statementImportId       String
+  statementImport         StatementImport      @relation(fields: [statementImportId], references: [id], onDelete: Restrict)
+  financialAccountId      String
+  financialAccount        FinancialAccount     @relation(fields: [financialAccountId], references: [id], onDelete: Restrict)
+  periodEnd               DateTime             @db.Date
+  statementClosingBalance Decimal              @db.Decimal(14, 2)
+  ledgerBalance           Decimal              @db.Decimal(14, 2)
+  outstandingReceipts     Decimal              @db.Decimal(14, 2)
+  outstandingPayments     Decimal              @db.Decimal(14, 2)
+  adjustedDifference      Decimal              @db.Decimal(14, 2)
+  differenceReason        String?
+  differenceTransactionId String?              @unique
+  differenceTransaction   FinancialTransaction? @relation("ReconciliationDifference", fields: [differenceTransactionId], references: [id], onDelete: Restrict)
+  summary                 Json
+  status                  ReconciliationStatus @default(IN_REVIEW)
+  preparedByUid           String
+  preparedAt              DateTime             @default(now())
+  reviewedByUid           String?
+  reviewedAt              DateTime?
+  reviewNote              String?
+  lockedAt                DateTime?
+  closedByUid             String?
+  closedAt                DateTime?
+  closedReason            String?
+  version                 Int                  @default(0)
+
+  @@index([financialAccountId, periodEnd])
+  @@index([status])
+  @@map("reconciliations")
+}
+
+/// [P7-03] SM-17 (the plan's list; DRAFT and APPROVED are not used, see Reconciliation).
+enum ReconciliationStatus {
+  DRAFT
+  IN_REVIEW
+  APPROVED
+  LOCKED
+  REJECTED
+  CANCELLED
+  REOPENED
 }

@@ -22,6 +22,8 @@ const h = vi.hoisted(() => ({
   movements: [] as Array<Record<string, any>>, // eslint-disable-line @typescript-eslint/no-explicit-any
   payments: new Map<string, Record<string, any>>(), // eslint-disable-line @typescript-eslint/no-explicit-any
   paymentUpdates: [] as Array<Record<string, unknown>>,
+  /** [P7-03] Sign-offs that hold a statement: { statementImportId, status, reconciliationNumber }. */
+  signOffs: [] as Array<Record<string, any>>, // eslint-disable-line @typescript-eslint/no-explicit-any
   seq: 0,
   recordAndPost: vi.fn(),
   reverseAndPost: vi.fn(),
@@ -82,7 +84,7 @@ vi.mock('@/server/lib/financialUnitOfWork', async () => {
 })
 
 import {
-  adjustLine, excludeLine, getImport, importStatement, listLines, matchLine, reconciliationSummary, removeImport,
+  adjustLine, excludeLine, getImport, importStatement, listLines, matchLine, reconciliationSummary, rematchImport, removeImport,
   restoreLine, reverseAdjustment, splitLine, unmatchLine,
 } from '../reconciliationService'
 import { defaultCodeFor } from '@shared/constants/chartOfAccounts'
@@ -133,7 +135,7 @@ const apply = (row: Row, data: Row) => {
 function installDb() {
   h.on = true; h.seq = 0
   for (const store of [h.accounts, h.imports, h.lines, h.payments] as Array<Map<string, unknown>>) store.clear()
-  h.matches.length = 0; h.adjustments.length = 0; h.movements.length = 0; h.paymentUpdates.length = 0
+  h.signOffs.length = 0; h.matches.length = 0; h.adjustments.length = 0; h.movements.length = 0; h.paymentUpdates.length = 0
   for (const fn of [h.recordAndPost, h.reverseAndPost, h.audit, h.upload, h.remove]) fn.mockReset()
   h.remove.mockResolvedValue(undefined)
   h.upload.mockResolvedValue({ fileId: 'finance_evidence_file-1', fileSize: 10, mimeType: 'text/csv' })
@@ -263,6 +265,9 @@ function installDb() {
       findMany: vi.fn(async ({ where }: Row) => h.movements.filter((m) => where.id.in.includes(m.id) && m.sourceType === where.sourceType && m.type === where.type)
         .map((m) => ({ id: m.id, sourceId: m.sourceId, amount: m.amount }))),
       findUniqueOrThrow: vi.fn(async () => ({ journalEntryId: 'je-adj', direction: h.recordAndPost.mock.calls[0]?.[1]?.direction ?? 'OUT' })),
+    },
+    reconciliation: {
+      findFirst: vi.fn(async ({ where }: Row) => h.signOffs.find((r) => r.statementImportId === where.statementImportId && where.status.in.includes(r.status)) ?? null),
     },
     expensePayment: { findMany: vi.fn(async () => []) },
     payment: {
@@ -526,6 +531,30 @@ describe('taking a statement out', () => {
     expect(h.paymentUpdates.at(-1)).toMatchObject({ data: { verificationStatus: 'UNVERIFIED' } })
     expect(await bankErr(removeImport('imp-1', 'again', 'finance-1', 'finance'))).toMatchObject({ code: 'STATE_CONFLICT' })
     expect(await getImport('imp-1')).toMatchObject({ status: 'REMOVED' })
+  })
+})
+
+describe('a statement under sign-off (P7-03)', () => {
+  it('cannot be changed while it waits for approval or after it is locked, and can again once it is released', async () => {
+    h.movements.push(move('t1', '500.00'))
+    const { deposit, charge } = await withLines()
+    h.signOffs.push({ statementImportId: 'imp-1', status: 'IN_REVIEW', reconciliationNumber: 'REC-2026-001' })
+
+    const matchErr = await bankErr(matchLine(deposit.id, { items: [{ transactionId: 't1', amount: '500.00' }] }, 'finance-1', 'finance'))
+    expect(matchErr).toMatchObject({ code: 'STATE_CONFLICT', status: 409 })
+    expect(matchErr!.message).toMatch(/REC-2026-001.*Withdraw/)
+    expect(await bankErr(excludeLine(charge.id, 'Not ours', 'finance-1', 'finance'))).toMatchObject({ code: 'STATE_CONFLICT' })
+    expect(await bankErr(rematchImport('imp-1', 'finance-1', 'finance'))).toMatchObject({ code: 'STATE_CONFLICT' })
+    expect(await bankErr(removeImport('imp-1', 'Wrong columns', 'finance-1', 'finance'))).toMatchObject({ code: 'STATE_CONFLICT' })
+    expect(h.matches).toHaveLength(0)
+
+    h.signOffs[0]!.status = 'LOCKED'
+    const locked = await bankErr(matchLine(deposit.id, { items: [{ transactionId: 't1', amount: '500.00' }] }, 'finance-1', 'finance'))
+    expect(locked!.message).toMatch(/REC-2026-001.*reopen/)
+
+    // Rejected, withdrawn or reopened: the statement is open again.
+    h.signOffs[0]!.status = 'REOPENED'
+    await expect(matchLine(deposit.id, { items: [{ transactionId: 't1', amount: '500.00' }] }, 'finance-1', 'finance')).resolves.toMatchObject({ matchStatus: 'MATCHED' })
   })
 })
 

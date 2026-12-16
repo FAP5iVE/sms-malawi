@@ -8,9 +8,9 @@ Every server entry point, extracted from source by `test/security/endpointInvent
 
 | Measure | Count |
 |---|---:|
-| Express endpoints (mounted under `/api`) | 795 |
-| — mutations (non-GET) | 398 |
-| — with a role/permission gate | 705 (367 mutations) |
+| Express endpoints (mounted under `/api`) | 805 |
+| — mutations (non-GET) | 403 |
+| — with a role/permission gate | 715 (372 mutations) |
 | — signed-in only, with a declared policy | 65 |
 | — public (no identity) | 25 |
 | — declared `cron-or-admin` | 1 |
@@ -180,6 +180,9 @@ A student token passes `verifyAuth`; any mutation that is reachable without a ga
 | `period.generate` | admin, high_rank, finance | high_rank, finance | `finance.manageChartOfAccounts`, `finance.closePeriod` |
 | `period.view` | admin, high_rank, finance | high_rank, finance | `finance.viewLedger` |
 | `receipt.view` | admin, high_rank, finance, student | high_rank, finance, student (own) | `finance.viewPayments` |
+| `reconciliation.approve` | admin, high_rank | high_rank | `finance.approveReconciliation` |
+| `reconciliation.prepare` | admin, finance | finance | `finance.reconcile` |
+| `reconciliation.view` | admin, high_rank, finance | high_rank, finance | `finance.reconcile`, `finance.approveReconciliation` |
 | `refund.approve` | admin, high_rank | high_rank | `finance.approveRefund` |
 | `refund.pay` | admin, finance | finance | `finance.payRefund` |
 | `refund.request` | admin, finance | finance | `finance.manageRefunds` |
@@ -527,6 +530,7 @@ Columns: **Client IDs** = path params plus `body` / `query` when the handler rea
 |  | GET | `/api/finances/reconciliation/imports/:id/lines` | `requireFinancePermission(statement.view)` |  | :id, query |
 | ● | POST | `/api/finances/reconciliation/imports/:id/rematch` | `requireFinancePermission(statement.match)` |  | :id |
 | ● | POST | `/api/finances/reconciliation/imports/:id/remove` | `requireFinancePermission(statement.import)` |  | :id, body |
+|  | GET | `/api/finances/reconciliation/imports/:id/sign-off` | `requireFinancePermission(statement.view)` |  | :id |
 |  | GET | `/api/finances/reconciliation/imports/:id/summary` | `requireFinancePermission(statement.view)` |  | :id |
 | ● | POST | `/api/finances/reconciliation/imports/preview` | `requireFinancePermission(statement.import)` |  | body |
 | ● | POST | `/api/finances/reconciliation/lines/:id/adjust` | `requireFinancePermission(statement.match)` |  | :id, body |
@@ -537,6 +541,15 @@ Columns: **Client IDs** = path params plus `body` / `query` when the handler rea
 |  | GET | `/api/finances/reconciliation/lines/:id/suggestions` | `requireFinancePermission(statement.view)` |  | :id |
 | ● | POST | `/api/finances/reconciliation/lines/:id/undo-adjustment` | `requireFinancePermission(statement.match)` |  | :id, body |
 | ● | POST | `/api/finances/reconciliation/lines/:id/unmatch` | `requireFinancePermission(statement.match)` |  | :id |
+|  | GET | `/api/finances/reconciliations` | `requireFinancePermission(reconciliation.view)` |  | query |
+| ● | POST | `/api/finances/reconciliations` | `requireFinancePermission(reconciliation.prepare)` |  | body |
+|  | GET | `/api/finances/reconciliations/:id` | `requireFinancePermission(reconciliation.view)` |  | :id |
+| ● | POST | `/api/finances/reconciliations/:id/approve` | `requireFinancePermission(reconciliation.approve)` |  | :id, body |
+| ● | POST | `/api/finances/reconciliations/:id/cancel` | `requireFinancePermission(reconciliation.prepare)` |  | :id, body |
+|  | GET | `/api/finances/reconciliations/:id/pdf` | `requireFinancePermission(reconciliation.view)` |  | :id |
+| ● | POST | `/api/finances/reconciliations/:id/reject` | `requireFinancePermission(reconciliation.approve)` |  | :id, body |
+| ● | POST | `/api/finances/reconciliations/:id/reopen` | `requireFinancePermission(reconciliation.approve)` |  | :id, body |
+|  | GET | `/api/finances/reconciliations/readiness` | `requireFinancePermission(reconciliation.view)` |  | query |
 |  | GET | `/api/finances/transfers` | `requireFinancePermission(transfer.view)` |  | query |
 | ● | POST | `/api/finances/transfers` | `requireFinancePermission(transfer.manage)` |  | body |
 |  | GET | `/api/finances/transfers/:id` | `requireFinancePermission(transfer.view)` |  | :id |

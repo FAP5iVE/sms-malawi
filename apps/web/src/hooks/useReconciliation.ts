@@ -6,13 +6,15 @@
  *   recorded movements still to be matched, and every step on a line (match, unmatch, divide, exclude, bring back, book,
  *   undo a booking). Every change sends one Idempotency-Key per submission; nothing on screen changes before the server
  *   has answered.
+ *   [P7-03] Sign-off: the sign-off a statement is under, the list of sign-offs, sending one, and the four decisions
+ *   (approve and lock, reject, withdraw, reopen).
  */
 'use client'
 
 import { useMutation, useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query'
 import { apiAction, apiFetch, queryKeys } from '@/lib/api-client'
 import type {
-  FinancialAccountCategory, ReconciliationAdjustmentKind, StatementColumnMapping, StatementLineStatus,
+  FinancialAccountCategory, ReconciliationAdjustmentKind, ReconciliationStatus, StatementColumnMapping, StatementLineStatus,
 } from '@shared/schemas/finance'
 
 export interface StatementAccountOption {
@@ -112,6 +114,41 @@ export interface ReconciliationSummaryView {
   difference: string
 }
 
+/** A reconciliation sent for sign-off (the server's ReconciliationView). */
+export interface ReconciliationSignOffRow {
+  id: string
+  reconciliationNumber: string
+  statementImportId: string
+  financialAccountId: string
+  accountName: string
+  accountNumberMasked: string | null
+  periodStart: string
+  periodEnd: string
+  fileName: string
+  status: ReconciliationStatus
+  statementClosingBalance: string
+  ledgerBalance: string
+  outstandingReceipts: string
+  outstandingPayments: string
+  adjustedDifference: string
+  differenceReason: string | null
+  differenceWrittenOff: boolean
+  summary: ReconciliationSummaryView
+  preparedByUid: string
+  preparedByName: string | null
+  preparedAt: string
+  reviewedByUid: string | null
+  reviewedByName: string | null
+  reviewedAt: string | null
+  reviewNote: string | null
+  lockedAt: string | null
+  closedByUid: string | null
+  closedByName: string | null
+  closedAt: string | null
+  closedReason: string | null
+  version: number
+}
+
 export const STATEMENT_PAGE_SIZE = 50
 export const MOVEMENT_PAGE_SIZE = 25
 export const IMPORT_PAGE_SIZE = 25
@@ -126,6 +163,8 @@ const keys = {
   movements: (accountId: string, search: string, direction: string, page: number) =>
     ['reconciliation', 'movements', accountId, search, direction, page] as const,
   suggestions: (lineId: string) => ['reconciliation', 'suggestions', lineId] as const,
+  signOff: (importId: string) => ['reconciliation', 'sign-off', importId] as const,
+  signOffs: (status: string, page: number) => ['reconciliation', 'sign-offs', status, page] as const,
 }
 
 export function useStatementAccounts() {
@@ -184,6 +223,27 @@ export function useLineSuggestions(lineId: string | null) {
   return useQuery({
     queryKey: keys.suggestions(lineId ?? ''), enabled: lineId !== null,
     queryFn: () => apiFetch<SuggestionRow[]>(`/finances/reconciliation/lines/${lineId}/suggestions`),
+  })
+}
+
+/** The sign-off a statement is under now (waiting for approval or locked), or null. */
+export function useStatementSignOff(importId: string | null) {
+  return useQuery({
+    queryKey: keys.signOff(importId ?? ''), enabled: importId !== null,
+    queryFn: async () => (await apiFetch<{ signOff: ReconciliationSignOffRow | null }>(`/finances/reconciliation/imports/${importId}/sign-off`)).signOff,
+  })
+}
+
+export const SIGN_OFF_PAGE_SIZE = 25
+
+export function useReconciliations(status: string, page: number, enabled = true) {
+  return useQuery({
+    queryKey: keys.signOffs(status, page), enabled,
+    queryFn: () => {
+      const query = new URLSearchParams({ page: String(page), pageSize: String(SIGN_OFF_PAGE_SIZE) })
+      if (status) query.set('status', status)
+      return apiFetch<Paged<ReconciliationSignOffRow>>(`/finances/reconciliations?${query.toString()}`)
+    },
   })
 }
 
@@ -320,6 +380,44 @@ export function useUndoAdjustment() {
     meta: { successMessage: 'Booking undone', failureTitle: 'Could not undo the booking' },
     mutationFn: (vars: { lineId: string; reason: string }) =>
       post<StatementLineRow>(`statement-undo:${vars.lineId}`, `/lines/${vars.lineId}/undo-adjustment`, { reason: vars.reason }),
+    onSettled: () => refresh(qc),
+  })
+}
+
+// ─── SIGN-OFF (P7-03) ────────────────────────────────────────────────────────
+
+export function useSendReconciliation() {
+  const qc = useQueryClient()
+  return useMutation({
+    meta: { successMessage: 'Sent for approval', failureTitle: 'Could not send the reconciliation' },
+    mutationFn: (vars: { statementImportId: string; differenceReason?: string }) =>
+      apiAction<ReconciliationSignOffRow>(
+        `signoff-send:${vars.statementImportId}`, '/finances/reconciliations',
+        { method: 'POST', body: JSON.stringify(vars.differenceReason ? vars : { statementImportId: vars.statementImportId }) },
+      ),
+    onSettled: () => refresh(qc),
+  })
+}
+
+export type SignOffDecision = 'approve' | 'reject' | 'cancel' | 'reopen'
+
+const DECISION_TEXT: Record<SignOffDecision, [success: string, failure: string]> = {
+  approve: ['Approved and locked', 'Could not approve the reconciliation'],
+  reject: ['Reconciliation rejected', 'Could not reject the reconciliation'],
+  cancel: ['Reconciliation withdrawn', 'Could not withdraw the reconciliation'],
+  reopen: ['Reconciliation reopened', 'Could not reopen the reconciliation'],
+}
+
+/** Approving takes no reason; the other three need one. */
+export function useDecideReconciliation(decision: SignOffDecision) {
+  const qc = useQueryClient()
+  return useMutation({
+    meta: { successMessage: DECISION_TEXT[decision][0], failureTitle: DECISION_TEXT[decision][1] },
+    mutationFn: ({ id, reason }: { id: string; reason?: string }) =>
+      apiAction<ReconciliationSignOffRow>(
+        `signoff-${decision}:${id}`, `/finances/reconciliations/${id}/${decision}`,
+        { method: 'POST', body: JSON.stringify(reason ? { reason } : {}) },
+      ),
     onSettled: () => refresh(qc),
   })
 }
