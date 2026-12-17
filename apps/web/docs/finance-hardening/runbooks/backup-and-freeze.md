@@ -216,6 +216,20 @@ When cash control is switched on:
 
 After the merge: `_prisma_migrations` shows it with `finished_at` set, and `SELECT count(*) FROM reconciliations` is 0.
 
+### 2g (continued). Merging P7-04 (`20270110050000_financial_source_cash_count`, `20270110060000_cash_counts`)
+
+Both are additive and safe to run twice. The first only adds `CASH_COUNT` to an enum and has to stay its own migration. The second adds one enum, the table `cash_counts` and a guard trigger.
+No existing row is touched, and the previous application version never reads the new table.
+
+Before the merge: the rolled-back trial (§2) has been done, and `cashCounts.itest.ts` has passed on the test branch (written, never run).
+
+When cash control is switched on:
+- Finance counts a cash box with a witness. A count that differs from the books waits for High Rank, who may not be the counter or the witness; approving posts the difference to Reconciliation Differences.
+- A cash box with a count waiting cannot be archived.
+- Every cash box needs a custodian before it can go live (unchanged).
+
+After the merge: `_prisma_migrations` shows both with `finished_at` set, and `SELECT count(*) FROM cash_counts` is 0.
+
 ## 3. Rolling a migration back
 
 Because migrations are additive, the first response to a problem is **to switch the module's flag off**

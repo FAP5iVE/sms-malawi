@@ -70,6 +70,7 @@ import { ProcurementWorkspace, PROCUREMENT_TABS } from '@/components/finances/Pr
 import { SupplierInvoicesTab }   from '@/components/finances/SupplierInvoicesTab'
 import { TransfersTab }          from '@/components/finances/TransfersTab' // [P7-01]
 import { ReconciliationTab }     from '@/components/finances/ReconciliationTab' // [P7-02]
+import { CashbookTab }           from '@/components/finances/CashbookTab' // [P7-04]
 import { formatMWK }             from '@shared/constants/malawi'
 import { Banknote, TrendingDown, TrendingUp, PieChart, TriangleAlert } from 'lucide-react'
 import { ModuleTabs }            from '@/components/shared/ModuleTabs'
@@ -102,6 +103,7 @@ type Tab =
   | 'transfers'
   // [P7-02] Bank and mobile money statements checked against the books.
   | 'reconciliation'
+  | 'cashbook'
 
 /** Every ?tab= value this page knows. */
 const TAB_IDS: readonly Tab[] = [
@@ -111,6 +113,7 @@ const TAB_IDS: readonly Tab[] = [
   'sponsors', // [P3]
   'transfers', // [P7-01]
   'reconciliation', // [P7-02]
+  'cashbook', // [P7-04]
 ]
 
 type GroupId =
@@ -264,6 +267,7 @@ function FinancesContent() {
       id: 'cashBanks', label: 'Cash & banks', leaves: [
         { id: 'transfers', label: 'Transfers', show: !isStudent && access.cashControlOn && access.can('transfer.view') },
         { id: 'reconciliation', label: 'Reconciliation', show: !isStudent && access.cashControlOn && access.can('statement.view') },
+        { id: 'cashbook', label: 'Cashbook', show: !isStudent && access.cashControlOn && (access.can('cashbook.view') || access.can('cashCount.view')) },
       ],
     },
     {
@@ -427,6 +431,7 @@ function FinancesContent() {
       {currentLeaf === 'supplierInvoices' && <SupplierInvoicesTab />}
       {currentLeaf === 'transfers'    && <TransfersTab />} {/* [P7-01] */}
       {currentLeaf === 'reconciliation' && <ReconciliationTab />} {/* [P7-02] */}
+      {currentLeaf === 'cashbook'     && <CashbookTab />} {/* [P7-04] */}
       {/* [PRODUCTION FIX] PayrollTab now mounts the full Payroll workspace
          (Runs & Approvals / Salary Structure & Allowances / My Pay /
          Financial Insights & Trends / PAYE & Pension Settings — see

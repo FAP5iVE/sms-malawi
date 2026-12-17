@@ -45,6 +45,18 @@
  *     POST   /reconciliations/:id/reject            with a reason
  *     POST   /reconciliations/:id/cancel            Finance withdraws it before it is decided
  *     POST   /reconciliations/:id/reopen            High Rank reopens a locked one, with a reason
+ *
+ *   Cashbook and cash counts (P7-04; Part 4 §11.5)
+ *     GET    /cashbook/accounts          payment accounts that have a cashbook
+ *     GET    /cashbook/:accountId        one page of the cashbook with running balance (from, to, page, pageSize)
+ *     GET    /cashbook/:accountId/export every line of a period, for the download (from, to)
+ *     GET    /cash-counts                list (status, accountId, page, pageSize)
+ *     GET    /cash-counts/options        cash boxes with their book balance, and who can witness
+ *     GET    /cash-counts/:id            one count
+ *     POST   /cash-counts                Finance records a count
+ *     POST   /cash-counts/:id/approve    High Rank, neither the counter nor the witness; posts the difference
+ *     POST   /cash-counts/:id/reject     with a reason
+ *     POST   /cash-counts/:id/cancel     the person who counted withdraws it
  * [WHY NEW]: finances.ts is already the size of three routers; these routes have their own gates, tests and key handling.
  */
 import 'server-only'
@@ -58,6 +70,8 @@ import * as transfers from '@/server/services/accountTransferService'
 import * as reconciliation from '@/server/services/reconciliationService'
 import { STATEMENT_MAX_BYTES } from '@/server/lib/statementFile'
 import * as signOff from '@/server/services/reconciliationSignOffService'
+import * as cashbook from '@/server/services/cashbookService'
+import * as cashCounts from '@/server/services/cashCountService'
 import { generateReconciliationReport } from '@/server/services/reconciliationReportService'
 import { generateTransferAdvice } from '@/server/services/transferAdviceService'
 import {
@@ -81,6 +95,12 @@ import {
   DecideAccountTransferSchema,
   ReceiveAccountTransferSchema,
   SendAccountTransferSchema,
+  CashbookExportQuerySchema,
+  CashbookQuerySchema,
+  CashCountListQuerySchema,
+  CashCountReasonSchema,
+  DecideCashCountSchema,
+  RecordCashCountSchema,
 } from '@shared/schemas/finance'
 
 export const financeReconciliationRouter: Router = Router()
@@ -460,4 +480,107 @@ financeReconciliationRouter.post('/reconciliations/:id/reopen', verifyAuth, requ
   if (!parsed.success) return res.status(400).json({ errors: parsed.error.flatten() })
   return changeSignOff(req, res, 'reopen', 200, (idempotency) =>
     signOff.reopenReconciliation(String(req.params.id), parsed.data.reason, req.user!.uid, req.user!.role, { idempotency }))
+})
+
+// ── CASHBOOK AND CASH COUNTS (P7-04) ──────────────────────────────────────────
+
+// Before `/:accountId`, so "accounts" is not read as an id.
+financeReconciliationRouter.get('/cashbook/accounts', verifyAuth, requireFinancePermission('cashbook.view'), async (_req, res) => {
+  try {
+    return res.json(await cashbook.cashbookAccounts())
+  } catch (err) {
+    return sendError(res, err, tag('cashbook-accounts'))
+  }
+})
+
+financeReconciliationRouter.get('/cashbook/:accountId', verifyAuth, requireFinancePermission('cashbook.view'), async (req, res) => {
+  const parsed = CashbookQuerySchema.safeParse(req.query)
+  if (!parsed.success) return res.status(400).json({ errors: parsed.error.flatten() })
+  try {
+    return res.json(await cashbook.cashbook(String(req.params.accountId), parsed.data))
+  } catch (err) {
+    return sendError(res, err, tag('cashbook'))
+  }
+})
+
+financeReconciliationRouter.get('/cashbook/:accountId/export', verifyAuth, requireFinancePermission('cashbook.view'), async (req, res) => {
+  const parsed = CashbookExportQuerySchema.safeParse(req.query)
+  if (!parsed.success) return res.status(400).json({ errors: parsed.error.flatten() })
+  try {
+    return res.json(await cashbook.cashbookExport(String(req.params.accountId), parsed.data))
+  } catch (err) {
+    return sendError(res, err, tag('cashbook-export'))
+  }
+})
+
+financeReconciliationRouter.get('/cash-counts', verifyAuth, requireFinancePermission('cashCount.view'), async (req, res) => {
+  const parsed = CashCountListQuerySchema.safeParse(req.query)
+  if (!parsed.success) return res.status(400).json({ errors: parsed.error.flatten() })
+  try {
+    return res.json(await cashCounts.listCashCounts(parsed.data))
+  } catch (err) {
+    return sendError(res, err, tag('cash-count-list'))
+  }
+})
+
+// Before `/:id`, so "options" is not read as an id.
+financeReconciliationRouter.get('/cash-counts/options', verifyAuth, requireFinancePermission('cashCount.record'), async (req, res) => {
+  try {
+    return res.json(await cashCounts.cashCountOptions(req.user!.uid))
+  } catch (err) {
+    return sendError(res, err, tag('cash-count-options'))
+  }
+})
+
+financeReconciliationRouter.get('/cash-counts/:id', verifyAuth, requireFinancePermission('cashCount.view'), async (req, res) => {
+  try {
+    return res.json(await cashCounts.getCashCount(String(req.params.id)))
+  } catch (err) {
+    return sendError(res, err, tag('cash-count-get'))
+  }
+})
+
+/** Same as `change`, for the cash count routes (their own idempotency scope). */
+async function changeCashCount(
+  req: Request,
+  res: Response,
+  name: string,
+  status: number,
+  work: (idempotency: IdempotencyContext | undefined) => Promise<unknown>,
+) {
+  try {
+    const idempotency = await financialIdempotency(req, `cashCount.${name}`)
+    const result = await work(idempotency)
+    return res.status(replayAwareStatus(res, idempotency, status)).json(result)
+  } catch (err) {
+    return sendError(res, err, tag(`cash-count-${name}`))
+  }
+}
+
+financeReconciliationRouter.post('/cash-counts', verifyAuth, requireFinancePermission('cashCount.record'), (req, res) => {
+  const parsed = RecordCashCountSchema.safeParse(req.body ?? {})
+  if (!parsed.success) return res.status(400).json({ errors: parsed.error.flatten() })
+  return changeCashCount(req, res, 'record', 201, (idempotency) =>
+    cashCounts.recordCashCount(parsed.data, req.user!.uid, req.user!.role, { idempotency }))
+})
+
+financeReconciliationRouter.post('/cash-counts/:id/approve', verifyAuth, requireFinancePermission('cashCount.approve'), (req, res) => {
+  const parsed = DecideCashCountSchema.safeParse(req.body ?? {})
+  if (!parsed.success) return res.status(400).json({ errors: parsed.error.flatten() })
+  return changeCashCount(req, res, 'approve', 200, (idempotency) =>
+    cashCounts.approveCashCount(String(req.params.id), parsed.data.notes, req.user!.uid, req.user!.role, { idempotency }))
+})
+
+financeReconciliationRouter.post('/cash-counts/:id/reject', verifyAuth, requireFinancePermission('cashCount.approve'), (req, res) => {
+  const parsed = CashCountReasonSchema.safeParse(req.body ?? {})
+  if (!parsed.success) return res.status(400).json({ errors: parsed.error.flatten() })
+  return changeCashCount(req, res, 'reject', 200, (idempotency) =>
+    cashCounts.rejectCashCount(String(req.params.id), parsed.data.reason, req.user!.uid, req.user!.role, { idempotency }))
+})
+
+financeReconciliationRouter.post('/cash-counts/:id/cancel', verifyAuth, requireFinancePermission('cashCount.record'), (req, res) => {
+  const parsed = CashCountReasonSchema.safeParse(req.body ?? {})
+  if (!parsed.success) return res.status(400).json({ errors: parsed.error.flatten() })
+  return changeCashCount(req, res, 'cancel', 200, (idempotency) =>
+    cashCounts.cancelCashCount(String(req.params.id), parsed.data.reason, req.user!.uid, req.user!.role, { idempotency }))
 })

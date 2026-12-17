@@ -9,6 +9,9 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 const signOff = vi.hoisted(() => ({ approveReconciliation: vi.fn(), rejectReconciliation: vi.fn(), cancelReconciliation: vi.fn() }))
 const db = vi.hoisted(() => ({ findMany: vi.fn(), groupBy: vi.fn() }))
+const counts = vi.hoisted(() => ({ approveCashCount: vi.fn(), rejectCashCount: vi.fn(), cancelCashCount: vi.fn() }))
+const countDb = vi.hoisted(() => ({ findMany: vi.fn(), groupBy: vi.fn() }))
+vi.mock('@/server/services/cashCountService', () => counts)
 
 vi.mock('server-only', () => ({}))
 vi.mock('@prisma/client', () => ({ Prisma: {}, PrismaClient: class {} }))
@@ -17,6 +20,7 @@ vi.mock('@/server/services/accountTransferService', () => ({ approveTransfer: vi
 vi.mock('@/lib/prisma', () => ({
   prisma: {
     reconciliation: db,
+    cashCount: countDb,
     accountTransfer: { findMany: vi.fn(async () => []), groupBy: vi.fn(async () => []) },
     staffProfile: {
       findMany: vi.fn(async () => [
@@ -27,7 +31,7 @@ vi.mock('@/lib/prisma', () => ({
   },
 }))
 
-import { reconciliationAdapter } from '../cashControlAdapters'
+import { cashCountAdapter, reconciliationAdapter } from '../cashControlAdapters'
 import { APPROVAL_SOURCES, APPROVAL_SOURCE_META } from '@shared/constants/approvals'
 
 const row = (over: Record<string, unknown> = {}) => ({
@@ -107,5 +111,63 @@ describe('bank reconciliation approvals', () => {
     expect(signOff.rejectReconciliation).toHaveBeenCalledWith('rec1', 'Charges not booked', 'h1', 'high_rank')
     await reconciliationAdapter.cancel!('rec1', { uid: 'f1', role: 'finance' as never })
     expect(signOff.cancelReconciliation).toHaveBeenCalledWith('rec1', 'Withdrawn in the Approvals inbox.', 'f1', 'finance')
+  })
+})
+
+describe('cash count approvals', () => {
+  const countRow = (over: Record<string, unknown> = {}) => ({
+    id: 'cc1', countNumber: 'CC-2026-001', financialAccountId: 'box', countDate: new Date('2026-12-16T00:00:00Z'), countedAt: new Date('2026-12-16T14:00:00Z'),
+    countedAmount: '98500.00', ledgerBalance: '100000.00', variance: '-1500.00', varianceReason: 'Change given without a slip', status: 'IN_REVIEW',
+    countedByUid: 'f1', witnessUid: 'h1', approvedByUid: null, approvedAt: null, approvalNote: null, closedByUid: null, closedAt: null, closedReason: null,
+    financialAccount: { displayName: 'Bursar cash box' }, ...over,
+  })
+
+  it('is a source in the hub, for High Rank, never decided by the person who counted', () => {
+    expect(APPROVAL_SOURCES).toContain('cash_count')
+    expect(APPROVAL_SOURCE_META.cash_count).toMatchObject({
+      typeLabel: 'Cash count', approve: { roles: ['admin', 'high_rank'], financeGate: 'cashCount.approve' },
+      requesterCanCancel: true, blockSelfReview: true, href: '/finances?tab=cashbook', reasonRequired: true,
+    })
+  })
+
+  it('shows what was counted against the books, the reason and the witness', async () => {
+    countDb.findMany.mockResolvedValue([countRow()])
+    const item = (await cashCountAdapter.get('cc1'))!
+    expect(item).toMatchObject({
+      key: 'cash_count:cc1', title: 'Cash count CC-2026-001 — Bursar cash box', status: 'PENDING', amount: 1500,
+      summary: 'MWK 1,500 less in the box than the books say', requester: { uid: 'f1', name: 'Grace Banda' },
+    })
+    expect(item.details).toEqual(expect.arrayContaining([
+      { label: 'Reason for the difference', value: 'Change given without a slip' },
+      { label: 'Witness', value: 'Peter Mwale' },
+    ]))
+  })
+
+  it('says when there is more in the box', async () => {
+    countDb.findMany.mockResolvedValue([countRow({ variance: '250.00' })])
+    expect((await cashCountAdapter.get('cc1'))!.summary).toBe('MWK 250 more in the box than the books say')
+  })
+
+  it.each([['IN_REVIEW', 'PENDING'], ['APPROVED', 'APPROVED'], ['REJECTED', 'REJECTED'], ['CANCELLED', 'CANCELLED']])('reads %s as %s in the inbox', async (stored, shown) => {
+    countDb.findMany.mockResolvedValue([countRow({ status: stored })])
+    expect((await cashCountAdapter.get('cc1'))!.status).toBe(shown)
+  })
+
+  it('never looks at counts that agreed', async () => {
+    countDb.findMany.mockResolvedValue([])
+    countDb.groupBy.mockResolvedValue([])
+    await cashCountAdapter.get('cc1')
+    expect(countDb.findMany.mock.calls[0]![0].where.status).toEqual({ not: 'BALANCED' })
+    await cashCountAdapter.counts()
+    expect(countDb.groupBy.mock.calls[0]![0].where.status).toEqual({ not: 'BALANCED' })
+  })
+
+  it('sends each button to the cash count service', async () => {
+    await cashCountAdapter.approve('cc1', actor, { notes: 'Seen' } as never)
+    expect(counts.approveCashCount).toHaveBeenCalledWith('cc1', 'Seen', 'h1', 'high_rank')
+    await cashCountAdapter.reject('cc1', actor, { notes: 'Count again' } as never)
+    expect(counts.rejectCashCount).toHaveBeenCalledWith('cc1', 'Count again', 'h1', 'high_rank')
+    await cashCountAdapter.cancel!('cc1', { uid: 'f1', role: 'finance' as never })
+    expect(counts.cancelCashCount).toHaveBeenCalledWith('cc1', 'Withdrawn in the Approvals inbox.', 'f1', 'finance')
   })
 })

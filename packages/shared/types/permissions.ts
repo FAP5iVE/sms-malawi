@@ -1927,6 +1927,11 @@ export const FINANCE_GATES = {
   'reconciliation.view':    { permissions: ['finance.reconcile', 'finance.approveReconciliation'], before: roles('admin', 'high_rank', 'finance') },
   'reconciliation.prepare': { permissions: ['finance.reconcile'], before: roles('admin', 'finance') },
   'reconciliation.approve': { permissions: ['finance.approveReconciliation'], before: roles('admin', 'high_rank') },
+  // [P7-04] Cashbook (reading the ledger of one payment account) and cash counts. Finance counts; High Rank decides a variance.
+  'cashbook.view':     { permissions: ['finance.viewLedger'], before: roles('admin', 'high_rank', 'finance') },
+  'cashCount.view':    { permissions: ['finance.reconcile', 'finance.approveReconciliation'], before: roles('admin', 'high_rank', 'finance') },
+  'cashCount.record':  { permissions: ['finance.reconcile'], before: roles('admin', 'finance') },
+  'cashCount.approve': { permissions: ['finance.approveReconciliation'], before: roles('admin', 'high_rank') },
 } as const satisfies Record<string, FinanceGateRule>
 
 export type FinanceGate = keyof typeof FINANCE_GATES

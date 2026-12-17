@@ -1526,6 +1526,7 @@ model FinancialAccount {
   statementMapping Json?              // [P7-02] which statement column is which
   statementImports StatementImport[]  // [P7-02]
   reconciliations  Reconciliation[]   // [P7-03]
+  cashCounts       CashCount[]        // [P7-04]
 
   @@map("financial_accounts")
 }
@@ -1633,6 +1634,7 @@ enum FinancialSourceType {
   STAFF_LOAN // [P5-06]
   ACCOUNT_TRANSFER // [P7-01]
   RECONCILIATION   // [P7-02]
+  CASH_COUNT // [P7-04]
 }
 
 enum PartyType {
@@ -1869,6 +1871,7 @@ model FinancialTransaction {
 
   @@map("financial_transactions")
   reconciliationDifference Reconciliation? @relation("ReconciliationDifference")  // [P7-03]
+  cashCountVariance CashCount? @relation("CashCountVariance") // [P7-04]
 }
 
 // Durable, fail-closed idempotency (UQ-06). Written only inside the money transaction it protects.
@@ -5516,4 +5519,43 @@ enum ReconciliationStatus {
   REJECTED
   CANCELLED
   REOPENED
+}
+
+/// [P7-04] What was in a cash box against what the books said. A variance waits for High Rank; approving posts it (PR-30).
+model CashCount {
+  id                    String                @id @default(cuid())
+  countNumber           String                @unique
+  financialAccountId    String
+  financialAccount      FinancialAccount      @relation(fields: [financialAccountId], references: [id], onDelete: Restrict)
+  countDate             DateTime              @db.Date
+  countedAt             DateTime              @default(now())
+  countedAmount         Decimal               @db.Decimal(14, 2)
+  ledgerBalance         Decimal               @db.Decimal(14, 2)
+  variance              Decimal               @db.Decimal(14, 2)
+  varianceReason        String?
+  status                CashCountStatus
+  countedByUid          String
+  witnessUid            String
+  approvedByUid         String?
+  approvedAt            DateTime?
+  approvalNote          String?
+  varianceTransactionId String?               @unique
+  varianceTransaction   FinancialTransaction? @relation("CashCountVariance", fields: [varianceTransactionId], references: [id], onDelete: Restrict)
+  closedByUid           String?
+  closedAt              DateTime?
+  closedReason          String?
+  version               Int                   @default(0)
+
+  @@index([financialAccountId, countedAt])
+  @@index([status])
+  @@map("cash_counts")
+}
+
+/// [P7-04] BALANCED needs no decision. IN_REVIEW moves once, to APPROVED, REJECTED or CANCELLED.
+enum CashCountStatus {
+  BALANCED
+  IN_REVIEW
+  APPROVED
+  REJECTED
+  CANCELLED
 }

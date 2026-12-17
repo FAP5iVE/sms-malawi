@@ -99,6 +99,7 @@ export const APPROVAL_SOURCES = [
   // [P7] Cash control
   'account_transfer', // [P7-01]
   'reconciliation', // [P7-03]
+  'cash_count', // [P7-04]
 ] as const
 export type ApprovalSource = (typeof APPROVAL_SOURCES)[number]
 
@@ -550,6 +551,22 @@ export const APPROVAL_SOURCE_META: Record<ApprovalSource, ApprovalSourceMeta> = 
     blockSelfReview: true,
     href: '/finances?tab=reconciliation',
     approveHint: 'Approving locks the statement. Nothing the reconciliation counts on can be changed or reversed unless High Rank reopens it. A difference that was explained is written off to Reconciliation Differences.',
+  },
+  // [P7-04] A cash count that did not agree with the books. Approving posts the difference; neither the counter nor the witness decides.
+  cash_count: {
+    source: 'cash_count',
+    module: 'finance',
+    typeLabel: 'Cash count',
+    approve: { roles: ['admin', 'high_rank'], financeGate: 'cashCount.approve' },
+    reject:  { roles: ['admin', 'high_rank'], financeGate: 'cashCount.approve' },
+    approveLabel: 'Approve difference',
+    rejectLabel: 'Reject',
+    returnLabel: 'Return',
+    reasonRequired: true,
+    requesterCanCancel: true,
+    blockSelfReview: true,
+    href: '/finances?tab=cashbook',
+    approveHint: 'Approving posts the difference to Reconciliation Differences, so the books show what was counted in the cash box. The person who counted and the witness cannot approve it.',
   },
 }
 

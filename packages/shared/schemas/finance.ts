@@ -1207,3 +1207,44 @@ export const ReconciliationListQuerySchema = z.object({
 export const ReconciliationReadinessQuerySchema = z.object({
   periodEnd: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Use a date like 2026-11-30.'),
 })
+
+// ─────────────────────────────────────────────────────────────────────────────
+// [P7-04] Cashbook and cash counts (Part 4 §11.5; A2-MC-02).
+// ─────────────────────────────────────────────────────────────────────────────
+
+const P7DaySchema = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Choose a date.')
+  .refine((day) => !Number.isNaN(Date.parse(`${day}T00:00:00Z`)) && new Date(`${day}T00:00:00Z`).toISOString().startsWith(day), 'Choose a real date.')
+
+const periodInOrder = (value: { from: string; to: string }) => value.from <= value.to
+const PERIOD_ORDER = { message: 'The first day cannot be after the last day.', path: ['to'] }
+
+export const CashbookQuerySchema = z.object({
+  from: P7DaySchema,
+  to: P7DaySchema,
+  page: z.coerce.number().int().min(1).default(1),
+  pageSize: z.coerce.number().int().min(1).max(200).default(50),
+}).refine(periodInOrder, PERIOD_ORDER)
+export type CashbookQuery = z.infer<typeof CashbookQuerySchema>
+
+export const CashbookExportQuerySchema = z.object({ from: P7DaySchema, to: P7DaySchema }).refine(periodInOrder, PERIOD_ORDER)
+
+export const CASH_COUNT_STATUSES = ['BALANCED', 'IN_REVIEW', 'APPROVED', 'REJECTED', 'CANCELLED'] as const
+export type CashCountStatus = (typeof CASH_COUNT_STATUSES)[number]
+
+export const RecordCashCountSchema = z.object({
+  financialAccountId: z.string().trim().min(1),
+  countedAmount: z.string().trim().regex(/^\d{1,10}(\.\d{1,2})?$/, 'Enter what was counted, with at most 2 decimal places.'),
+  witnessUid: z.string().trim().min(1, 'Choose who watched the count.'),
+  varianceReason: P7ReasonSchema.optional(),
+}).strict()
+export type RecordCashCountInput = z.infer<typeof RecordCashCountSchema>
+
+export const DecideCashCountSchema = z.object({ notes: z.string().trim().max(500).optional() }).strict()
+export const CashCountReasonSchema = z.object({ reason: P7ReasonSchema }).strict()
+
+export const CashCountListQuerySchema = z.object({
+  status: z.enum(CASH_COUNT_STATUSES).optional(),
+  accountId: z.string().trim().min(1).optional(),
+  page: z.coerce.number().int().min(1).default(1),
+  pageSize: z.coerce.number().int().min(1).max(100).default(25),
+})

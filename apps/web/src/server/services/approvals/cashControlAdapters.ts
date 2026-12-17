@@ -9,14 +9,17 @@
  *   A transfer small enough to need no approval never was a request, so the hub does not list it.
  *   reconciliation     [P7-03] a bank reconciliation sent by Finance for High Rank to approve and lock
  *   Decisions go to reconciliationSignOffService, which repeats the "someone else decides" check (SoD-09) and claims the row.
+ *   cash_count         [P7-04] a cash count that did not agree with the books, waiting for High Rank
+ *   Decisions go to cashCountService. A count that agreed never was a request, so the hub does not list it.
  */
 
 import 'server-only'
-import type { AccountTransferStatus, Prisma, ReconciliationStatus } from '@prisma/client'
+import type { AccountTransferStatus, CashCountStatus, Prisma, ReconciliationStatus } from '@prisma/client'
 import { prisma } from '@/lib/prisma'
 import type { ApprovalStatus } from '@shared/constants/approvals'
 import * as transfers from '@/server/services/accountTransferService'
 import * as signOff from '@/server/services/reconciliationSignOffService'
+import * as cashCounts from '@/server/services/cashCountService'
 import type { AdapterItem, ApprovalAdapter } from './types'
 import {
   dateFilter, detailList, emptyCounts, expandStatuses, lookupNames, makeItem, money, person, shortDate, tally,
@@ -249,5 +252,109 @@ export const reconciliationAdapter: ApprovalAdapter = {
   },
   async cancel(id, actor) {
     await signOff.cancelReconciliation(id, 'Withdrawn in the Approvals inbox.', actor.uid, actor.role)
+  },
+}
+
+// ─── [P7-04] Cash count with a difference ────────────────────────────────────
+
+const CASH_COUNT_STATUS: Record<ApprovalStatus, readonly CashCountStatus[]> = {
+  PENDING: ['IN_REVIEW'],
+  APPROVED: ['APPROVED'],
+  REJECTED: ['REJECTED'],
+  CANCELLED: ['CANCELLED'],
+  EXPIRED: [],
+}
+
+function cashCountUnified(status: CashCountStatus): ApprovalStatus {
+  if (status === 'IN_REVIEW') return 'PENDING'
+  if (status === 'REJECTED' || status === 'CANCELLED') return status
+  return 'APPROVED'
+}
+
+const CASH_COUNT_PROGRESS: Partial<Record<CashCountStatus, string>> = {
+  IN_REVIEW: 'Waiting for approval',
+  APPROVED: 'Approved, difference posted',
+}
+
+const CASH_COUNT_INCLUDE = { financialAccount: { select: { displayName: true } } } satisfies Prisma.CashCountInclude
+
+type CashCountRow = Prisma.CashCountGetPayload<{ include: typeof CASH_COUNT_INCLUDE }>
+
+function loadCashCounts(where: Prisma.CashCountWhereInput, take?: number, order: 'asc' | 'desc' = 'desc'): Promise<CashCountRow[]> {
+  return prisma.cashCount.findMany({ where, include: CASH_COUNT_INCLUDE, orderBy: { countedAt: order }, ...(take ? { take } : {}) })
+}
+
+function cashCountItem(r: CashCountRow, names: Map<string, string>): AdapterItem {
+  const closed = r.status === 'REJECTED' || r.status === 'CANCELLED'
+  const decidedBy = closed ? r.closedByUid : r.approvedByUid
+  const variance = Number(r.variance)
+  const size = money(Math.abs(variance))
+  return makeItem('cash_count', {
+    sourceId: r.id,
+    title: `Cash count ${r.countNumber} — ${r.financialAccount.displayName}`,
+    summary: variance < 0 ? `${size} less in the box than the books say` : `${size} more in the box than the books say`,
+    status: cashCountUnified(r.status),
+    sourceStatus: r.status,
+    requester: person(r.countedByUid, names.get(r.countedByUid) ?? ''),
+    amount: Math.abs(variance),
+    details: detailList([
+      ['Count', r.countNumber],
+      ['Cash box', r.financialAccount.displayName],
+      ['Counted on', shortDate(r.countDate)],
+      ['Counted', money(r.countedAmount)],
+      ['Books balance', money(r.ledgerBalance)],
+      ['Difference', money(r.variance)],
+      ['Reason for the difference', r.varianceReason],
+      ['Witness', names.get(r.witnessUid)],
+      ['Progress', CASH_COUNT_PROGRESS[r.status]],
+    ]),
+    createdAt: r.countedAt,
+    decidedAt: closed ? r.closedAt : r.approvedAt,
+    decidedBy: decidedBy ? person(decidedBy, names.get(decidedBy) ?? '') : null,
+    decisionNotes: closed ? r.closedReason : r.approvalNote,
+  })
+}
+
+async function cashCountItems(rows: CashCountRow[]): Promise<AdapterItem[]> {
+  const names = await lookupNames(rows.flatMap((r) => [r.countedByUid, r.witnessUid, r.approvedByUid, r.closedByUid]))
+  return rows.map((r) => cashCountItem(r, names))
+}
+
+export const cashCountAdapter: ApprovalAdapter = {
+  source: 'cash_count',
+
+  async list(q) {
+    const statuses = expandStatuses(q.statuses, CASH_COUNT_STATUS)
+    if (statuses.length === 0) return []
+    const countedAt = dateFilter(q)
+    return cashCountItems(await loadCashCounts({
+      status: { in: statuses },
+      ...(q.requesterUid ? { countedByUid: q.requesterUid } : {}),
+      ...(countedAt ? { countedAt } : {}),
+    }, q.take, q.order))
+  },
+
+  async counts(requesterUid) {
+    const rows = await prisma.cashCount.groupBy({
+      by: ['status'],
+      where: { status: { not: 'BALANCED' }, ...(requesterUid ? { countedByUid: requesterUid } : {}) },
+      _count: { _all: true },
+    })
+    return rows.length ? tally(rows, CASH_COUNT_STATUS) : emptyCounts()
+  },
+
+  async get(id) {
+    const rows = await loadCashCounts({ id, status: { not: 'BALANCED' } }, 1)
+    return rows[0] ? (await cashCountItems([rows[0]]))[0]! : null
+  },
+
+  async approve(id, actor, input) {
+    await cashCounts.approveCashCount(id, input.notes, actor.uid, actor.role)
+  },
+  async reject(id, actor, input) {
+    await cashCounts.rejectCashCount(id, input.notes, actor.uid, actor.role)
+  },
+  async cancel(id, actor) {
+    await cashCounts.cancelCashCount(id, 'Withdrawn in the Approvals inbox.', actor.uid, actor.role)
   },
 }

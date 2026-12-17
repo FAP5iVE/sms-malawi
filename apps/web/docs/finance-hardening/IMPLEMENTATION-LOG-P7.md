@@ -2,7 +2,7 @@
 
 Branch `finance-hardening/p7-cash-control`, from `main` at `424589d`. Decisions: `DECISIONS-P7.md` (I-500 onward). Merge and switch-on notes: `runbooks/backup-and-freeze.md` §2g.
 
-Status: P7-01 and P7-02 done. P7-03 to P7-05 not started.
+Status: P7-01 to P7-04 done. P7-05 and the closing items not started.
 
 ## P7-01 Transfers and settlement (2026-12-14)
 
@@ -73,3 +73,21 @@ Verification:
 **Not run:** the integration suite (`reconciliation.itest.ts` has no sign-off cases yet; add them with the P7 closing items), `prisma validate/generate/migrate diff`, a type check against the generated client, the migration on a Neon branch, the screen in a browser, the PDF from a real database row.
 
 Remains in P7: cashbook and cash counts (P7-04), verification status in reports (P7-05), the closing items listed under P7-01 (including the sign-off integration cases and the "reconciliation overdue" notification).
+
+## P7-04 Cashbook and cash counts (2026-12-18)
+
+What was built:
+- Migrations `20270110050000_financial_source_cash_count` (enum value `CASH_COUNT`, its own migration) and `20270110060000_cash_counts` (enum `CashCountStatus`, table `cash_counts` with the arithmetic, witness, approver and close checks, one waiting count per box, and a guard trigger for edit, delete and status moves).
+- `cashbookService` (accounts, one page with running balance, the lines of a period for the download) and `cashCountService` (record, approve, reject, withdraw, list, form options). Approval posts the difference against Reconciliation Differences (5990) and is refused if the books moved since the count.
+- Routes `/api/finances/cashbook/...` (3) and `/api/finances/cash-counts/...` (7); gates `cashbook.view`, `cashCount.view`, `cashCount.record`, `cashCount.approve`; Approvals inbox source `cash_count`; archiving a box is refused while a count waits.
+- Screen: Finances, Cash & banks, Cashbook: account and period, balances at start and end, lines with balance, CSV download; and Cash counts: count the cash (witness, reason when it differs), approve, reject, withdraw.
+
+Verification:
+- Unit suite (throwaway config): **40 failed, 3537 passed** on the first run after the change. 8 of the 40 were new and are fixed (the account archive test mock lacked cash counts, and the generated endpoint inventory was stale). The other 32 are the baseline names on `main`. Tests added for the cash count service, the cashbook service, the hub adapter and the screen (24).
+- tsc: new errors are the missing-client class only (callbacks typed from the Prisma client), plus the same two patterns the adapter test already had. eslint: 0 errors on the changed and new files.
+- Security documents regenerated with the renderers in `test/security/docGen.ts` (815 endpoints, 10 new, all gated). `securityDocs` passes.
+- Local Postgres 16: both migrations apply twice. Refused as intended: wrong difference arithmetic, a difference without a reason, BALANCED with a difference, witness = counter, a negative count, inserting as APPROVED, a second waiting count for one box, editing a count, approving without a posting, rejecting without a reason, deleting, reopening a rejected one, approver = counter or witness, deleting a box that has counts. The cashbook query was run on real rows: opening balance, running balance on a later page, Malawi midnight and the exclusion of a draft.
+
+**Not run:** the integration suite (`cashCounts.itest.ts` is new and has never run; needs `TEST_DATABASE_URL`), `prisma validate/generate/migrate diff`, a type check against the generated client, the migrations on a Neon branch, the screen in a browser, the cashbook against a large real ledger (the 10,000 line limit is untested for speed).
+
+Remains in P7: verification status in reports (P7-05), the closing items listed under P7-01 (sign-off integration cases, the "reconciliation overdue" notification, the I-442 check, the payroll recovery scan).

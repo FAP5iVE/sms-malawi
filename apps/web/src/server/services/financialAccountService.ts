@@ -498,6 +498,11 @@ export async function archiveBlockers(tx: FinancialTx, row: AccountRow): Promise
   const openLines = await tx.statementLine.count({
     where: { financialAccountId: row.id, isSplit: false, matchStatus: { in: ['UNMATCHED', 'SUGGESTED'] }, import: { status: 'IMPORTED' } },
   })
+  // [P7-04] A cash count whose difference High Rank has not decided yet.
+  const counts = await tx.cashCount.findMany({
+    where: { financialAccountId: row.id, status: 'IN_REVIEW' }, select: { countNumber: true },
+  })
+  for (const count of counts) blockers.push(`Cash count ${count.countNumber} is waiting for approval. Approve, reject or withdraw it first.`)
   if (openLines > 0) {
     blockers.push(`${openLines} statement ${openLines === 1 ? 'line is' : 'lines are'} not matched yet. Match, exclude or book ${openLines === 1 ? 'it' : 'them'} first.`)
   }

@@ -8,9 +8,9 @@ Every server entry point, extracted from source by `test/security/endpointInvent
 
 | Measure | Count |
 |---|---:|
-| Express endpoints (mounted under `/api`) | 805 |
-| — mutations (non-GET) | 403 |
-| — with a role/permission gate | 715 (372 mutations) |
+| Express endpoints (mounted under `/api`) | 815 |
+| — mutations (non-GET) | 407 |
+| — with a role/permission gate | 725 (376 mutations) |
 | — signed-in only, with a declared policy | 65 |
 | — public (no identity) | 25 |
 | — declared `cron-or-admin` | 1 |
@@ -96,6 +96,10 @@ A student token passes `verifyAuth`; any mutation that is reachable without a ga
 | `budget.view` | admin, high_rank, finance | high_rank, finance | `finance.viewBudget` |
 | `budgetWindow.manage` | high_rank, finance | high_rank, finance | `finance.manageBudgetWindows` |
 | `budgetWindow.view` | high_rank, finance, academic, hr | high_rank, finance, academic, hr | `finance.viewBudget`, `procurement.createRequisition` |
+| `cashCount.approve` | admin, high_rank | high_rank | `finance.approveReconciliation` |
+| `cashCount.record` | admin, finance | finance | `finance.reconcile` |
+| `cashCount.view` | admin, high_rank, finance | high_rank, finance | `finance.reconcile`, `finance.approveReconciliation` |
+| `cashbook.view` | admin, high_rank, finance | high_rank, finance | `finance.viewLedger` |
 | `chart.manage` | admin, finance | finance | `finance.manageChartOfAccounts` |
 | `chart.view` | admin, high_rank, finance | high_rank, finance | `finance.viewLedger` |
 | `controlCentre.view` | admin, high_rank, finance | admin, high_rank, finance | `finance.viewControlCentre` |
@@ -522,6 +526,16 @@ Columns: **Client IDs** = path params plus `body` / `query` when the handler rea
 
 | M | Method | Path | Access | Declared policy | Client IDs |
 |:-:|---|---|---|---|---|
+|  | GET | `/api/finances/cash-counts` | `requireFinancePermission(cashCount.view)` |  | query |
+| ● | POST | `/api/finances/cash-counts` | `requireFinancePermission(cashCount.record)` |  | body |
+|  | GET | `/api/finances/cash-counts/:id` | `requireFinancePermission(cashCount.view)` |  | :id |
+| ● | POST | `/api/finances/cash-counts/:id/approve` | `requireFinancePermission(cashCount.approve)` |  | :id, body |
+| ● | POST | `/api/finances/cash-counts/:id/cancel` | `requireFinancePermission(cashCount.record)` |  | :id, body |
+| ● | POST | `/api/finances/cash-counts/:id/reject` | `requireFinancePermission(cashCount.approve)` |  | :id, body |
+|  | GET | `/api/finances/cash-counts/options` | `requireFinancePermission(cashCount.record)` |  | — |
+|  | GET | `/api/finances/cashbook/:accountId` | `requireFinancePermission(cashbook.view)` |  | :accountId, query |
+|  | GET | `/api/finances/cashbook/:accountId/export` | `requireFinancePermission(cashbook.view)` |  | :accountId, query |
+|  | GET | `/api/finances/cashbook/accounts` | `requireFinancePermission(cashbook.view)` |  | — |
 |  | GET | `/api/finances/reconciliation/accounts` | `requireFinancePermission(statement.view)` |  | — |
 |  | GET | `/api/finances/reconciliation/accounts/:id/movements` | `requireFinancePermission(statement.view)` |  | :id, query |
 |  | GET | `/api/finances/reconciliation/imports` | `requireFinancePermission(statement.view)` |  | query |
