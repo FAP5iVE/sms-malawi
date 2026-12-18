@@ -36,6 +36,7 @@ import * as settingsService from '@/server/services/settingsService'
 import * as hrService from '@/server/services/hrService'
 import { runPostingRecovery } from '@/server/services/postingRecoveryService'
 import { runIntegrityMonitor } from '@/server/services/integrityMonitorService'
+import { reconciliationOverdueJob } from '@/server/jobs/reconciliationOverdueJob' // [P7]
 import { SETTING_KEYS } from '@shared/types/settings'
 import * as Sentry from '@sentry/nextjs'
 import { ensureUpcomingPeriods } from '@/server/services/financialPeriodService'
@@ -91,6 +92,7 @@ export async function GET() {
         await runTask('posting-recovery', () => runPostingRecovery()),
         // [P1-13] Nightly integrity checks (after recovery, so what could be posted is). Lists problems; repairs none.
         await runTask('integrity-monitor', () => runIntegrityMonitor()),
+        await runTask('reconciliation-overdue', () => reconciliationOverdueJob()), // [P7]
         await runTask('risk-detection', () => runRiskAssessmentJob(academicTerm, academicYear)),
         // Leave: staff whose approved leave has ended go back to ACTIVE (and
         // those whose leave starts today go ON_LEAVE); on 1 January this also

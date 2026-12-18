@@ -171,6 +171,77 @@ After the merge:
   keeps working against the new schema, except that an invoice created by the old code does not move the counter by itself (the trigger does, for numbers
   in the `INV-YYYY-n` format).
 
+## 2g. Merging P7-01 (`20270110000000_financial_source_account_transfer`, `20270110010000_account_transfers`)
+
+Both are additive and safe to run twice. The first only adds `ACCOUNT_TRANSFER` to an enum and has to stay its own migration. The second adds two enums, the table
+`account_transfers` and a guard trigger. No existing row is touched, and the previous application version never reads the new table.
+
+Before the merge: the integration suite has passed on the test branch, including `accountTransfers.itest.ts` (written, never run), and the rolled-back trial (§2) has been done.
+
+Switching "Cash control" on (`finance.v2.reconciliation`, a separate step, not part of the merge). It does nothing unless `finance.v2.accountsRegistry` is on as well.
+**Do not switch it on until Phase P7 is complete** (statements, reconciliation, cashbook).
+- **Create a cheque clearing account first** (Settings → Finance → Payment accounts: category Clearing, method Cheque, the receiving uses). From the moment the switch is on,
+  a cheque can only be received into a clearing account, so with none a cheque receipt cannot be recorded.
+- Give the Transfers use to every account money moves between (bank, wallets, cash boxes, the cheque clearing account).
+- Set each wallet's settlement account, delay in days and expected charge; the "Settle to" shortcut reads them.
+- `finance.transfer.approvalThreshold` is 0: every transfer waits for High Rank.
+
+After the merge: `_prisma_migrations` shows both with `finished_at` set, and `SELECT count(*) FROM account_transfers` is 0.
+
+### 2g (continued). Merging P7-02 (`20270110020000_financial_source_reconciliation`, `20270110030000_statement_imports`)
+
+Both are additive and safe to run twice. The first only adds `RECONCILIATION` to an enum and has to stay its own migration. The second adds five enums, the column `financial_accounts.statementMapping` (empty), four tables and three guard triggers.
+No existing row is touched, and the previous application version never reads the new tables or column.
+
+Before the merge: `reconciliation.itest.ts` has passed on the test branch (written, never run), and the rolled-back trial (§2) has been done.
+
+When cash control is switched on (after all of Phase P7):
+- Statements are imported per bank or mobile money account; the first import of an account asks for the column choice, then remembers it.
+- `reconciliation.matchDateWindowDays` is 3 (days either side of a statement line within which a single movement of the same amount is matched by itself).
+- An account with a statement line not yet matched cannot be archived.
+
+After the merge: `_prisma_migrations` shows both with `finished_at` set, and `SELECT count(*) FROM statement_imports` is 0.
+
+### 2g (continued). Merging P7-03 (`20270110040000_reconciliation_signoff`)
+
+Additive and safe to run twice. Adds one enum, the table `reconciliations`, one function and the lock triggers on `statement_lines`, `reconciliation_matches`, `reconciliation_adjustments`, `statement_imports` and `financial_transactions`. It also replaces two existing guard functions (`statement_lines_guard`, `statement_imports_guard`) with versions that do the same plus one more refusal.
+No existing row is touched. The previous application version never creates a reconciliation, so the new triggers never fire for it (nothing is locked until a reconciliation is approved).
+
+Before the merge: the rolled-back trial (§2) has been done, and `reconciliation.itest.ts` has passed on the test branch.
+
+When cash control is switched on:
+- Finance sends each statement for approval; a different High Rank person approves, which locks it.
+- A locked statement and the movements it counts cannot be changed or reversed until High Rank reopens it with a reason.
+- Reconciliations show in the Approvals inbox.
+
+After the merge: `_prisma_migrations` shows it with `finished_at` set, and `SELECT count(*) FROM reconciliations` is 0.
+
+### 2g (continued). Merging P7-04 (`20270110050000_financial_source_cash_count`, `20270110060000_cash_counts`)
+
+Both are additive and safe to run twice. The first only adds `CASH_COUNT` to an enum and has to stay its own migration. The second adds one enum, the table `cash_counts` and a guard trigger.
+No existing row is touched, and the previous application version never reads the new table.
+
+Before the merge: the rolled-back trial (§2) has been done, and `cashCounts.itest.ts` has passed on the test branch (written, never run).
+
+When cash control is switched on:
+- Finance counts a cash box with a witness. A count that differs from the books waits for High Rank, who may not be the counter or the witness; approving posts the difference to Reconciliation Differences.
+- A cash box with a count waiting cannot be archived.
+- Every cash box needs a custodian before it can go live (unchanged).
+
+After the merge: `_prisma_migrations` shows both with `finished_at` set, and `SELECT count(*) FROM cash_counts` is 0.
+
+### 2g (continued). Merging P7-05 (`20270110070000_payment_dispute`)
+
+Additive and safe to run twice. It adds three empty columns to `payments`, a check that a DISPUTED payment has a reason, a time and a person (added NOT VALID, so it cannot fail on old rows), and a small index. No existing row is touched, and the previous application version ignores the new columns.
+
+Before the merge: the rolled-back trial (§2) has been done, and `paymentVerification.itest.ts` has passed on the test branch (written, never run).
+
+When cash control is switched on:
+- Finance can mark a recorded payment as disputed (with a reason) and clear it later. The payment keeps paying the invoice. Families do not see the dispute.
+- New receipts carry a line saying the receipt records the payment and is not proof the bank has settled it.
+
+After the merge: `_prisma_migrations` shows it with `finished_at` set, and `SELECT count(*) FROM payments WHERE "verificationStatus" = 'DISPUTED'` is 0.
+
 ## 3. Rolling a migration back
 
 Because migrations are additive, the first response to a problem is **to switch the module's flag off**

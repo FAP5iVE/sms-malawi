@@ -458,7 +458,7 @@ export const METHODS_BY_FINANCIAL_CATEGORY: Record<(typeof FINANCIAL_ACCOUNT_CAT
   BANK:         ['BANK_TRANSFER', 'CHEQUE', 'POS_CARD'],
   MOBILE_MONEY: ['MOBILE_MONEY', 'AIRTEL_MONEY', 'TNM_MPAMBA'],
   CASH:         ['CASH'],
-  CLEARING:     ['BANK_TRANSFER', 'POS_CARD', 'MOBILE_MONEY', 'AIRTEL_MONEY', 'TNM_MPAMBA'],
+  CLEARING:     ['BANK_TRANSFER', 'CHEQUE', 'POS_CARD', 'MOBILE_MONEY', 'AIRTEL_MONEY', 'TNM_MPAMBA'], // [P7-01] cheques in clearing (OQ-13)
 }
 
 /** Uses that send money OUT of the account; the rest bring money in. */
@@ -1036,3 +1036,220 @@ export const FineDeductionConsentListQuerySchema = z.object({
   status: z.enum(['REQUESTED', 'APPROVED', 'REVOKED', 'USED']).optional(),
 })
 
+// ─────────────────────────────────────────────────────────────────────────────
+// [P7] Cash control: transfers between payment accounts (P7-01; Part 3 §13, PR-26)
+// ─────────────────────────────────────────────────────────────────────────────
+
+export const ACCOUNT_TRANSFER_KINDS = ['SETTLEMENT', 'CASH_DEPOSIT', 'CASH_WITHDRAWAL', 'FUNDING', 'CHEQUE_CLEARING'] as const
+export type AccountTransferKind = (typeof ACCOUNT_TRANSFER_KINDS)[number]
+
+export const ACCOUNT_TRANSFER_STATUSES = [
+  'DRAFT', 'PENDING_APPROVAL', 'APPROVED', 'IN_TRANSIT', 'COMPLETED', 'REJECTED', 'CANCELLED', 'REVERSED',
+] as const
+export type AccountTransferStatus = (typeof ACCOUNT_TRANSFER_STATUSES)[number]
+
+/** A fee: zero or more, at most 2 decimal places. */
+const P7FeeSchema = z.string().trim().regex(/^\d{1,10}(\.\d{1,2})?$/, 'Enter a fee with at most 2 decimal places.')
+const P7ReferenceSchema = z.string().trim().max(100).optional()
+const P7ReasonSchema = z.string().trim().min(3, 'Give a reason of at least 3 characters.').max(500)
+
+export const CreateAccountTransferSchema = z.object({
+  fromAccountId: z.string().min(1, 'Choose the account the money leaves.'),
+  toAccountId: z.string().min(1, 'Choose the account the money goes to.'),
+  amountSent: P5AmountSchema,
+  expectedFeeAmount: P7FeeSchema.optional(),
+  inTransit: z.boolean().default(false),
+  sentReference: P7ReferenceSchema,
+  note: z.string().trim().max(500).optional(),
+}).strict()
+export type CreateAccountTransferInput = z.infer<typeof CreateAccountTransferSchema>
+
+/** Money has left the source account. A transfer that arrives at once also says what arrived. */
+export const SendAccountTransferSchema = z.object({
+  sentDate: P5DaySchema,
+  sentReference: P7ReferenceSchema,
+  amountReceived: P5AmountSchema.optional(),
+  receivedReference: P7ReferenceSchema,
+}).strict()
+export type SendAccountTransferInput = z.infer<typeof SendAccountTransferSchema>
+
+export const ReceiveAccountTransferSchema = z.object({
+  receivedDate: P5DaySchema,
+  amountReceived: P5AmountSchema,
+  receivedReference: P7ReferenceSchema,
+}).strict()
+export type ReceiveAccountTransferInput = z.infer<typeof ReceiveAccountTransferSchema>
+
+export const DecideAccountTransferSchema = z.object({ notes: z.string().trim().max(500).optional() }).strict()
+export const AccountTransferReasonSchema = z.object({ reason: P7ReasonSchema }).strict()
+
+export const AccountTransferListQuerySchema = z.object({
+  status: z.enum(ACCOUNT_TRANSFER_STATUSES).optional(),
+  accountId: z.string().min(1).optional(),
+  page: z.coerce.number().int().min(1).default(1),
+  pageSize: z.coerce.number().int().min(1).max(100).default(25),
+})
+
+// ─────────────────────────────────────────────────────────────────────────────
+// [P7] Cash control: statement import and matching (P7-02; Part 4 §11.2 and §11.3, Part 3 §13)
+// ─────────────────────────────────────────────────────────────────────────────
+
+export const STATEMENT_LINE_STATUSES = ['UNMATCHED', 'SUGGESTED', 'MATCHED', 'EXCLUDED', 'ADJUSTED'] as const
+export type StatementLineStatus = (typeof STATEMENT_LINE_STATUSES)[number]
+
+export const RECONCILIATION_ADJUSTMENT_KINDS = ['BANK_CHARGE', 'UNIDENTIFIED_RECEIPT'] as const
+export type ReconciliationAdjustmentKind = (typeof RECONCILIATION_ADJUSTMENT_KINDS)[number]
+
+export const STATEMENT_DATE_ORDERS = ['DMY', 'MDY', 'YMD'] as const
+export type StatementDateOrder = (typeof STATEMENT_DATE_ORDERS)[number]
+
+/** The column headings of a statement, by what each one holds. Saved per account. */
+const P7ColumnSchema = z.string().trim().min(1).max(100)
+export const StatementColumnMappingSchema = z.object({
+  date: P7ColumnSchema,
+  description: P7ColumnSchema,
+  reference: P7ColumnSchema.optional(),
+  moneyIn: P7ColumnSchema.optional(),
+  moneyOut: P7ColumnSchema.optional(),
+  amount: P7ColumnSchema.optional(),
+  balance: P7ColumnSchema.optional(),
+  dateOrder: z.enum(STATEMENT_DATE_ORDERS),
+}).strict().superRefine((mapping, ctx) => {
+  const separate = Boolean(mapping.moneyIn) && Boolean(mapping.moneyOut)
+  const single = Boolean(mapping.amount)
+  if (single ? Boolean(mapping.moneyIn || mapping.moneyOut) : !separate) {
+    ctx.addIssue({ code: 'custom', path: ['amount'], message: 'Choose one amount column, or both a money in and a money out column.' })
+  }
+})
+export type StatementColumnMapping = z.infer<typeof StatementColumnMappingSchema>
+
+/** A balance as printed on a statement: it can be below zero. */
+const P7BalanceSchema = z.string().trim().regex(/^-?\d{1,10}(\.\d{1,2})?$/, 'Enter a balance with at most 2 decimal places.')
+
+export const StatementPreviewSchema = z.object({ financialAccountId: z.string().min(1, 'Choose the account.') }).strict()
+
+/** The fields that travel with the file (multipart), so the column mapping arrives as JSON text. */
+export const StatementImportSchema = z.object({
+  financialAccountId: z.string().min(1, 'Choose the account.'),
+  periodStart: P5DaySchema,
+  periodEnd: P5DaySchema,
+  openingBalance: P7BalanceSchema,
+  closingBalance: P7BalanceSchema,
+  mapping: z.preprocess((value) => {
+    if (typeof value !== 'string') return value
+    try { return JSON.parse(value) as unknown } catch { return value }
+  }, StatementColumnMappingSchema),
+}).strict().refine((input) => input.periodStart <= input.periodEnd, {
+  path: ['periodEnd'], message: 'The period must end on or after the day it starts.',
+})
+export type StatementImportInput = z.infer<typeof StatementImportSchema>
+
+export const MatchStatementLineSchema = z.object({
+  items: z.array(z.object({ transactionId: z.string().min(1), amount: P5AmountSchema }).strict()).min(1).max(50),
+}).strict()
+export type MatchStatementLineInput = z.infer<typeof MatchStatementLineSchema>
+
+export const SplitStatementLineSchema = z.object({
+  parts: z.array(z.object({ amount: P5AmountSchema, note: z.string().trim().max(200).optional() }).strict()).min(2).max(20),
+}).strict()
+export type SplitStatementLineInput = z.infer<typeof SplitStatementLineSchema>
+
+export const StatementReasonSchema = z.object({ reason: P7ReasonSchema }).strict()
+
+export const AdjustStatementLineSchema = z.object({
+  kind: z.enum(RECONCILIATION_ADJUSTMENT_KINDS),
+  reason: P7ReasonSchema,
+}).strict()
+export type AdjustStatementLineInput = z.infer<typeof AdjustStatementLineSchema>
+
+export const StatementImportListQuerySchema = z.object({
+  accountId: z.string().min(1).optional(),
+  page: z.coerce.number().int().min(1).default(1),
+  pageSize: z.coerce.number().int().min(1).max(100).default(25),
+})
+
+export const StatementLineListQuerySchema = z.object({
+  status: z.enum(STATEMENT_LINE_STATUSES).optional(),
+  page: z.coerce.number().int().min(1).default(1),
+  pageSize: z.coerce.number().int().min(1).max(200).default(50),
+})
+
+/** Recorded movements on an account that no statement line accounts for yet. */
+export const UnmatchedMovementQuerySchema = z.object({
+  search: z.string().trim().max(100).optional(),
+  direction: z.enum(['IN', 'OUT']).optional(),
+  page: z.coerce.number().int().min(1).default(1),
+  pageSize: z.coerce.number().int().min(1).max(100).default(25),
+})
+
+// [P7-03] Reconciliation sign-off (SM-17). Finance sends a statement for review, High Rank approves (which locks it).
+export const RECONCILIATION_STATUSES = ['DRAFT', 'IN_REVIEW', 'APPROVED', 'LOCKED', 'REJECTED', 'CANCELLED', 'REOPENED'] as const
+export type ReconciliationStatus = (typeof RECONCILIATION_STATUSES)[number]
+
+/** A difference left after every line is dealt with is written off only with a reason (PR-30). */
+export const SendReconciliationSchema = z.object({
+  statementImportId: z.string().min(1),
+  differenceReason: P7ReasonSchema.optional(),
+}).strict()
+export type SendReconciliationInput = z.infer<typeof SendReconciliationSchema>
+
+export const DecideReconciliationSchema = z.object({ notes: z.string().trim().max(500).optional() }).strict()
+export const ReconciliationReasonSchema = z.object({ reason: P7ReasonSchema }).strict()
+
+export const ReconciliationListQuerySchema = z.object({
+  status: z.enum(RECONCILIATION_STATUSES).optional(),
+  accountId: z.string().min(1).optional(),
+  page: z.coerce.number().int().min(1).default(1),
+  pageSize: z.coerce.number().int().min(1).max(100).default(25),
+})
+
+/** Which accounts are reconciled up to a day (the period close checklist reads this). */
+export const ReconciliationReadinessQuerySchema = z.object({
+  periodEnd: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Use a date like 2026-11-30.'),
+})
+
+// ─────────────────────────────────────────────────────────────────────────────
+// [P7-04] Cashbook and cash counts (Part 4 §11.5; A2-MC-02).
+// ─────────────────────────────────────────────────────────────────────────────
+
+const P7DaySchema = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Choose a date.')
+  .refine((day) => !Number.isNaN(Date.parse(`${day}T00:00:00Z`)) && new Date(`${day}T00:00:00Z`).toISOString().startsWith(day), 'Choose a real date.')
+
+const periodInOrder = (value: { from: string; to: string }) => value.from <= value.to
+const PERIOD_ORDER = { message: 'The first day cannot be after the last day.', path: ['to'] }
+
+export const CashbookQuerySchema = z.object({
+  from: P7DaySchema,
+  to: P7DaySchema,
+  page: z.coerce.number().int().min(1).default(1),
+  pageSize: z.coerce.number().int().min(1).max(200).default(50),
+}).refine(periodInOrder, PERIOD_ORDER)
+export type CashbookQuery = z.infer<typeof CashbookQuerySchema>
+
+export const CashbookExportQuerySchema = z.object({ from: P7DaySchema, to: P7DaySchema }).refine(periodInOrder, PERIOD_ORDER)
+
+export const CASH_COUNT_STATUSES = ['BALANCED', 'IN_REVIEW', 'APPROVED', 'REJECTED', 'CANCELLED'] as const
+export type CashCountStatus = (typeof CASH_COUNT_STATUSES)[number]
+
+export const RecordCashCountSchema = z.object({
+  financialAccountId: z.string().trim().min(1),
+  countedAmount: z.string().trim().regex(/^\d{1,10}(\.\d{1,2})?$/, 'Enter what was counted, with at most 2 decimal places.'),
+  witnessUid: z.string().trim().min(1, 'Choose who watched the count.'),
+  varianceReason: P7ReasonSchema.optional(),
+}).strict()
+export type RecordCashCountInput = z.infer<typeof RecordCashCountSchema>
+
+export const DecideCashCountSchema = z.object({ notes: z.string().trim().max(500).optional() }).strict()
+export const CashCountReasonSchema = z.object({ reason: P7ReasonSchema }).strict()
+
+export const CashCountListQuerySchema = z.object({
+  status: z.enum(CASH_COUNT_STATUSES).optional(),
+  accountId: z.string().trim().min(1).optional(),
+  page: z.coerce.number().int().min(1).default(1),
+  pageSize: z.coerce.number().int().min(1).max(100).default(25),
+})
+
+// [P7-05] Payment verification: a dispute needs a reason; clearing one says why it was cleared. The report covers days of payment.
+export const PaymentDisputeSchema = z.object({ reason: P7ReasonSchema }).strict()
+export const PaymentVerificationReportQuerySchema = z.object({ from: P7DaySchema, to: P7DaySchema }).refine(periodInOrder, PERIOD_ORDER)
+export type PaymentVerificationReportQuery = z.infer<typeof PaymentVerificationReportQuerySchema>

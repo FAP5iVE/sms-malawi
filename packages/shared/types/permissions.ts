@@ -1913,6 +1913,28 @@ export const FINANCE_GATES = {
   'fineDeduction.revoke':        { permissions: ['finance.receiveLibraryFine', 'hr.approveLoan'], before: anyOf('finance.receiveLibraryFine', 'hr.approveLoan') },
   // A rollback is asked for by Finance and decided by High Rank. `payroll.rollback` (existing) stays the request.
   'payroll.rollbackDecide':      { permissions: ['finance.rollbackPayroll', 'finance.approveRollback'], before: anyOf('finance.rollbackPayroll') },
+
+  // [P7] Cash control. New rows are appended here, one block. Finance moves and records money; High Rank approves.
+  // Transfers between payment accounts: the person who starts one cannot approve it (SoD-10, checked in the service).
+  'transfer.view':    { permissions: ['finance.manageTransfers', 'finance.approveTransfers'], before: roles('admin', 'high_rank', 'finance') },
+  'transfer.manage':  { permissions: ['finance.manageTransfers'], before: roles('admin', 'finance') },
+  'transfer.approve': { permissions: ['finance.approveTransfers'], before: roles('admin', 'high_rank') },
+  // [P7-02] Statements and matching. High Rank can read them to sign a reconciliation off; only Finance imports and matches.
+  'statement.view':   { permissions: ['finance.importStatements', 'finance.reconcile', 'finance.approveReconciliation'], before: roles('admin', 'high_rank', 'finance') },
+  'statement.import': { permissions: ['finance.importStatements'], before: roles('admin', 'finance') },
+  'statement.match':  { permissions: ['finance.reconcile'], before: roles('admin', 'finance') },
+  // [P7-03] Sign-off. Finance sends a reconciliation for review; High Rank approves it, which locks the statement.
+  'reconciliation.view':    { permissions: ['finance.reconcile', 'finance.approveReconciliation'], before: roles('admin', 'high_rank', 'finance') },
+  'reconciliation.prepare': { permissions: ['finance.reconcile'], before: roles('admin', 'finance') },
+  'reconciliation.approve': { permissions: ['finance.approveReconciliation'], before: roles('admin', 'high_rank') },
+  // [P7-04] Cashbook (reading the ledger of one payment account) and cash counts. Finance counts; High Rank decides a variance.
+  'cashbook.view':     { permissions: ['finance.viewLedger'], before: roles('admin', 'high_rank', 'finance') },
+  'cashCount.view':    { permissions: ['finance.reconcile', 'finance.approveReconciliation'], before: roles('admin', 'high_rank', 'finance') },
+  'cashCount.record':  { permissions: ['finance.reconcile'], before: roles('admin', 'finance') },
+  'cashCount.approve': { permissions: ['finance.approveReconciliation'], before: roles('admin', 'high_rank') },
+  // [P7-05] Payment verification: who sees what is recorded, verified and disputed, and who raises or clears a dispute.
+  'paymentVerification.view':    { permissions: ['finance.reconcile', 'finance.approveReconciliation'], before: roles('admin', 'high_rank', 'finance') },
+  'paymentVerification.dispute': { permissions: ['finance.reconcile'], before: roles('admin', 'finance') },
 } as const satisfies Record<string, FinanceGateRule>
 
 export type FinanceGate = keyof typeof FINANCE_GATES

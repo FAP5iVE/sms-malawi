@@ -29,7 +29,7 @@ vi.mock('@/lib/storage', () => ({ uploadFile: vi.fn(), FILE_PREFIX: { RECEIPT: '
 
 import { ensureReceiptV2, receiptNumberFor } from '../receiptV2Service'
 import { formatReceiptNumber, legacyReceiptNumber, receiptAccountLabel } from '@/lib/receiptNumber'
-import { buildReceiptPdf } from '../receiptService'
+import { buildReceiptPdf, RECEIPT_RECORDED_NOTE } from '../receiptService'
 import type { PdfBranding } from '@/server/services/pdfBranding'
 
 describe('receipt number helpers', () => {
@@ -141,6 +141,13 @@ describe('buildReceiptPdf', () => {
   it('draws a receipt with the account line', () => {
     const pdf = buildReceiptPdf(branding, { ...ctx, accountLabel: 'Standard Bank ••••1234' }, 'RCT-2026-000009')
     expect(pdf.subarray(0, 5).toString()).toBe('%PDF-')
+  })
+  it('says on the receipt that it records the payment and does not prove the bank has settled it (P7-05)', () => {
+    // The fonts are embedded with glyph codes, so the sentence cannot be read back from the bytes. A receipt drawn by hand
+    // (pdftotext, one page) showed it centred under the title. Here: the words are the agreed ones, and the receipt is still one page.
+    expect(RECEIPT_RECORDED_NOTE).toBe('Payment recorded by the school. This receipt is not proof that the bank or mobile money provider has settled it.')
+    const pdf = buildReceiptPdf(branding, ctx, 'RCT-2026-000009').toString('latin1')
+    expect(pdf.match(/\/Type\s*\/Page\b/g)).toHaveLength(1)
   })
   it('draws a reversed receipt, which differs from the original', () => {
     const plain = buildReceiptPdf(branding, ctx, 'RCT-2026-000009')

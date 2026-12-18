@@ -8,9 +8,9 @@ Every server entry point, extracted from source by `test/security/endpointInvent
 
 | Measure | Count |
 |---|---:|
-| Express endpoints (mounted under `/api`) | 766 |
-| — mutations (non-GET) | 380 |
-| — with a role/permission gate | 676 (349 mutations) |
+| Express endpoints (mounted under `/api`) | 817 |
+| — mutations (non-GET) | 408 |
+| — with a role/permission gate | 727 (377 mutations) |
 | — signed-in only, with a declared policy | 65 |
 | — public (no identity) | 25 |
 | — declared `cron-or-admin` | 1 |
@@ -96,6 +96,10 @@ A student token passes `verifyAuth`; any mutation that is reachable without a ga
 | `budget.view` | admin, high_rank, finance | high_rank, finance | `finance.viewBudget` |
 | `budgetWindow.manage` | high_rank, finance | high_rank, finance | `finance.manageBudgetWindows` |
 | `budgetWindow.view` | high_rank, finance, academic, hr | high_rank, finance, academic, hr | `finance.viewBudget`, `procurement.createRequisition` |
+| `cashCount.approve` | admin, high_rank | high_rank | `finance.approveReconciliation` |
+| `cashCount.record` | admin, finance | finance | `finance.reconcile` |
+| `cashCount.view` | admin, high_rank, finance | high_rank, finance | `finance.reconcile`, `finance.approveReconciliation` |
+| `cashbook.view` | admin, high_rank, finance | high_rank, finance | `finance.viewLedger` |
 | `chart.manage` | admin, finance | finance | `finance.manageChartOfAccounts` |
 | `chart.view` | admin, high_rank, finance | high_rank, finance | `finance.viewLedger` |
 | `controlCentre.view` | admin, high_rank, finance | admin, high_rank, finance | `finance.viewControlCentre` |
@@ -168,6 +172,8 @@ A student token passes `verifyAuth`; any mutation that is reachable without a ga
 | `payment.record` | admin, finance | finance | `finance.recordPayment` |
 | `paymentReversal.approve` | admin, high_rank | high_rank | `finance.approveReversal` |
 | `paymentReversal.request` | admin, high_rank, finance | high_rank, finance | `finance.reversePayment` |
+| `paymentVerification.dispute` | admin, finance | finance | `finance.reconcile` |
+| `paymentVerification.view` | admin, high_rank, finance | high_rank, finance | `finance.reconcile`, `finance.approveReconciliation` |
 | `payroll.approve` | high_rank | high_rank | `finance.approvePayroll` |
 | `payroll.confirmDisbursement` | high_rank, finance | high_rank, finance | `finance.confirmDisbursement` |
 | `payroll.disburse` | finance | finance | `finance.disbursePayroll` |
@@ -180,6 +186,9 @@ A student token passes `verifyAuth`; any mutation that is reachable without a ga
 | `period.generate` | admin, high_rank, finance | high_rank, finance | `finance.manageChartOfAccounts`, `finance.closePeriod` |
 | `period.view` | admin, high_rank, finance | high_rank, finance | `finance.viewLedger` |
 | `receipt.view` | admin, high_rank, finance, student | high_rank, finance, student (own) | `finance.viewPayments` |
+| `reconciliation.approve` | admin, high_rank | high_rank | `finance.approveReconciliation` |
+| `reconciliation.prepare` | admin, finance | finance | `finance.reconcile` |
+| `reconciliation.view` | admin, high_rank, finance | high_rank, finance | `finance.reconcile`, `finance.approveReconciliation` |
 | `refund.approve` | admin, high_rank | high_rank | `finance.approveRefund` |
 | `refund.pay` | admin, finance | finance | `finance.payRefund` |
 | `refund.request` | admin, finance | finance | `finance.manageRefunds` |
@@ -196,10 +205,16 @@ A student token passes `verifyAuth`; any mutation that is reachable without a ga
 | `sponsorRefund.pay` | admin, finance | finance | `finance.payRefund` |
 | `sponsorRefund.request` | admin, finance | finance | `finance.manageRefunds` |
 | `sponsorRefund.view` | admin, high_rank, finance | high_rank, finance | `finance.manageRefunds`, `finance.approveRefund`, `finance.payRefund` |
+| `statement.import` | admin, finance | finance | `finance.importStatements` |
+| `statement.match` | admin, finance | finance | `finance.reconcile` |
+| `statement.view` | admin, high_rank, finance | high_rank, finance | `finance.importStatements`, `finance.reconcile`, `finance.approveReconciliation` |
 | `statutory.pay` | finance | finance | `finance.manageStatutory` |
 | `statutory.view` | high_rank, finance, hr | high_rank, finance, hr | `finance.viewPayrollRuns` |
 | `summary.view` | admin, high_rank, finance | admin, high_rank, finance | `finance.viewSummary` |
 | `supplierInvoice.view` | admin, high_rank, finance | finance | `finance.manageSupplierInvoices` |
+| `transfer.approve` | admin, high_rank | high_rank | `finance.approveTransfers` |
+| `transfer.manage` | admin, finance | finance | `finance.manageTransfers` |
+| `transfer.view` | admin, high_rank, finance | high_rank, finance | `finance.manageTransfers`, `finance.approveTransfers` |
 
 ## Express endpoints
 
@@ -508,6 +523,62 @@ Columns: **Client IDs** = path params plus `body` / `query` when the handler rea
 | ● | POST | `/api/finance-ledger/mappings/proposals/:id/decision` | `requireFinancePermission(mapping.decide)` |  | :id, body |
 |  | GET | `/api/finance-ledger/periods` | `requireFinancePermission(period.view)` |  | — |
 | ● | POST | `/api/finance-ledger/periods/generate` | `requireFinancePermission(period.generate)` |  | body |
+
+### financeReconciliation
+
+| M | Method | Path | Access | Declared policy | Client IDs |
+|:-:|---|---|---|---|---|
+|  | GET | `/api/finances/cash-counts` | `requireFinancePermission(cashCount.view)` |  | query |
+| ● | POST | `/api/finances/cash-counts` | `requireFinancePermission(cashCount.record)` |  | body |
+|  | GET | `/api/finances/cash-counts/:id` | `requireFinancePermission(cashCount.view)` |  | :id |
+| ● | POST | `/api/finances/cash-counts/:id/approve` | `requireFinancePermission(cashCount.approve)` |  | :id, body |
+| ● | POST | `/api/finances/cash-counts/:id/cancel` | `requireFinancePermission(cashCount.record)` |  | :id, body |
+| ● | POST | `/api/finances/cash-counts/:id/reject` | `requireFinancePermission(cashCount.approve)` |  | :id, body |
+|  | GET | `/api/finances/cash-counts/options` | `requireFinancePermission(cashCount.record)` |  | — |
+|  | GET | `/api/finances/cashbook/:accountId` | `requireFinancePermission(cashbook.view)` |  | :accountId, query |
+|  | GET | `/api/finances/cashbook/:accountId/export` | `requireFinancePermission(cashbook.view)` |  | :accountId, query |
+|  | GET | `/api/finances/cashbook/accounts` | `requireFinancePermission(cashbook.view)` |  | — |
+|  | GET | `/api/finances/payment-verification` | `requireFinancePermission(paymentVerification.view)` |  | query |
+| ● | POST | `/api/finances/payments/:id/${name}` | `requireFinancePermission(paymentVerification.dispute)` |  | :id, body |
+|  | GET | `/api/finances/reconciliation/accounts` | `requireFinancePermission(statement.view)` |  | — |
+|  | GET | `/api/finances/reconciliation/accounts/:id/movements` | `requireFinancePermission(statement.view)` |  | :id, query |
+|  | GET | `/api/finances/reconciliation/imports` | `requireFinancePermission(statement.view)` |  | query |
+| ● | POST | `/api/finances/reconciliation/imports` | `requireFinancePermission(statement.import)` |  | body |
+|  | GET | `/api/finances/reconciliation/imports/:id` | `requireFinancePermission(statement.view)` |  | :id |
+|  | GET | `/api/finances/reconciliation/imports/:id/lines` | `requireFinancePermission(statement.view)` |  | :id, query |
+| ● | POST | `/api/finances/reconciliation/imports/:id/rematch` | `requireFinancePermission(statement.match)` |  | :id |
+| ● | POST | `/api/finances/reconciliation/imports/:id/remove` | `requireFinancePermission(statement.import)` |  | :id, body |
+|  | GET | `/api/finances/reconciliation/imports/:id/sign-off` | `requireFinancePermission(statement.view)` |  | :id |
+|  | GET | `/api/finances/reconciliation/imports/:id/summary` | `requireFinancePermission(statement.view)` |  | :id |
+| ● | POST | `/api/finances/reconciliation/imports/preview` | `requireFinancePermission(statement.import)` |  | body |
+| ● | POST | `/api/finances/reconciliation/lines/:id/adjust` | `requireFinancePermission(statement.match)` |  | :id, body |
+| ● | POST | `/api/finances/reconciliation/lines/:id/exclude` | `requireFinancePermission(statement.match)` |  | :id, body |
+| ● | POST | `/api/finances/reconciliation/lines/:id/match` | `requireFinancePermission(statement.match)` |  | :id, body |
+| ● | POST | `/api/finances/reconciliation/lines/:id/restore` | `requireFinancePermission(statement.match)` |  | :id |
+| ● | POST | `/api/finances/reconciliation/lines/:id/split` | `requireFinancePermission(statement.match)` |  | :id, body |
+|  | GET | `/api/finances/reconciliation/lines/:id/suggestions` | `requireFinancePermission(statement.view)` |  | :id |
+| ● | POST | `/api/finances/reconciliation/lines/:id/undo-adjustment` | `requireFinancePermission(statement.match)` |  | :id, body |
+| ● | POST | `/api/finances/reconciliation/lines/:id/unmatch` | `requireFinancePermission(statement.match)` |  | :id |
+|  | GET | `/api/finances/reconciliations` | `requireFinancePermission(reconciliation.view)` |  | query |
+| ● | POST | `/api/finances/reconciliations` | `requireFinancePermission(reconciliation.prepare)` |  | body |
+|  | GET | `/api/finances/reconciliations/:id` | `requireFinancePermission(reconciliation.view)` |  | :id |
+| ● | POST | `/api/finances/reconciliations/:id/approve` | `requireFinancePermission(reconciliation.approve)` |  | :id, body |
+| ● | POST | `/api/finances/reconciliations/:id/cancel` | `requireFinancePermission(reconciliation.prepare)` |  | :id, body |
+|  | GET | `/api/finances/reconciliations/:id/pdf` | `requireFinancePermission(reconciliation.view)` |  | :id |
+| ● | POST | `/api/finances/reconciliations/:id/reject` | `requireFinancePermission(reconciliation.approve)` |  | :id, body |
+| ● | POST | `/api/finances/reconciliations/:id/reopen` | `requireFinancePermission(reconciliation.approve)` |  | :id, body |
+|  | GET | `/api/finances/reconciliations/readiness` | `requireFinancePermission(reconciliation.view)` |  | query |
+|  | GET | `/api/finances/transfers` | `requireFinancePermission(transfer.view)` |  | query |
+| ● | POST | `/api/finances/transfers` | `requireFinancePermission(transfer.manage)` |  | body |
+|  | GET | `/api/finances/transfers/:id` | `requireFinancePermission(transfer.view)` |  | :id |
+|  | GET | `/api/finances/transfers/:id/advice` | `requireFinancePermission(transfer.view)` |  | :id |
+| ● | POST | `/api/finances/transfers/:id/approve` | `requireFinancePermission(transfer.approve)` |  | :id, body |
+| ● | POST | `/api/finances/transfers/:id/cancel` | `requireFinancePermission(transfer.manage)` |  | :id, body |
+| ● | POST | `/api/finances/transfers/:id/receive` | `requireFinancePermission(transfer.manage)` |  | :id, body |
+| ● | POST | `/api/finances/transfers/:id/reject` | `requireFinancePermission(transfer.approve)` |  | :id, body |
+| ● | POST | `/api/finances/transfers/:id/reverse` | `requireFinancePermission(transfer.approve)` |  | :id, body |
+| ● | POST | `/api/finances/transfers/:id/send` | `requireFinancePermission(transfer.manage)` |  | :id, body |
+|  | GET | `/api/finances/transfers/options` | `requireFinancePermission(transfer.view)` |  | — |
 
 ### finances
 

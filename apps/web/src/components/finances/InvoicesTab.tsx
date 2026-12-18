@@ -114,6 +114,7 @@ import {
 } from 'lucide-react'
 import { Modal, MODAL_BTN_SECONDARY } from '@/components/shared/Modal'
 import { StatusText } from '@/components/shared/StatusText'
+import { PaymentVerificationControls } from '@/components/finances/PaymentVerification' // [P7-05]
 import { statusTone, statusWord } from '@/lib/hills/statusWord'
 import { derivedInvoiceStatus } from '@/lib/invoiceStatus'
 import { studentClassLabel } from '@/lib/hills/studentClass'
@@ -1930,6 +1931,7 @@ function StudentPaymentHistory({ studentId }: { studentId: string }) {
                         {formatMWK(Number(p.amount))}
                       </td>
                       <td className="px-4 py-3 text-right">
+                        <PaymentVerificationControls payment={p} />
                         {p.status === 'REVERSED' && (
                           <p className="text-xs text-status-danger mb-1" data-testid={`payment-reversed-${p.id}`}>
                             Reversed{p.reversalReason ? `: ${p.reversalReason}` : ''}

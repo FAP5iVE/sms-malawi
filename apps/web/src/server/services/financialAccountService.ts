@@ -30,6 +30,8 @@ import { FinancialError, runFinancialTransaction, type FinancialTx } from '@/ser
 import { recordFinancial } from '@/server/services/auditService'
 import { assertSegregation, resolvePerson } from '@/server/lib/selfReview'
 import * as chartService from '@/server/services/chartOfAccountsService'
+import { OPEN_TRANSFER_STATUSES } from '@/server/services/accountTransferService' // [P7-01]
+import { chequeNeedsClearing } from '@/server/lib/chequeClearing' // [P7-01]
 import {
   ACCOUNT_NUMBER_CONTEXT,
   FieldCryptoConfigError,
@@ -467,7 +469,7 @@ function assertReady(row: Parameters<typeof readinessProblems>[0]): void {
   }
 }
 
-/** Why an account cannot be archived. P7 adds statement lines and settlements in transit. */
+/** Why an account cannot be archived. */
 export async function archiveBlockers(tx: FinancialTx, row: AccountRow): Promise<string[]> {
   const blockers: string[] = []
   const ledger = await tx.chartOfAccount.findUnique({ where: { id: row.ledgerAccountId }, select: { code: true, balance: true } })
@@ -484,6 +486,26 @@ export async function archiveBlockers(tx: FinancialTx, row: AccountRow): Promise
     select: { accountCode: true, displayName: true },
   })
   for (const other of settlesInto) blockers.push(`${other.accountCode} (${other.displayName}) settles into this account. Point it somewhere else first.`)
+  // [P7-01] Money still on its way out of or into the account.
+  const transfers = await tx.accountTransfer.findMany({
+    where: { OR: [{ fromAccountId: row.id }, { toAccountId: row.id }], status: { in: [...OPEN_TRANSFER_STATUSES] } },
+    select: { transferNumber: true },
+    orderBy: { transferNumber: 'asc' },
+    take: 5,
+  })
+  for (const transfer of transfers) blockers.push(`Transfer ${transfer.transferNumber} is not finished. Complete or withdraw it first.`)
+  // [P7-02] Lines of an imported statement that no one has matched, excluded or booked yet.
+  const openLines = await tx.statementLine.count({
+    where: { financialAccountId: row.id, isSplit: false, matchStatus: { in: ['UNMATCHED', 'SUGGESTED'] }, import: { status: 'IMPORTED' } },
+  })
+  // [P7-04] A cash count whose difference High Rank has not decided yet.
+  const counts = await tx.cashCount.findMany({
+    where: { financialAccountId: row.id, status: 'IN_REVIEW' }, select: { countNumber: true },
+  })
+  for (const count of counts) blockers.push(`Cash count ${count.countNumber} is waiting for approval. Approve, reject or withdraw it first.`)
+  if (openLines > 0) {
+    blockers.push(`${openLines} statement ${openLines === 1 ? 'line is' : 'lines are'} not matched yet. Match, exclude or book ${openLines === 1 ? 'it' : 'them'} first.`)
+  }
   return blockers
 }
 
@@ -541,6 +563,9 @@ export async function listProviders(category?: FinancialAccountCategory): Promis
   })
 }
 
+/** [P7-01] Uses that bring money in from outside, where a cheque can arrive. */
+const CHEQUE_RECEIVING_USES: readonly string[] = ['RECEIVE_STUDENT_PAYMENTS', 'RECEIVE_FINES', 'RECEIVE_SPONSOR_FUNDS']
+
 /**
  * The pick-list a payment screen reads. Only ACTIVE accounts that are open for the workflow, take the method and hold
  * the currency. A draft, an inactive account or an archived one is never offered.
@@ -548,8 +573,14 @@ export async function listProviders(category?: FinancialAccountCategory): Promis
 export async function listSelectable(
   query: { use: FinancialAccountUse; method?: string; currency?: string },
 ): Promise<SelectableAccountView[]> {
+  // [P7-01] Cheques are received into a clearing account (cash control on) and are never paid out of one.
+  const receiving = CHEQUE_RECEIVING_USES.includes(query.use)
+  const clearingOnly = receiving && query.method !== undefined && (await chequeNeedsClearing(query.method))
+  const noClearing = !receiving && query.method === 'CHEQUE'
   const rows = await prisma.financialAccount.findMany({
     where: {
+      ...(clearingOnly ? { category: 'CLEARING' as const } : {}),
+      ...(noClearing ? { category: { not: 'CLEARING' as const } } : {}),
       status: 'ACTIVE',
       currency: query.currency ?? 'MWK',
       allowedUses: { has: query.use },

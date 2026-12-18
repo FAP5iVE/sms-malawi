@@ -177,6 +177,17 @@ export async function reverseAndPost(
     const claim = await tx.financialTransaction.updateMany({
       where: { id: originalTransactionId, status: 'POSTED' },
       data: { status: 'REVERSED' },
+    }).catch((err: unknown) => {
+      // [P7-03] A statement signed off counts on this movement (trigger financial_transactions_signoff_trg).
+      const text = err instanceof Error ? err.message : ''
+      if (text.includes('STATEMENT_LOCKED')) {
+        const number = /reconciliation (REC-[\w-]+)/.exec(text)?.[1]
+        throw new FinancialError(
+          'STATE_CONFLICT', 409,
+          `A signed-off bank reconciliation${number ? ` (${number})` : ''} counts on this movement. Ask High Rank to reopen it before reversing.`,
+        )
+      }
+      throw err
     })
     if (claim.count !== 1) {
       throw new FinancialError('ALREADY_REVERSED', 409, 'This transaction has already been reversed.')

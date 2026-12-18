@@ -509,14 +509,17 @@ const MISSING_QUERIES: Record<MissingSource, () => Prisma.Sql> = {
                       WHERE je."isPosted" = true AND je."reference" = 'LIB-' || upper(right(f."id", 8)))
     ORDER BY f."paidAt", f."id" LIMIT ${SCAN_LIMIT + 1}`,
 
-  // A locked run needs one more entry under its reference than there are reversals of it.
+  // A locked run needs one more entry under its reference than there are reversals of it. A run that has its recognition row
+  // in the register is accounted for (P5 books it there); a disbursement or remittance row of the same run is not enough,
+  // because those are booked later and would hide a run whose own entry is missing (P7 closing item).
   PAYROLL_RUN: () => Prisma.sql`
     SELECT r."id" AS "sourceId", r."totalGross"::text AS "amount", r."approvedAt" AS "happenedAt", k.ref AS "reference"
     FROM "payroll_runs" r
     CROSS JOIN LATERAL (SELECT 'PAY-' || r."year"::text || '-' || lpad(r."month"::text, 2, '0') AS ref) k
     WHERE r."status" = 'LOCKED' AND NOT (r."totalGross" = 0 AND r."totalNet" = 0)
       AND NOT EXISTS (SELECT 1 FROM "financial_transactions" t
-                      WHERE t."sourceType" = 'PAYROLL_RUN' AND t."sourceId" = r."id")
+                      WHERE t."sourceType" = 'PAYROLL_RUN' AND t."sourceId" = r."id"
+                        AND t."type" = 'PAYROLL_RECOGNITION')
       AND (SELECT COUNT(*) FILTER (WHERE je."reference" = k.ref) - COUNT(*) FILTER (WHERE je."reference" <> k.ref)
            FROM "journal_entries" je
            WHERE je."isPosted" = true AND je."reference" IN (k.ref, 'VOID-' || k.ref)) < 1

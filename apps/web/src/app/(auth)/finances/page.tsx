@@ -68,6 +68,9 @@ import { AccountingLedgerTab }   from '@/components/finances/AccountingLedgerTab
 import { DebtsLoansTab }         from '@/components/finances/DebtsLoansTab'
 import { ProcurementWorkspace, PROCUREMENT_TABS } from '@/components/finances/ProcurementWorkspace'
 import { SupplierInvoicesTab }   from '@/components/finances/SupplierInvoicesTab'
+import { TransfersTab }          from '@/components/finances/TransfersTab' // [P7-01]
+import { ReconciliationTab }     from '@/components/finances/ReconciliationTab' // [P7-02]
+import { CashbookTab }           from '@/components/finances/CashbookTab' // [P7-04]
 import { formatMWK }             from '@shared/constants/malawi'
 import { Banknote, TrendingDown, TrendingUp, PieChart, TriangleAlert } from 'lucide-react'
 import { ModuleTabs }            from '@/components/shared/ModuleTabs'
@@ -96,6 +99,11 @@ type Tab =
   | 'sponsors' // [P3]
   // [P4-06] Supplier invoices and the three-way match.
   | 'supplierInvoices'
+  // [P7-01] Money moved between the school's own payment accounts.
+  | 'transfers'
+  // [P7-02] Bank and mobile money statements checked against the books.
+  | 'reconciliation'
+  | 'cashbook'
 
 /** Every ?tab= value this page knows. */
 const TAB_IDS: readonly Tab[] = [
@@ -103,10 +111,13 @@ const TAB_IDS: readonly Tab[] = [
   'scholarships', 'fines', 'reports', 'forecast', 'ledger', 'debts', 'procurement', 'windows', 'supplierInvoices',
   'credits', // [P3]
   'sponsors', // [P3]
+  'transfers', // [P7-01]
+  'reconciliation', // [P7-02]
+  'cashbook', // [P7-04]
 ]
 
 type GroupId =
-  | 'billing' | 'feeSetup' | 'spending' | 'budget' | 'procurement' | 'payroll' | 'accounting'
+  | 'billing' | 'feeSetup' | 'spending' | 'budget' | 'procurement' | 'payroll' | 'cashBanks' | 'accounting'
 
 interface LeafDef  { id: Tab; label: string; show: boolean }
 interface GroupDef { id: GroupId; label: string; leaves: LeafDef[] }
@@ -249,6 +260,14 @@ function FinancesContent() {
       // high_rank holds finance.approvePayroll; HR gets read-only run history.
       id: 'payroll', label: 'Payroll', leaves: [
         { id: 'payroll', label: 'Payroll', show: shows('payroll.view', wasFinanceOrHighRank || isHRPayrollViewer) },
+      ],
+    },
+    {
+      // [P7] Shown only while cash control is switched on.
+      id: 'cashBanks', label: 'Cash & banks', leaves: [
+        { id: 'transfers', label: 'Transfers', show: !isStudent && access.cashControlOn && access.can('transfer.view') },
+        { id: 'reconciliation', label: 'Reconciliation', show: !isStudent && access.cashControlOn && access.can('statement.view') },
+        { id: 'cashbook', label: 'Cashbook', show: !isStudent && access.cashControlOn && (access.can('cashbook.view') || access.can('cashCount.view')) },
       ],
     },
     {
@@ -410,6 +429,9 @@ function FinancesContent() {
       {currentLeaf === 'invoices'     && <InvoicesTab      academicYear={YEAR} term={TERM} />}
       {currentLeaf === 'expenses'     && <ExpensesTab      academicYear={YEAR} term={TERM} />}
       {currentLeaf === 'supplierInvoices' && <SupplierInvoicesTab />}
+      {currentLeaf === 'transfers'    && <TransfersTab />} {/* [P7-01] */}
+      {currentLeaf === 'reconciliation' && <ReconciliationTab />} {/* [P7-02] */}
+      {currentLeaf === 'cashbook'     && <CashbookTab />} {/* [P7-04] */}
       {/* [PRODUCTION FIX] PayrollTab now mounts the full Payroll workspace
          (Runs & Approvals / Salary Structure & Allowances / My Pay /
          Financial Insights & Trends / PAYE & Pension Settings — see

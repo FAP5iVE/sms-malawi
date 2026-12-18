@@ -265,6 +265,9 @@ export const SETTING_VALUE_SCHEMAS: { readonly [K in SettingKey]: z.ZodType } = 
   [SETTING_KEYS.PROCUREMENT_MATCH_QTY_TOLERANCE_PERCENT]: z.number().min(0).max(100),
   [SETTING_KEYS.PROCUREMENT_MATCH_PRICE_TOLERANCE_PERCENT]: z.number().min(0).max(100),
   [SETTING_KEYS.ASSETS_ADVANCE_MAX_PERCENT_OF_ORDER]: z.number().min(0).max(100),
+  // [P7] Cash control
+  [SETTING_KEYS.FINANCE_TRANSFER_APPROVAL_THRESHOLD]: z.number().min(0).max(1_000_000_000),
+  [SETTING_KEYS.RECONCILIATION_MATCH_DATE_WINDOW_DAYS]: z.number().int().min(0).max(31),
   [SETTING_KEYS.FINANCE_V2_RECEIVABLES]:       z.boolean(),
   [SETTING_KEYS.FINANCE_V2_EXPENSES]:          z.boolean(),
   [SETTING_KEYS.FINANCE_V2_PAYROLL]:           z.boolean(),

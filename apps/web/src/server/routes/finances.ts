@@ -114,6 +114,7 @@ import {
 import { SETTING_KEYS } from '@shared/types/settings'
 import { Prisma, InvoiceStatus, FineStatus } from '@prisma/client'
 import * as feeService from '@/server/services/feeService'
+import { withoutVerification } from '@/server/lib/paymentVisibility' // [P7-05]
 import { recordPaymentV2 } from '@/server/services/paymentV2Service'
 import { applyCreditManually } from '@/server/services/studentCreditService'
 import * as reversals from '@/server/services/receivablesReversalService'
@@ -190,6 +191,9 @@ financesRouter.get('/access', verifyAuth, async (_req, res) => {
       receivablesV2: await settingsService.isFinanceV2('receivables'),
       // [P4-02] The Expenses screen shows the owed-then-paid flow while this is on.
       expensesV2: await settingsService.isFinanceV2('expenses'),
+      // [P7] Transfers, statement reconciliation and cashbook need the accounts registry too.
+      cashControlOn:
+        (await settingsService.isFinanceV2('accountsRegistry')) && (await settingsService.isFinanceV2('reconciliation')),
     })
   } catch (err: unknown) {
     return sendError(res, err, { tags: { module: 'finances', route: 'access' } })
@@ -773,7 +777,13 @@ financesRouter.get(
       id,
       allYears ? undefined : await yearFrom(req.query.academicYear),
     )
-    if (!isStaff) return res.json(serializeDecimals(result))
+    // [P7-05] A student or parent is never told a payment is disputed, or why: that is for staff.
+    if (!isStaff) {
+      return res.json(serializeDecimals({
+        ...result,
+        invoices: result.invoices.map((inv) => ({ ...inv, payments: inv.payments.map((p) => withoutVerification(p)) })),
+      }))
+    }
 
     // Staff also see WHO recorded each payment (Payment.recordedByUid is a
     // plain Firebase-UID string with no Prisma relation, so resolve manually).
