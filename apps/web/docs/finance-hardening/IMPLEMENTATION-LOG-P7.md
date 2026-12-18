@@ -2,7 +2,7 @@
 
 Branch `finance-hardening/p7-cash-control`, from `main` at `424589d`. Decisions: `DECISIONS-P7.md` (I-500 onward). Merge and switch-on notes: `runbooks/backup-and-freeze.md` §2g.
 
-Status: P7-01 to P7-04 done. P7-05 and the closing items not started.
+Status: P7-01 to P7-05 done. The closing items not started.
 
 ## P7-01 Transfers and settlement (2026-12-14)
 
@@ -91,3 +91,22 @@ Verification:
 **Not run:** the integration suite (`cashCounts.itest.ts` is new and has never run; needs `TEST_DATABASE_URL`), `prisma validate/generate/migrate diff`, a type check against the generated client, the migrations on a Neon branch, the screen in a browser, the cashbook against a large real ledger (the 10,000 line limit is untested for speed).
 
 Remains in P7: verification status in reports (P7-05), the closing items listed under P7-01 (sign-off integration cases, the "reconciliation overdue" notification, the I-442 check, the payroll recovery scan).
+
+## P7-05 Verification propagation (2026-12-18)
+
+What was built:
+- Migration `20270110070000_payment_dispute`: three nullable columns on `payments` (`disputeReason`, `disputedAt`, `disputedByUid`), the check `payments_dispute_check` (added NOT VALID), and a partial index on disputed payments. Additive; safe to run twice.
+- `paymentVerificationService`: dispute, clear a dispute (back to MATCHED or UNVERIFIED), and the verification report. `paymentMatchedInFull` added to `reconciliationService`. `withoutVerification` in `server/lib/paymentVisibility.ts` keeps the state away from families.
+- Routes `GET /api/finances/payment-verification`, `POST /api/finances/payments/:id/dispute` and `/clear-dispute`; gates `paymentVerification.view` and `paymentVerification.dispute`.
+- Screen: a status chip with Dispute and Clear dispute on each payment in the invoice's payment history; on Reconciliation a "Payment verification" report (period, five totals, one row per account, open disputes).
+- Receipts: the line "Payment recorded by the school. This receipt is not proof that the bank or mobile money provider has settled it." under the title (new receipts only).
+
+Verification:
+- Unit and screen tests (throwaway config): 26 new tests for the service and screen, 1 new receipt test; all pass. A receipt was drawn to a PDF and looked at: one page, the line sits centred under the title.
+- Full unit suite: **32 failed**, the same names as the baseline on `main`; none new. eslint: 0 errors on the changed and new files (one old unused-import warning in `finances.ts` is not from this change). tsc: new errors are the missing-client class only. `hills:test`, `finance:baseline:test` and `hills:contrast` pass; `hills:ratchets` fails exactly as `main` does.
+- Security documents regenerated (3 new endpoints, all gated); `securityDocs` passes.
+- Local Postgres 16: the migration applies twice; refused as intended: DISPUTED with no reason, a 1-character reason, wiping the reason while disputed; a full dispute and a clear are accepted.
+
+**Not run:** the integration suite (`paymentVerification.itest.ts` is new and has never run; needs `TEST_DATABASE_URL`), `prisma validate/generate/migrate diff`, a type check against the generated client, the migration on a Neon branch, the screens in a browser.
+
+Remains in P7: the closing items listed under P7-01 (sign-off integration cases, the "reconciliation overdue" notification, the I-442 check, the payroll recovery scan).

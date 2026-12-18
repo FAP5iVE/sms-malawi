@@ -418,6 +418,19 @@ async function syncVerification(tx: FinancialTx, transactionIds: readonly string
   }
 }
 
+/**
+ * [P7-05] Whether the matched amounts of a payment's register row reach its amount: what a payment is once a dispute on it
+ * is cleared (MATCHED when it is, UNVERIFIED when not). A payment with no register row has nothing to match.
+ */
+export async function paymentMatchedInFull(tx: FinancialTx, paymentId: string): Promise<boolean> {
+  const row = await tx.financialTransaction.findFirst({
+    where: { sourceType: 'PAYMENT', sourceId: paymentId, type: 'STUDENT_PAYMENT' }, select: { id: true, amount: true },
+  })
+  if (!row) return false
+  const sum = await tx.reconciliationMatch.aggregate({ where: { financialTransactionId: row.id }, _sum: { amount: true } })
+  return cents(sum._sum.amount ?? 0) >= cents(row.amount)
+}
+
 /** Match what is beyond doubt among an import's open lines, then say which of the rest have something to suggest. */
 async function runAutoMatch(
   tx: FinancialTx,

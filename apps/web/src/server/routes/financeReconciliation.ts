@@ -57,6 +57,11 @@
  *     POST   /cash-counts/:id/approve    High Rank, neither the counter nor the witness; posts the difference
  *     POST   /cash-counts/:id/reject     with a reason
  *     POST   /cash-counts/:id/cancel     the person who counted withdraws it
+ *
+ *   Payment verification (P7-05; A1-EV-D)
+ *     GET    /payment-verification            recorded, verified and disputed money for a period (from, to), and the open disputes
+ *     POST   /payments/:id/dispute            Finance marks a payment disputed, with a reason
+ *     POST   /payments/:id/clear-dispute      Finance clears it, with a reason
  * [WHY NEW]: finances.ts is already the size of three routers; these routes have their own gates, tests and key handling.
  */
 import 'server-only'
@@ -72,6 +77,7 @@ import { STATEMENT_MAX_BYTES } from '@/server/lib/statementFile'
 import * as signOff from '@/server/services/reconciliationSignOffService'
 import * as cashbook from '@/server/services/cashbookService'
 import * as cashCounts from '@/server/services/cashCountService'
+import * as verification from '@/server/services/paymentVerificationService'
 import { generateReconciliationReport } from '@/server/services/reconciliationReportService'
 import { generateTransferAdvice } from '@/server/services/transferAdviceService'
 import {
@@ -101,6 +107,8 @@ import {
   CashCountReasonSchema,
   DecideCashCountSchema,
   RecordCashCountSchema,
+  PaymentDisputeSchema,
+  PaymentVerificationReportQuerySchema,
 } from '@shared/schemas/finance'
 
 export const financeReconciliationRouter: Router = Router()
@@ -584,3 +592,27 @@ financeReconciliationRouter.post('/cash-counts/:id/cancel', verifyAuth, requireF
   return changeCashCount(req, res, 'cancel', 200, (idempotency) =>
     cashCounts.cancelCashCount(String(req.params.id), parsed.data.reason, req.user!.uid, req.user!.role, { idempotency }))
 })
+
+// ── PAYMENT VERIFICATION (P7-05) ──────────────────────────────────────────────
+
+financeReconciliationRouter.get('/payment-verification', verifyAuth, requireFinancePermission('paymentVerification.view'), async (req, res) => {
+  const parsed = PaymentVerificationReportQuerySchema.safeParse(req.query)
+  if (!parsed.success) return res.status(400).json({ errors: parsed.error.flatten() })
+  try {
+    return res.json(await verification.verificationReport(parsed.data))
+  } catch (err) {
+    return sendError(res, err, tag('payment-verification'))
+  }
+})
+
+for (const [name, work] of [
+  ['dispute', verification.disputePayment],
+  ['clear-dispute', verification.clearPaymentDispute],
+] as const) {
+  financeReconciliationRouter.post(`/payments/:id/${name}`, verifyAuth, requireFinancePermission('paymentVerification.dispute'), (req, res) => {
+    const parsed = PaymentDisputeSchema.safeParse(req.body ?? {})
+    if (!parsed.success) return res.status(400).json({ errors: parsed.error.flatten() })
+    return changeCashCount(req, res, `payment-${name}`, 200, (idempotency) =>
+      work(String(req.params.id), parsed.data.reason, req.user!.uid, req.user!.role, { idempotency }))
+  })
+}

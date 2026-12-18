@@ -622,6 +622,9 @@ export interface ApiPayment {
   payerName?: string | null
   status?: 'RECORDED' | 'REVERSED'
   verificationStatus?: 'UNVERIFIED' | 'MATCHED' | 'DISPUTED'
+  /** [P7-05] Staff only: why the payment is disputed, and when. */
+  disputeReason?: string | null
+  disputedAt?: string | null
   /** [P3-06] Staff only: a reversal request waiting for approval. */
   pendingReversal?: { id: string; requestedByUid: string; requestedAt: string; reason: string } | null
   reversedAt?: string | null

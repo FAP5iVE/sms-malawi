@@ -820,6 +820,10 @@ model Payment {
   payerName             String?
   status                PaymentStatus @default(RECORDED)
   verificationStatus    PaymentVerificationStatus @default(UNVERIFIED)
+  // [P7-05] Why Finance disputes the payment, and when and by whom (all three set while DISPUTED; the check is in the migration).
+  disputeReason         String?
+  disputedAt            DateTime?
+  disputedByUid         String?
   recordedAt            DateTime      @default(now())   // when it was keyed; paidAt is when the money arrived
   reversedAt            DateTime?
   reversedByUid         String?

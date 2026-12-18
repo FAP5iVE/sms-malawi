@@ -230,6 +230,18 @@ When cash control is switched on:
 
 After the merge: `_prisma_migrations` shows both with `finished_at` set, and `SELECT count(*) FROM cash_counts` is 0.
 
+### 2g (continued). Merging P7-05 (`20270110070000_payment_dispute`)
+
+Additive and safe to run twice. It adds three empty columns to `payments`, a check that a DISPUTED payment has a reason, a time and a person (added NOT VALID, so it cannot fail on old rows), and a small index. No existing row is touched, and the previous application version ignores the new columns.
+
+Before the merge: the rolled-back trial (§2) has been done, and `paymentVerification.itest.ts` has passed on the test branch (written, never run).
+
+When cash control is switched on:
+- Finance can mark a recorded payment as disputed (with a reason) and clear it later. The payment keeps paying the invoice. Families do not see the dispute.
+- New receipts carry a line saying the receipt records the payment and is not proof the bank has settled it.
+
+After the merge: `_prisma_migrations` shows it with `finished_at` set, and `SELECT count(*) FROM payments WHERE "verificationStatus" = 'DISPUTED'` is 0.
+
 ## 3. Rolling a migration back
 
 Because migrations are additive, the first response to a problem is **to switch the module's flag off**

@@ -1932,6 +1932,9 @@ export const FINANCE_GATES = {
   'cashCount.view':    { permissions: ['finance.reconcile', 'finance.approveReconciliation'], before: roles('admin', 'high_rank', 'finance') },
   'cashCount.record':  { permissions: ['finance.reconcile'], before: roles('admin', 'finance') },
   'cashCount.approve': { permissions: ['finance.approveReconciliation'], before: roles('admin', 'high_rank') },
+  // [P7-05] Payment verification: who sees what is recorded, verified and disputed, and who raises or clears a dispute.
+  'paymentVerification.view':    { permissions: ['finance.reconcile', 'finance.approveReconciliation'], before: roles('admin', 'high_rank', 'finance') },
+  'paymentVerification.dispute': { permissions: ['finance.reconcile'], before: roles('admin', 'finance') },
 } as const satisfies Record<string, FinanceGateRule>
 
 export type FinanceGate = keyof typeof FINANCE_GATES

@@ -26,6 +26,7 @@ import {
   useUnmatchedMovements, type MovementRow, type ReconciliationSignOffRow, type StatementImportResult,
   type StatementImportRow, type StatementLineRow, type StatementPreview, type SuggestionRow,
 } from '@/hooks/useReconciliation'
+import { PaymentVerificationReport } from '@/components/finances/PaymentVerification' // [P7-05]
 import { useFinanceAccess } from '@/hooks/usePermissions'
 import { notifyError } from '@/lib/feedback'
 import { openFinancePdf } from '@/lib/openFinancePdf'
@@ -1099,6 +1100,8 @@ export function ReconciliationTab() {
           )}
         </section>
       )}
+
+      {access.can('paymentVerification.view') && <PaymentVerificationReport />}
 
       {importing && (
         <ImportDialog

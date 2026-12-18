@@ -330,12 +330,19 @@ function drawReversedMark(doc: jsPDF): void {
   try { doc.restoreGraphicsState() } catch { /* matches the save above */ }
 }
 
+/** Printed under the title of every receipt (P7-05, A1-M-02). */
+export const RECEIPT_RECORDED_NOTE = 'Payment recorded by the school. This receipt is not proof that the bank or mobile money provider has settled it.'
+
 export function buildReceiptPdf(b: PdfBranding, d: ReceiptContext, receiptNo: string): Buffer {
   const doc = createPdfDoc()
   const tz = b.timezone
 
   let y = drawLetterhead(doc, b, { x: M_X, y: 14, w: CW })
   y = drawDocumentTitle(doc, PAGE_W / 2, y + 7, 'Payment Receipt', `Academic Year ${d.academicYear} · Term ${d.term}`) + 3
+  // [P7-05] A receipt says the school recorded the payment. It does not say the bank or provider has settled it.
+  setFace(doc, 'body', 7, C.muted)
+  put(doc, RECEIPT_RECORDED_NOTE, PAGE_W / 2, y + 1, 'center')
+  y += 5
 
   // 1 — who and what: two compact fact lists (label left, value right). A list,
   // not a grid: every fact is a label/value pair, there is nothing to compare across.

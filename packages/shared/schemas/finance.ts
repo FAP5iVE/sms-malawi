@@ -1248,3 +1248,8 @@ export const CashCountListQuerySchema = z.object({
   page: z.coerce.number().int().min(1).default(1),
   pageSize: z.coerce.number().int().min(1).max(100).default(25),
 })
+
+// [P7-05] Payment verification: a dispute needs a reason; clearing one says why it was cleared. The report covers days of payment.
+export const PaymentDisputeSchema = z.object({ reason: P7ReasonSchema }).strict()
+export const PaymentVerificationReportQuerySchema = z.object({ from: P7DaySchema, to: P7DaySchema }).refine(periodInOrder, PERIOD_ORDER)
+export type PaymentVerificationReportQuery = z.infer<typeof PaymentVerificationReportQuerySchema>

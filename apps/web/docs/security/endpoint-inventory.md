@@ -8,9 +8,9 @@ Every server entry point, extracted from source by `test/security/endpointInvent
 
 | Measure | Count |
 |---|---:|
-| Express endpoints (mounted under `/api`) | 815 |
-| — mutations (non-GET) | 407 |
-| — with a role/permission gate | 725 (376 mutations) |
+| Express endpoints (mounted under `/api`) | 817 |
+| — mutations (non-GET) | 408 |
+| — with a role/permission gate | 727 (377 mutations) |
 | — signed-in only, with a declared policy | 65 |
 | — public (no identity) | 25 |
 | — declared `cron-or-admin` | 1 |
@@ -172,6 +172,8 @@ A student token passes `verifyAuth`; any mutation that is reachable without a ga
 | `payment.record` | admin, finance | finance | `finance.recordPayment` |
 | `paymentReversal.approve` | admin, high_rank | high_rank | `finance.approveReversal` |
 | `paymentReversal.request` | admin, high_rank, finance | high_rank, finance | `finance.reversePayment` |
+| `paymentVerification.dispute` | admin, finance | finance | `finance.reconcile` |
+| `paymentVerification.view` | admin, high_rank, finance | high_rank, finance | `finance.reconcile`, `finance.approveReconciliation` |
 | `payroll.approve` | high_rank | high_rank | `finance.approvePayroll` |
 | `payroll.confirmDisbursement` | high_rank, finance | high_rank, finance | `finance.confirmDisbursement` |
 | `payroll.disburse` | finance | finance | `finance.disbursePayroll` |
@@ -536,6 +538,8 @@ Columns: **Client IDs** = path params plus `body` / `query` when the handler rea
 |  | GET | `/api/finances/cashbook/:accountId` | `requireFinancePermission(cashbook.view)` |  | :accountId, query |
 |  | GET | `/api/finances/cashbook/:accountId/export` | `requireFinancePermission(cashbook.view)` |  | :accountId, query |
 |  | GET | `/api/finances/cashbook/accounts` | `requireFinancePermission(cashbook.view)` |  | — |
+|  | GET | `/api/finances/payment-verification` | `requireFinancePermission(paymentVerification.view)` |  | query |
+| ● | POST | `/api/finances/payments/:id/${name}` | `requireFinancePermission(paymentVerification.dispute)` |  | :id, body |
 |  | GET | `/api/finances/reconciliation/accounts` | `requireFinancePermission(statement.view)` |  | — |
 |  | GET | `/api/finances/reconciliation/accounts/:id/movements` | `requireFinancePermission(statement.view)` |  | :id, query |
 |  | GET | `/api/finances/reconciliation/imports` | `requireFinancePermission(statement.view)` |  | query |
