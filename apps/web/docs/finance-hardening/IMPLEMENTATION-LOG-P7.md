@@ -124,3 +124,28 @@ Verification:
 - Local Postgres 16: the INV-12 query was run on five planted fines in a rolled-back transaction and listed exactly the two wrong ones (a part-paid fine whose total is too high; a paid fine with a payment record that does not cover it), and left a fine with a reversed payment and a fine with no payment records alone.
 
 **Not run:** `reconciliationSignOff.itest.ts` (new, never run; amounts and wording may need a small change on the first run), `paymentVerification.itest.ts`, `cashCounts.itest.ts`, and the other integration suites; the overdue job against a real database and the push in a browser; `prisma validate/generate`; the migrations on a Neon branch.
+
+## P7 owner checklist (end of phase)
+
+Branch: `finance-hardening/p7-cash-control`. On 2026-12-18 the owner asked for the branch to be merged to `main` (the rule in D-29 was lifted for this merge by that message). Merging to `main` runs `tools/migrate-deploy.mjs` on production, so the eight P7 migrations are applied there on that deploy. All P7 switches are off by default, so nothing changes for users until you switch cash control on.
+
+1. **Preview build.** The Vercel build runs a full type check that includes test files. It failed twice on test-file type errors that the workspace could not see (it has no Prisma client). They were fixed in commit 6f5e20f, and that commit's preview build completed.
+2. **Run the integration suites** on a Neon test branch (none of the P7 suites has ever run; expect small fixes on the first run). In Windows PowerShell, from the repository folder:
+
+```powershell
+git fetch origin
+git switch finance-hardening/p7-cash-control
+git pull
+pnpm install
+pnpm --filter web exec prisma generate
+$env:TEST_DATABASE_URL = "<direct connection string of the itest-harness branch>"
+pnpm --filter web test:integration
+```
+
+   To run only the new P7 suites, add a name at the end, one at a time: `pnpm --filter web test:integration reconciliation`, `... cashCounts`, `... paymentVerification`, `... reconciliationSignOff`, `... accountTransfers`.
+3. **Migrations to try on a Neon branch first** (all additive, safe to run twice): `20270110000000` to `20270110070000` for P7 (transfers, reconciliation, statements, sign-off, cash counts, payment dispute). Follow `runbooks/backup-and-freeze.md` §2 and the "2g (continued)" notes.
+4. **Switch on, in this order, only after the above:** Accounts registry, then Cash control (Settings, Finance, Rollout). Every cash box needs a custodian before it can go live.
+5. **Decisions waiting for you:** the proposed lines in `DECISIONS-P7.md` (I-500 to I-566), in particular: every transfer waits for approval (OQ-05); the 35-day overdue limit (I-563); a count's book balance is shown to the counter (I-545; a blind count is your choice); and **I-509**: should a staff loan repaid by cheque also wait in the clearing account?
+6. **Look at the screens in a browser** (Cash & banks: Cashbook, Cash counts, Reconciliation with sign-off and the Payment verification report; Invoices payment history with the Dispute button). No screen has been looked at in a browser; the report page and a receipt were drawn to PDF and looked at.
+
+Known and not from P7: 32 unit tests fail the same way on `main` (baseline); `hills:ratchets` fails as on `main`.
