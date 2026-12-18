@@ -2,7 +2,7 @@
 
 Branch `finance-hardening/p7-cash-control`, from `main` at `424589d`. Decisions: `DECISIONS-P7.md` (I-500 onward). Merge and switch-on notes: `runbooks/backup-and-freeze.md` §2g.
 
-Status: P7-01 to P7-05 done. The closing items not started.
+Status: P7-01 to P7-05 done. The closing items are built; the final checks and owner checklist are at the end of this log.
 
 ## P7-01 Transfers and settlement (2026-12-14)
 
@@ -110,3 +110,17 @@ Verification:
 **Not run:** the integration suite (`paymentVerification.itest.ts` is new and has never run; needs `TEST_DATABASE_URL`), `prisma validate/generate/migrate diff`, a type check against the generated client, the migration on a Neon branch, the screens in a browser.
 
 Remains in P7: the closing items listed under P7-01 (sign-off integration cases, the "reconciliation overdue" notification, the I-442 check, the payroll recovery scan).
+
+## P7 closing items (2026-12-18)
+
+What was built:
+- `reconciliationOverdueJob` and the daily cron task `reconciliation-overdue` (I-563).
+- Integrity rule `INV-12.fine-paid` (I-564, closes I-442) and the tighter locked-payroll scan in `postingRecoveryService` (I-565).
+- A fix to P7-03: only the sender can withdraw a reconciliation (I-566), with a test.
+- `reconciliationSignOff.itest.ts`: the sign-off cases for T-12 on a real database (open lines block sending, a difference needs a reason, the sender cannot approve in the service or the database, only the sender withdraws, rejection and withdrawal allow a new send, two approvers make one lock, a locked statement refuses changes, reopening).
+
+Verification:
+- Unit tests (throwaway config): 7 new for the overdue job, 1 new for the payroll scan, 1 more case in the sign-off tests, the rule list test updated; all pass. eslint: 0 errors on the changed and new files. tsc: new errors are the missing-client class only.
+- Local Postgres 16: the INV-12 query was run on five planted fines in a rolled-back transaction and listed exactly the two wrong ones (a part-paid fine whose total is too high; a paid fine with a payment record that does not cover it), and left a fine with a reversed payment and a fine with no payment records alone.
+
+**Not run:** `reconciliationSignOff.itest.ts` (new, never run; amounts and wording may need a small change on the first run), `paymentVerification.itest.ts`, `cashCounts.itest.ts`, and the other integration suites; the overdue job against a real database and the push in a browser; `prisma validate/generate`; the migrations on a Neon branch.

@@ -396,6 +396,10 @@ async function close(
     if (how === 'REJECTED' && rec.preparedByUid === actorUid) {
       throw new FinancialError('SEGREGATION_VIOLATION', 403, 'You prepared this reconciliation. Withdraw it instead of rejecting it.')
     }
+    // I-533: a withdrawal is by the person who sent it. Anyone else with the prepare gate rejects or asks High Rank to.
+    if (how === 'CANCELLED' && rec.preparedByUid !== actorUid) {
+      throw new FinancialError('FORBIDDEN', 403, 'Only the person who sent this reconciliation for approval can withdraw it.')
+    }
     if (rec.status !== from) {
       throw wrongState(rec.status, how === 'REJECTED' ? 'rejected' : how === 'CANCELLED' ? 'withdrawn' : 'reopened')
     }

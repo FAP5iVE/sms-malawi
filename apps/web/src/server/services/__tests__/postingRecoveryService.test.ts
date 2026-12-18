@@ -259,6 +259,14 @@ describe('records with no journal entry', () => {
     expect(h.postRegistered).not.toHaveBeenCalled()
   })
 
+  it('a locked payroll run is accounted for only by its recognition row, not by a disbursement or remittance row', async () => {
+    await scanForMissingJournals()
+    const queries = h.prisma.$queryRaw.mock.calls.map((c: unknown[]) => String((c[0] as { text: string }).text))
+    const payroll = queries.find((q: string) => q.includes('payroll_runs'))!
+    expect(payroll).toContain(`t."type" = 'PAYROLL_RECOGNITION'`)
+    expect(payroll).toContain(`t."sourceType" = 'PAYROLL_RUN'`)
+  })
+
   it('does not list an accepted or already listed record again', async () => {
     h.prisma.$queryRaw.mockResolvedValueOnce([found])
     h.prisma.postingException.findMany.mockResolvedValueOnce([{ fingerprint: 'MISSING_JOURNAL:PAYMENT:p1', status: 'ACCEPTED' }])

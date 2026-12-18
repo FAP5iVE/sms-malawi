@@ -433,6 +433,25 @@ export const INTEGRITY_RULES: readonly IntegrityRule[] = [
       FROM checked WHERE "balance" <> "expected"
       ORDER BY "id" LIMIT ${ROWS}`,
   },
+  {
+    // I-442 (left open by P6): a library fine's `amountPaid` is the sum of its payments that are not reversed. A part-paid fine
+    // is always read; a fully paid one only when it has payment records (a fine paid before P6 has none and is left alone).
+    id: 'INV-12.fine-paid', kind: 'LEDGER_CACHE_MISMATCH', severity: 'ERROR', sourceType: 'LIBRARY_FINE',
+    description: 'A library fine\'s amount paid is not what its recorded payments add up to',
+    query: () => Prisma.sql`
+      WITH pay AS (
+        SELECT "fineId", SUM("amount") FILTER (WHERE "status" = 'RECORDED') AS "recorded", COUNT(*) AS "rows"
+        FROM "library_fine_payments" GROUP BY 1
+      )
+      SELECT f."id" AS "sourceId",
+             jsonb_build_object('status', f."status"::text, 'amountPaid', f."amountPaid"::text,
+               'recorded', COALESCE(p."recorded", 0)::text,
+               'difference', (f."amountPaid" - COALESCE(p."recorded", 0))::text) AS "detail"
+      FROM "library_fines" f LEFT JOIN pay p ON p."fineId" = f."id"
+      WHERE (f."status" = 'PARTIALLY_PAID' OR (f."status" = 'PAID' AND COALESCE(p."rows", 0) > 0))
+        AND f."amountPaid" <> COALESCE(p."recorded", 0)
+      ORDER BY f."id" LIMIT ${ROWS}`,
+  },
 ]
 
 export interface IntegritySummary {

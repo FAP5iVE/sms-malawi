@@ -4,7 +4,7 @@
 decisions and spec points that bind P7 are OQ-05 (one approver at any amount), OQ-13 (cheques wait in a clearing account),
 D-29 (no production change without the owner) and SoD-09 / SoD-10 (see `DECISIONS.md` and documents 03 to 05).
 
-Last updated: 2026-12-18 (P7-05).
+Last updated: 2026-12-18 (P7 closing items).
 
 | ID | Decision | Why | Where |
 |---|---|---|---|
@@ -71,3 +71,7 @@ Last updated: 2026-12-18 (P7-05).
 | I-560 | Receipts say "Payment recorded by the school. This receipt is not proof that the bank or mobile money provider has settled it." under the title. Only receipts made from now on carry it; receipts already stored keep their old wording. | A1-M-02. Re-making stored receipts would change documents families may already hold. | `RECEIPT_RECORDED_NOTE` in `receiptService` |
 | I-561 | The database holds the rule too: a DISPUTED payment must have a reason of 3 or more characters, a time and a person. The check is added NOT VALID so it applies to new and changed rows and cannot fail on old data. Partial index on disputed payments. | A rule kept only in code is skipped by the first script that writes directly. | migration `20270110070000_payment_dispute`, `payments_dispute_check` |
 | I-562 | Files added that the plan does not list: `paymentVerificationService`, `paymentVisibility`, `usePaymentVerification`, `PaymentVerification` and `paymentVerification.itest.ts`, with their tests. | Dispute changes a payment's flag under a lock, so it is its own service rather than part of the fee service. | as named |
+| I-563 | "Reconciliation overdue": a live bank or mobile money account whose last LOCKED reconciliation ended more than 35 days ago (or, never reconciled, that went live more than 35 days ago) is reported to Finance and High Rank (not Admin) in the in-app list and by push. One note per person per account per school week (the key carries the Monday), so a late account is a weekly nudge. The job reads only and does nothing while the accounts registry or cash control is off. The 35 days is a constant, not a setting. | A month and a few days for the statement to arrive. Proposed, not confirmed: the owner has given no figure. A setting can be added if the school wants another number. | `reconciliationOverdueJob`, cron task `reconciliation-overdue` |
+| I-564 | I-442 is closed: integrity rule `INV-12.fine-paid` reports a library fine whose `amountPaid` is not the sum of its RECORDED payments. It reads every PARTIALLY_PAID fine, and a PAID fine only when it has payment records (a fine paid before P6 has none and is left alone). | The plan's INV-12; the report's tie to account 1110 did not catch a single wrong fine. | `INTEGRITY_RULES` |
+| I-565 | The posting recovery scan treats a locked payroll run as booked only when its PAYROLL_RECOGNITION register row exists. Before, any register row of the run counted, and a disbursement or remittance row (booked later) would have hidden a run whose own entry is missing. | Closes the P5 note. | `MISSING_QUERIES.PAYROLL_RUN` |
+| I-566 | A reconciliation is withdrawn only by the person who sent it (I-533 said so; the service did not check). Someone else with the prepare gate gets FORBIDDEN and can reject instead if they are High Rank. | A fix to P7-03, found while writing the sign-off cases. | `close` in `reconciliationSignOffService` |

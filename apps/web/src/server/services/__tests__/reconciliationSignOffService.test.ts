@@ -328,6 +328,8 @@ describe('rejecting, withdrawing and reopening', () => {
       status: 'REJECTED', closedReason: 'Charges not booked', closedByName: 'Peter Mwale',
     })
     const again = await send()
+    expect(await err(cancelReconciliation(again.id, 'Not mine to withdraw', 'head-1', 'high_rank'))).toMatchObject({ code: 'FORBIDDEN', status: 403 })
+    expect(h.recs.get(again.id)!.status).toBe('IN_REVIEW')
     expect(await cancelReconciliation(again.id, 'Found one more line', 'finance-1', 'finance', { now: NOW })).toMatchObject({ status: 'CANCELLED' })
     expect(h.audit).toHaveBeenLastCalledWith(h.tx, expect.objectContaining({ action: 'finance.reconciliation_cancelled', before: { status: 'IN_REVIEW' } }))
   })
