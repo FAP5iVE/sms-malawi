@@ -146,7 +146,7 @@ describe.skipIf(!integrationEnabled())('payment verification (P7-05)', () => {
     expect(row.disputedAt).not.toBeNull()
     expect(await db.prisma.auditLog.count({ where: { action: 'finance.payment_disputed', entityId: id } })).toBe(1)
     // The payment still stands: it keeps paying the invoice.
-    expect((await db.prisma.invoice.findUniqueOrThrow({ where: { id: row.invoiceId } })).amountPaid.toFixed(2)).toBe('400.00')
+    expect((await db.prisma.invoice.findUniqueOrThrow({ where: { id: row.invoiceId } })).paidAmount.toFixed(2)).toBe('400.00')
   })
 
   it('a payment is disputed once, also when two people press at the same time', async () => {

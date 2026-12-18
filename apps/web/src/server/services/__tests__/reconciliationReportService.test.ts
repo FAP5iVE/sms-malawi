@@ -8,10 +8,11 @@
  */
 import { describe, it, expect, vi } from 'vitest'
 import type { ReconciliationView } from '../reconciliationSignOffService'
+import type { MovementView, StatementLineView } from '../reconciliationService'
 
 type Row = Record<string, any> // eslint-disable-line @typescript-eslint/no-explicit-any
 
-const h = vi.hoisted(() => ({ view: {} as Record<string, unknown>, items: {} as Record<string, unknown> }))
+const h = vi.hoisted(() => ({ view: {} as unknown, items: {} as unknown }))
 
 vi.mock('server-only', () => ({}))
 vi.mock('@prisma/client', () => ({ Prisma: {}, PrismaClient: class {} }))
@@ -50,14 +51,14 @@ const view = (over: Partial<ReconciliationView> = {}): ReconciliationView => ({
   reviewNote: null, lockedAt: '2026-12-02T08:00:00.000Z', closedByUid: null, closedByName: null, closedAt: null, closedReason: null, version: 2, ...over,
 })
 
-const movement = (i: number): Row => ({
+const movement = (i: number): MovementView => ({
   transactionId: `t${i}`, transactionNumber: `FT-2026-${String(i).padStart(5, '0')}`, date: '2026-11-29', label: 'Fee receipt', who: `Parent ${i}`,
   references: [], direction: i % 2 ? 'IN' : 'OUT', amount: '100.00', remaining: '100.00',
-})
-const line = (i: number, over: Row = {}): Row => ({
+} as unknown as MovementView)
+const line = (i: number, over: Row = {}): StatementLineView => ({
   id: `l${i}`, lineNumber: i, lineDate: '2026-11-20', description: `Line ${i}`, reference: null, debit: '0.00', credit: '50.00', runningBalance: null,
   matchStatus: 'EXCLUDED', isPart: false, excludeReason: 'Belongs to another account', matches: [], booked: null, ...over,
-})
+} as unknown as StatementLineView)
 
 describe('the reconciliation report', () => {
   it('is a PDF for a locked reconciliation, with a stamp and both signatories', () => {

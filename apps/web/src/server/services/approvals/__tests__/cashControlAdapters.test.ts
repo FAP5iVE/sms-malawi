@@ -55,7 +55,7 @@ describe('bank reconciliation approvals', () => {
 
   it('shows what is being approved: account, statement, both balances and the difference with its reason', async () => {
     db.findMany.mockResolvedValue([row()])
-    const [item] = await reconciliationAdapter.get('rec1').then((i) => [i!])
+    const item = (await reconciliationAdapter.get('rec1'))!
     expect(item).toMatchObject({
       key: 'reconciliation:rec1', title: 'Reconciliation REC-2026-001 — National Bank', status: 'PENDING', sourceStatus: 'IN_REVIEW',
       requester: { uid: 'f1', name: 'Grace Banda' }, amount: 1000, typeLabel: 'Bank reconciliation',
@@ -101,13 +101,13 @@ describe('bank reconciliation approvals', () => {
 
   it('counts each state under the unified status', async () => {
     db.groupBy.mockResolvedValue([{ status: 'IN_REVIEW', _count: { _all: 2 } }, { status: 'LOCKED', _count: { _all: 3 } }, { status: 'REOPENED', _count: { _all: 1 } }])
-    expect(await reconciliationAdapter.counts()).toMatchObject({ PENDING: 2, APPROVED: 4 })
+    expect(await reconciliationAdapter.counts(null)).toMatchObject({ PENDING: 2, APPROVED: 4 })
   })
 
   it('sends each button to the sign-off service, with the withdraw reason written for the inbox', async () => {
     await reconciliationAdapter.approve('rec1', actor, { notes: 'Checked' } as never)
     expect(signOff.approveReconciliation).toHaveBeenCalledWith('rec1', 'Checked', 'h1', 'high_rank')
-    await reconciliationAdapter.reject('rec1', actor, { notes: 'Charges not booked' } as never)
+    await reconciliationAdapter.reject!('rec1', actor, { notes: 'Charges not booked' } as never)
     expect(signOff.rejectReconciliation).toHaveBeenCalledWith('rec1', 'Charges not booked', 'h1', 'high_rank')
     await reconciliationAdapter.cancel!('rec1', { uid: 'f1', role: 'finance' as never })
     expect(signOff.cancelReconciliation).toHaveBeenCalledWith('rec1', 'Withdrawn in the Approvals inbox.', 'f1', 'finance')
@@ -158,14 +158,14 @@ describe('cash count approvals', () => {
     countDb.groupBy.mockResolvedValue([])
     await cashCountAdapter.get('cc1')
     expect(countDb.findMany.mock.calls[0]![0].where.status).toEqual({ not: 'BALANCED' })
-    await cashCountAdapter.counts()
+    await cashCountAdapter.counts(null)
     expect(countDb.groupBy.mock.calls[0]![0].where.status).toEqual({ not: 'BALANCED' })
   })
 
   it('sends each button to the cash count service', async () => {
     await cashCountAdapter.approve('cc1', actor, { notes: 'Seen' } as never)
     expect(counts.approveCashCount).toHaveBeenCalledWith('cc1', 'Seen', 'h1', 'high_rank')
-    await cashCountAdapter.reject('cc1', actor, { notes: 'Count again' } as never)
+    await cashCountAdapter.reject!('cc1', actor, { notes: 'Count again' } as never)
     expect(counts.rejectCashCount).toHaveBeenCalledWith('cc1', 'Count again', 'h1', 'high_rank')
     await cashCountAdapter.cancel!('cc1', { uid: 'f1', role: 'finance' as never })
     expect(counts.cancelCashCount).toHaveBeenCalledWith('cc1', 'Withdrawn in the Approvals inbox.', 'f1', 'finance')
