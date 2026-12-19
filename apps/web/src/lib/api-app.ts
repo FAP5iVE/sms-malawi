@@ -100,6 +100,7 @@ import { financeAccountsRouter } from '@/server/routes/financeAccounts'
 import { openingBalancesRouter } from '@/server/routes/openingBalances'
 import { financeReconciliationRouter } from '@/server/routes/financeReconciliation' // [P7]
 import { financeLedgerRouter } from '@/server/routes/financeLedger'
+import { financeReportsRouter } from '@/server/routes/financeReports' // [P8-01]
 import { payrollRouter }       from '@/server/routes/payroll'
 import { examsRouter }         from '@/server/routes/exams'
 import { announcementsRouter } from '@/server/routes/announcements'
@@ -246,6 +247,7 @@ export function createApiApp() {
   // [P2-03] The payment-accounts registry. Registered before /finances so its paths are not caught there.
   app.use('/finances/financial-accounts', financeAccountsRouter)
   app.use('/finances/opening-balances',   openingBalancesRouter) // [P2-06]
+  app.use('/finances/reports', financeReportsRouter) // [P8-01] ledger statements, before /finances so '/reports' is not read as an id
   app.use('/finances',        financeReconciliationRouter) // [P7] transfers, reconciliation, cashbook
   app.use('/finances',        financesRouter)
   app.use('/finance-ledger',  financeLedgerRouter) // [P2-01] chart of accounts, [P2-02] posting map

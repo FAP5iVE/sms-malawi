@@ -27,183 +27,29 @@
  *   Account Ledger    — drill-down into a single account's transactions
  */
 
-import { useState, useEffect }         from 'react'
+import { useState }                    from 'react'
 import { useViewingTermRange }          from '@/hooks/useViewingPeriod'
 import { toast }                       from 'sonner'
-import { TrendingUp, TrendingDown, Scale, BookOpen } from 'lucide-react'
+import { TrendingUp, Scale, BookOpen, Landmark, Banknote, Hourglass } from 'lucide-react'
 import { ModuleTabs }                  from '@/components/shared/ModuleTabs'
 import { apiFetch, ApiError }          from '@/lib/api-client'
 import { formatMWK }                   from '@shared/constants/malawi'
-import type {
-  IncomeStatement,
-  TrialBalanceLine,
-  LedgerLine,
-}                                      from '@/server/services/accountingService'
+import type { LedgerLine }          from '@/server/services/accountingService'
+import {
+  AgeingPanel, BalanceSheetPanel, CashFlowPanel, IncomeStatementPanel, TrialBalancePanel,
+}                                      from '@/components/finances/LedgerStatements'
 
-type SubTab = 'income' | 'trial' | 'ledger'
+type SubTab = 'trial' | 'income' | 'balance' | 'cash' | 'ageing' | 'ledger'
 
+// [P8-01] The statements are read from the ledger (ledgerStatementService); the account ledger drill-down is unchanged.
 const TABS = [
-  { id: 'income' as SubTab, label: 'Income statement', icon: TrendingUp   },
-  { id: 'trial'  as SubTab, label: 'Trial balance',    icon: Scale        },
-  { id: 'ledger' as SubTab, label: 'Account ledger',   icon: BookOpen     },
+  { id: 'trial'   as SubTab, label: 'Trial balance',    icon: Scale        },
+  { id: 'income'  as SubTab, label: 'Income statement', icon: TrendingUp   },
+  { id: 'balance' as SubTab, label: 'Balance sheet',    icon: Landmark     },
+  { id: 'cash'    as SubTab, label: 'Cash flow',        icon: Banknote     },
+  { id: 'ageing'  as SubTab, label: 'Ageing',           icon: Hourglass    },
+  { id: 'ledger'  as SubTab, label: 'Account ledger',   icon: BookOpen     },
 ]
-
-// ─────────────────────────────────────────────────────────────────────────────
-// INCOME STATEMENT PANEL
-// ─────────────────────────────────────────────────────────────────────────────
-
-function IncomeStatementPanel() {
-  // [UNIVERSAL PERIOD FILTER] Default range = the viewing term's dates (the
-  // old default was "Jan 1 of this calendar year -> today", unrelated to the
-  // school term). The page re-keys this tab when the period changes.
-  const termRange = useViewingTermRange()
-  const [from,   setFrom]   = useState(() => termRange?.start ?? `${new Date().getFullYear()}-01-01`)
-  const [to,     setTo]     = useState(() => termRange?.end ?? new Date().toISOString().slice(0, 10))
-  const [data,   setData]   = useState<IncomeStatement | null>(null)
-  const [loading, setLoading] = useState(false)
-
-  async function load() {
-    setLoading(true)
-    try {
-      const result = await apiFetch<IncomeStatement>(
-        `/finances/accounting/income-statement?from=${from}&to=${to}`,
-      )
-      setData(result)
-    } finally { setLoading(false) }
-  }
-
-  return (
-    <div className="space-y-5">
-      <div className="flex items-end gap-4 flex-wrap">
-        <div>
-          <label className="block text-xs font-heading font-semibold text-muted mb-1.5">From</label>
-          <input type="date" value={from} onChange={(e) => setFrom(e.target.value)}
-            className="min-h-11 border border-base rounded-xl px-3 text-sm bg-page text-body focus:outline-none focus:ring-2 focus:ring-brand-teal/25" />
-        </div>
-        <div>
-          <label className="block text-xs font-heading font-semibold text-muted mb-1.5">To</label>
-          <input type="date" value={to} onChange={(e) => setTo(e.target.value)}
-            className="min-h-11 border border-base rounded-xl px-3 text-sm bg-page text-body focus:outline-none focus:ring-2 focus:ring-brand-teal/25" />
-        </div>
-        <button type="button" onClick={load} disabled={loading}
-          className="min-h-11 px-5 rounded-xl text-sm font-heading font-semibold bg-brand-deep text-white hover:brightness-110 transition-colors disabled:opacity-60">
-          {loading ? 'Loading…' : 'Generate'}
-        </button>
-      </div>
-
-      {data && (
-        <div className="space-y-4">
-          {/* Net surplus card */}
-          <div className={`rounded-2xl p-6 border ${data.netSurplus >= 0 ? 'bg-emerald-50 border-emerald-200' : 'bg-brand-coral/8 border-brand-coral/25'}`}>
-            <p className="text-xs font-heading font-semibold text-muted mb-1">Net surplus / (deficit)</p>
-            <p className={`text-3xl font-bold font-heading tabular ${data.netSurplus >= 0 ? 'text-emerald-700' : 'text-tone-coral'}`}>
-              {formatMWK(data.netSurplus)}
-            </p>
-          </div>
-
-          <div className="grid md:grid-cols-2 gap-5">
-            {/* Revenue */}
-            <div className="overflow-hidden">
-              <div className="bg-emerald-50 border-b border-emerald-100 px-4 py-3 flex items-center justify-between">
-                <span className="font-heading font-semibold text-sm text-emerald-700 flex items-center gap-2">
-                  <TrendingUp className="w-4 h-4" /> Revenue
-                </span>
-                <span className="font-bold font-heading text-emerald-700 tabular">{formatMWK(data.totalRevenue)}</span>
-              </div>
-              <div className="divide-y divide-base">
-                {data.revenueLines.map((l) => (
-                  <div key={l.code} className="flex items-center justify-between px-4 py-2.5 text-sm">
-                    <span className="text-muted">{l.code} - {l.account}</span>
-                    <span className="font-medium tabular text-body">{formatMWK(l.amount)}</span>
-                  </div>
-                ))}
-              </div>
-            </div>
-
-            {/* Expenses */}
-            <div className="overflow-hidden">
-              <div className="bg-brand-coral/8 border-b border-brand-coral/20 px-4 py-3 flex items-center justify-between">
-                <span className="font-heading font-semibold text-sm text-tone-coral flex items-center gap-2">
-                  <TrendingDown className="w-4 h-4" /> Expenses
-                </span>
-                <span className="font-bold font-heading text-tone-coral tabular">{formatMWK(data.totalExpenses)}</span>
-              </div>
-              <div className="divide-y divide-base">
-                {data.expenseLines.map((l) => (
-                  <div key={l.code} className="flex items-center justify-between px-4 py-2.5 text-sm">
-                    <span className="text-muted">{l.code} - {l.account}</span>
-                    <span className="font-medium tabular text-body">{formatMWK(l.amount)}</span>
-                  </div>
-                ))}
-              </div>
-            </div>
-          </div>
-        </div>
-      )}
-    </div>
-  )
-}
-
-// ─────────────────────────────────────────────────────────────────────────────
-// TRIAL BALANCE PANEL
-// ─────────────────────────────────────────────────────────────────────────────
-
-function TrialBalancePanel() {
-  const [rows, setRows]     = useState<TrialBalanceLine[]>([])
-  // R19 — starts `true`, not `false`: the mount effect below always fetches
-  // immediately, so initializing to the loading state the very first render
-  // already knows it'll be in means the effect needs no setState of its own
-  // before starting the request (the `.then`/`.finally` continuations below
-  // are already correctly deferred, not flagged).
-  const [loading, setLoading] = useState(true)
-
-  useEffect(() => {
-    apiFetch<TrialBalanceLine[]>('/finances/accounting/trial-balance')
-      .then(setRows)
-      .finally(() => setLoading(false))
-  }, [])
-
-  const totalDebit  = rows.reduce((s, r) => s + r.debit,  0)
-  const totalCredit = rows.reduce((s, r) => s + r.credit, 0)
-
-  if (loading) return <div className="text-center py-12 text-muted text-sm">Loading trial balance…</div>
-
-  return (
-    <div className="overflow-hidden">
-      <div className="overflow-x-auto">
-        <table className="w-full text-sm border-collapse">
-          <thead>
-            <tr className="bg-page border-b border-base">
-              {['Code', 'Account Name', 'Type', 'Debit (MWK)', 'Credit (MWK)'].map((h) => (
-                <th key={h} className="px-4 py-3 text-left text-xs font-heading font-semibold text-muted ">
-                  {h}
-                </th>
-              ))}
-            </tr>
-          </thead>
-          <tbody className="divide-y divide-base">
-            {rows.map((r) => (
-              <tr key={r.code} className="hover:bg-page transition-colors">
-                <td className="px-4 py-3 font-mono text-xs text-muted">{r.code}</td>
-                <td className="px-4 py-3 font-medium">{r.name}</td>
-                <td className="px-4 py-3 text-xs text-muted">{r.type}</td>
-                <td className="px-4 py-3 text-right tabular">{r.debit > 0 ? formatMWK(r.debit) : '—'}</td>
-                <td className="px-4 py-3 text-right tabular">{r.credit > 0 ? formatMWK(r.credit) : '—'}</td>
-              </tr>
-            ))}
-          </tbody>
-          <tfoot>
-            <tr className="bg-page border-t-2 border-base font-bold">
-              <td colSpan={3} className="px-4 py-3 text-xs text-muted">Totals</td>
-              <td className="px-4 py-3 text-right tabular text-brand-navy">{formatMWK(totalDebit)}</td>
-              <td className="px-4 py-3 text-right tabular text-brand-navy">{formatMWK(totalCredit)}</td>
-            </tr>
-          </tfoot>
-        </table>
-      </div>
-    </div>
-  )
-}
 
 // ─────────────────────────────────────────────────────────────────────────────
 // ACCOUNT LEDGER PANEL
@@ -325,7 +171,7 @@ function AccountLedgerPanel() {
 // ─────────────────────────────────────────────────────────────────────────────
 
 export function AccountingLedgerTab() {
-  const [subTab, setSubTab] = useState<SubTab>('income')
+  const [subTab, setSubTab] = useState<SubTab>('trial')
 
   return (
     <div className="space-y-6">
@@ -335,7 +181,7 @@ export function AccountingLedgerTab() {
           Accounting ledger
         </h2>
         <p className="text-sm text-muted mt-0.5">
-          Double-entry bookkeeping: income statement, trial balance, and account ledger.
+          Statements read from the ledger: trial balance, income statement, balance sheet, cash flow and ageing, with the account ledger to look behind them.
         </p>
       </div>
 
@@ -347,9 +193,12 @@ export function AccountingLedgerTab() {
         id="accounting-tabs"
       />
 
-      {subTab === 'income' && <IncomeStatementPanel />}
-      {subTab === 'trial'  && <TrialBalancePanel  />}
-      {subTab === 'ledger' && <AccountLedgerPanel  />}
+      {subTab === 'trial'   && <TrialBalancePanel />}
+      {subTab === 'income'  && <IncomeStatementPanel />}
+      {subTab === 'balance' && <BalanceSheetPanel />}
+      {subTab === 'cash'    && <CashFlowPanel />}
+      {subTab === 'ageing'  && <AgeingPanel />}
+      {subTab === 'ledger'  && <AccountLedgerPanel />}
     </div>
   )
 }

@@ -1253,3 +1253,24 @@ export const CashCountListQuerySchema = z.object({
 export const PaymentDisputeSchema = z.object({ reason: P7ReasonSchema }).strict()
 export const PaymentVerificationReportQuerySchema = z.object({ from: P7DaySchema, to: P7DaySchema }).refine(periodInOrder, PERIOD_ORDER)
 export type PaymentVerificationReportQuery = z.infer<typeof PaymentVerificationReportQuerySchema>
+
+// [P8-01] Statements. A period statement is asked for by a financial period (periodId) or by two days (from, to), never both.
+// A balance sheet is asked for as at a day (asAt, default today) or as at the end of a period.
+const P8DaySchema = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Choose a date.')
+export const StatementPeriodQuerySchema = z.object({
+  periodId: z.string().trim().min(1).optional(),
+  from: P8DaySchema.optional(),
+  to: P8DaySchema.optional(),
+}).superRefine((value, ctx) => {
+  const days = value.from !== undefined || value.to !== undefined
+  if (value.periodId && days) ctx.addIssue({ code: 'custom', message: 'Choose a period or two dates, not both.', path: ['periodId'] })
+  else if (!value.periodId && (value.from === undefined || value.to === undefined)) ctx.addIssue({ code: 'custom', message: 'Choose a period or both dates.', path: ['periodId'] })
+  else if (value.from !== undefined && value.to !== undefined && value.from > value.to) ctx.addIssue({ code: 'custom', message: 'The first day cannot be after the last day.', path: ['to'] })
+})
+export type StatementPeriodQuery = z.infer<typeof StatementPeriodQuerySchema>
+
+export const StatementAsAtQuerySchema = z.object({
+  asAt: P8DaySchema.optional(),
+  periodId: z.string().trim().min(1).optional(),
+}).refine((value) => !(value.asAt && value.periodId), { message: 'Choose a date or a period, not both.', path: ['asAt'] })
+export type StatementAsAtQuery = z.infer<typeof StatementAsAtQuerySchema>
