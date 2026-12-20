@@ -242,6 +242,20 @@ When cash control is switched on:
 
 After the merge: `_prisma_migrations` shows it with `finished_at` set, and `SELECT count(*) FROM payments WHERE "verificationStatus" = 'DISPUTED'` is 0.
 
+## 2h. Merging P8-03 (`20270111000000_period_close_guards`)
+
+Additive and safe to run twice. One transaction. It adds a check that a reopen record says who and why (added NOT VALID, so no old row is scanned and none can fail), replaces the function behind the period guard trigger so that a closed month cannot go back to open without a reopen time, person and reason, and adds a second trigger that freezes the saved month-end balances (`account_period_balances`) while their month is closed. No existing row is touched. The previous application version never closes or reopens a month, so it is not affected.
+
+Before the merge: the rolled-back trial (§2) has been done on a Neon branch, and `periodClose.itest.ts` and `ledgerStatements.itest.ts` have passed on the test branch (both written, never run).
+
+Switching on: there is no new switch. The statements and the Control Centre are shown by permission, and the checklist items for reconciliation, receivables and payroll are marked "not in use" while the matching switch (accounts registry, receivables, payroll) is off. Nothing changes for users until a High Rank person opens Settings, Finance, Periods and starts closing a month. **Before the first close:**
+- Reconcile every live bank and mobile money account to the month end (Cash & banks, Reconciliation). While the accounts registry is off, the item is shown as not in use.
+- Look at the Control Centre: no open serious problem should remain, and the trial balance and balance sheet should both say balanced.
+- Remember that closing locks the month for everyone, including direct database changes. Reopening needs a reason and only the latest closed month can be reopened.
+- The five payments with no ledger entry are repaired in P9; until then the "no open serious problems" item may block the close of the month they belong to. Mark them as seen only if you accept that.
+
+After the merge: `_prisma_migrations` shows it with `finished_at` set; `SELECT count(*) FROM account_period_balances` is 0 until the first close.
+
 ## 3. Rolling a migration back
 
 Because migrations are additive, the first response to a problem is **to switch the module's flag off**

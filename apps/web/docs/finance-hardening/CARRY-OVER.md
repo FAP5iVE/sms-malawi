@@ -224,3 +224,13 @@ Possible. Part 6 §2: P3 depends on P2, and P4 depends on P2 only. Conditions:
 - This sets aside plan rule 1 (one agent at a time) by the owner's choice.
 - All chats count toward the same usage limit.
 - Each preview takes a Neon branch, so watch the limit of 10.
+
+## 12. What P8 leaves for later
+
+- P8-05 fixed assets and P8-06 inventory valuation wait for the owner's answers to OQ-14 and OQ-15.
+- The High Rank override for a soft-closed month is built into `postEntry`, but no caller passes it. It needs the manual journal approval and reversal service, which does not exist yet.
+- The close checklist names the screen to go to but is not a link.
+- Not written: integrity rules INV-04, 13, 15, 16, 17, 18, 21, 22, 23, 25 and 30 (see I-615).
+- Ageing and control accounts have no PDF or Excel export.
+- No integration suite for P8 has run; no P8 screen has been looked at in a browser.
+- The five payments with no ledger entry (P9) may block a month's close through the "no open serious problems" item.
