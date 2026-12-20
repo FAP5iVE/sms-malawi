@@ -11,6 +11,10 @@
  */
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 
+const h = vi.hoisted(() => ({ reportsOn: false, byMonth: vi.fn() }))
+vi.mock('@/server/services/settingsService', () => ({ isFinanceV2: vi.fn(async () => h.reportsOn) }))
+vi.mock('@/server/services/registerReportingService', () => ({ registerByMonth: h.byMonth }))
+
 vi.mock('@/lib/prisma', () => ({
   prisma: {
     payment:      { findMany: vi.fn() },
@@ -33,6 +37,7 @@ const mp = prisma as unknown as {
 describe('forecastService.getCashFlowForecast', () => {
   beforeEach(() => {
     vi.clearAllMocks()
+    h.reportsOn = false
     mp.payment.findMany.mockResolvedValue([])
     mp.feeStructure.findMany.mockResolvedValue([])
     mp.student.groupBy.mockResolvedValue([])
@@ -54,5 +59,32 @@ describe('forecastService.getCashFlowForecast', () => {
   it('aligns the netCashFlow series length with the revenue series', async () => {
     const report = await forecast.getCashFlowForecast('2025/2026', 3)
     expect(report.netCashFlow).toHaveLength(report.feeRevenue.length)
+  })
+
+  describe('with finance.v2.reports ON (P8-02: the register, payroll included)', () => {
+    beforeEach(() => {
+      h.reportsOn = true
+      h.byMonth.mockResolvedValue([
+        { month: '2025-10', totals: { FEES_RECEIVED: '500.00', EXPENSES_PAID: '200.00', PAYROLL_PAID: '300.00' } },
+        { month: '2025-11', totals: { FEES_RECEIVED: '100.00', EXPENSES_PAID: '0.00', PAYROLL_PAID: '250.00' } },
+      ])
+    })
+
+    it('takes actual fees from the register and counts payroll in the expenses', async () => {
+      const report = await forecast.getCashFlowForecast('2025/2026')
+      expect(h.byMonth).toHaveBeenCalledWith('2025-09-01', '2026-08-31')
+      expect(report.feeRevenue.find((p) => p.label === 'Oct 2025')?.actual).toBe(500)
+      expect(report.expenses.find((p) => p.label === 'Oct 2025')?.actual).toBe(500)
+      expect(report.expenses.find((p) => p.label === 'Nov 2025')?.actual).toBe(250)
+      expect(report.netCashFlow.find((p) => p.label === 'Oct 2025')?.actual).toBe(0)
+      expect(report.totalActualRev).toBe(600)
+      expect(report.totalActualExp).toBe(750)
+    })
+
+    it('does not read the payment or expense tables', async () => {
+      await forecast.getCashFlowForecast('2025/2026')
+      expect(mp.payment.findMany).not.toHaveBeenCalled()
+      expect(mp.expense.findMany).not.toHaveBeenCalled()
+    })
   })
 })

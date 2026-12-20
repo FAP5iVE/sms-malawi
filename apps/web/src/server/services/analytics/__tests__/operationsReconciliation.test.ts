@@ -106,6 +106,9 @@ vi.mock('@/lib/prisma', () => ({
   }),
 }))
 
+// [P8-02] financeAnalytics reads the budget position from budgetService; this file never asks for it.
+vi.mock('@/server/services/budgetService', () => ({ budgetPosition: vi.fn(async () => []) }))
+
 const { getAssetRegisterReport, getProcurementValue, getStockReport, getStocktakeReport } = await import ('../operationsAnalytics')
 const { openCommitments } = await import ('../financeAnalytics')
 

@@ -159,20 +159,6 @@ export function reconcilePayments(
 
 // ─── Budgets ─────────────────────────────────────────────────────────────────
 
-export interface BudgetInput {
-  category: string
-  /** null = annual budget (applies to every term of the year). */
-  term: number | null
-  allocated: number
-}
-
-export interface ExpenseInput {
-  category: string
-  term: number
-  /** Only APPROVED expenses may be passed in. */
-  amount: number
-}
-
 export interface BudgetPositionRow {
   category: string
   allocated: number
@@ -194,75 +180,8 @@ export interface BudgetPosition {
   unbudgetedSpend: number
 }
 
-/**
- * Budget position for a term view (`term` set) or the whole year (`term` null).
- *
- * Term view: the term's own budgets plus annual budgets (which the system
- * treats as applying to every term). A term budget is consumed by that term's
- * spending; an annual budget by all spending in the year up to and including
- * the selected term. Each expense is therefore counted once per category —
- * earlier terms' spend is only brought in when an annual budget exists to
- * absorb it.
- */
-export function budgetPosition(
-  budgets: readonly BudgetInput[],
-  expenses: readonly ExpenseInput[],
-  term: number | null,
-): BudgetPosition {
-  const inScope = budgets.filter((b) => term === null || b.term === null || b.term === term)
-
-  const allocatedBy = new Map<string, number>()
-  const annualBy = new Map<string, number>()
-  for (const b of inScope) {
-    allocatedBy.set(b.category, (allocatedBy.get(b.category) ?? 0) + finite(b.allocated))
-    if (b.term === null) annualBy.set(b.category, (annualBy.get(b.category) ?? 0) + finite(b.allocated))
-  }
-
-  const spentBy = new Map<string, number>()
-  const allSpendCategories = new Set<string>()
-  for (const e of expenses) {
-    allSpendCategories.add(e.category)
-    let counts: boolean
-    if (term === null) counts = true
-    else if (e.term === term) counts = true
-    else counts = e.term < term && (annualBy.get(e.category) ?? 0) > 0
-    if (counts) spentBy.set(e.category, (spentBy.get(e.category) ?? 0) + finite(e.amount))
-  }
-
-  const rows: BudgetPositionRow[] = []
-  let allocated = 0
-  let spent = 0
-  for (const [category, alloc] of allocatedBy) {
-    const s = spentBy.get(category) ?? 0
-    allocated += alloc
-    spent += s
-    rows.push({
-      category,
-      allocated: round(alloc, 2),
-      spent: round(s, 2),
-      utilisation: ratioPct(s, alloc),
-      unbudgeted: false,
-    })
-  }
-
-  let unbudgetedSpend = 0
-  for (const category of allSpendCategories) {
-    if (allocatedBy.has(category)) continue
-    const s = spentBy.get(category) ?? 0
-    if (s <= 0) continue
-    unbudgetedSpend += s
-    rows.push({ category, allocated: 0, spent: round(s, 2), utilisation: null, unbudgeted: true })
-  }
-
-  rows.sort((a, b) => a.category.localeCompare(b.category))
-  return {
-    rows,
-    allocated: round(allocated, 2),
-    spent: round(spent, 2),
-    utilisation: ratioPct(spent, allocated),
-    unbudgetedSpend: round(unbudgetedSpend, 2),
-  }
-}
+// [P8-02, X-31] The budget position is `budgetService.budgetPosition` alone; `financeAnalytics.loadBudgetPosition` rolls it up.
+// The second calculation that used to live here was removed so the two cannot disagree.
 
 // ─── Purchase-order commitments ──────────────────────────────────────────────
 

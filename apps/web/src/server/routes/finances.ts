@@ -150,7 +150,8 @@ import * as settingsService from '@/server/services/settingsService'
 import { serializeDecimals } from '@/lib/serialize'
 import * as accountingService from '@/server/services/accountingService'
 import * as forecastService from '@/server/services/forecastService'
-import { generateFinancialReport } from '@/server/services/reportExportService'
+import { generateFinancialReport, type ReportType as ExportReportType } from '@/server/services/reportExportService'
+import { STATEMENT_REPORT_TYPES } from '@shared/types/finance-statements'
 import { getSignedViewUrl, uploadFile } from '@/lib/storage'
 import { prisma } from '@/lib/prisma'
 import { bulkGenerateInvoices } from '@/server/services/bulkInvoiceService'
@@ -169,6 +170,8 @@ type ReportType = 'fee_collection' | 'outstanding_balances' | 'expense_breakdown
 const VALID_REPORT_TYPES: ReportType[] = [
   'fee_collection', 'outstanding_balances', 'expense_breakdown', 'payroll_summary',
 ]
+// [P8-02] The ledger statements can be exported as workbooks; they are viewed on the Accounting tab, not through /reports/data.
+const EXPORT_REPORT_TYPES: string[] = [...VALID_REPORT_TYPES, ...STATEMENT_REPORT_TYPES]
 
 /** Academic year from an explicit ?academicYear=, otherwise the school's
  *  CURRENT year from SystemSettings. Every route below that used to default
@@ -2067,10 +2070,10 @@ financesRouter.post(
   async (req, res) => {
     const { type } = req.body as { type: string }
     const { academicYear, term } = await settingsService.resolvePeriod(req.body)
-    if (!VALID_REPORT_TYPES.includes(type as ReportType)) {
-      return res.status(400).json({ error: `type must be one of: ${VALID_REPORT_TYPES.join(', ')}` })
+    if (!EXPORT_REPORT_TYPES.includes(type)) {
+      return res.status(400).json({ error: `type must be one of: ${EXPORT_REPORT_TYPES.join(', ')}` })
     }
-    const downloadUrl = await generateFinancialReport(type as ReportType, academicYear, Number(term))
+    const downloadUrl = await generateFinancialReport(type as ExportReportType, academicYear, Number(term))
     res.json({ downloadUrl })
   }
 )

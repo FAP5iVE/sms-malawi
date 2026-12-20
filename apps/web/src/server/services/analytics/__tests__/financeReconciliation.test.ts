@@ -135,6 +135,19 @@ vi.mock('@/lib/prisma', () => ({
   prisma: makeFakePrisma({ invoice: invoices, payment: payments, budget: budgets, expense: expenses, purchaseOrder: purchaseOrders, installment: installments }),
 }))
 
+// [P8-02, X-31] The position of each approved budget line is `budgetService.budgetPosition`; the analytics only roll it up by
+// category. This stand-in returns what it holds for the fixture: the lines in scope, with what was spent on each.
+vi.mock('@/server/services/budgetService', () => ({
+  budgetPosition: vi.fn(async (_year: string, options: { term?: number } = {}) => {
+    const lines = [
+      { category: 'UTILITIES', term: 1, allocated: 100_000, spent: 90_000 },
+      { category: 'UTILITIES', term: 2, allocated: 120_000, spent: 30_000 },
+      { category: 'MAINTENANCE', term: null, allocated: 300_000, spent: 120_000 },
+    ]
+    return lines.filter((l) => !options.term || l.term === options.term || l.term === null)
+  }),
+}))
+
 const {
   billing,
   getFinanceAging,
@@ -215,7 +228,7 @@ describe('finance reconciliation — controlled dataset', () => {
     expect(mix.byMethod.reduce((s, m) => s + m.count, 0)).toBe(mix.paymentCount)
   })
 
-  it('budget position uses live approved expenses, counts each expense once, and reports unbudgeted spend', async () => {
+  it('budget position rolls up the one position per category and reports spend in categories with no budget', async () => {
     const [o, pos] = await Promise.all([getFinanceOverview(YEAR, 2), loadBudgetPosition(YEAR, 2)])
     expect(pos.allocated).toBe(420_000) // term-2 utilities + annual maintenance
     expect(pos.spent).toBe(150_000) // utilities T2 30,000 + maintenance T1+T2 120,000

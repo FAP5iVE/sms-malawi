@@ -56,6 +56,10 @@ import { getPassingGrades, isPassingClassification, isDistinctionGrade, type Exa
 import { findUniversity, institutionKey } from '@shared/constants/universities'
 import type { ApiPayrollBreakdownPoint } from '@shared/types/api'
 import { loadBudgetPosition } from '@/server/services/analytics/financeAnalytics'
+import { logger } from '@/lib/logger'
+import { loadTermWindow, loadYearWindow, registerTotals } from '@/server/services/registerReportingService'
+import { incomeStatement } from '@/server/services/ledgerStatementService'
+import { isFinanceV2 } from '@/server/services/settingsService'
 import {
   PAYROLL_COUNTED_STATUSES,
   groupOutstandingByClass,
@@ -833,6 +837,22 @@ export async function getFinanceExpenseBreakdown(
   academicYear: string,
   term?: number,
 ): Promise<CategoryBreakdown[]> {
+  // [P8-02, D-26] With finance.v2.reports ON the breakdown is what the ledger says the school spent, by expense account
+  // and including payroll costs, so it adds up to the income statement's expenses for the same days.
+  if (await isFinanceV2('reports')) {
+    const window = term !== undefined ? await loadTermWindow(academicYear, term) : await loadYearWindow(academicYear)
+    if (window) {
+      const statement = await incomeStatement(window)
+      const lines = statement.sections
+        .filter((section) => section.key === 'OPERATING_EXPENSE' || section.key === 'OTHER_EXPENSE')
+        .flatMap((section) => section.lines)
+        .filter((line) => Number(line.amount) > 0)
+        .sort((a, b) => Number(b.amount) - Number(a.amount))
+      const ledgerTotal = lines.reduce((s, l) => s + Number(l.amount), 0)
+      return lines.map((l) => ({ category: l.name, value: Math.round(Number(l.amount)), pct: pct(Number(l.amount), ledgerTotal) }))
+    }
+    logger.warn({ academicYear, term }, 'reports: no usable term dates, expense breakdown read from the expense records')
+  }
   const groups = await prisma.expense.groupBy({
     by: ['category'],
     _sum: { amount: true },
@@ -899,10 +919,28 @@ export async function getFinanceBudgetVsActual(
  * not guaranteed to include the term actually being asked about.
  */
 export async function getFinanceCashFlow(academicYear: string): Promise<CashFlowRow[]> {
-  const payrollRuns = await completedPayrollRuns()
+  // [P8-02, D-26] With finance.v2.reports ON each term's figures come from the register: fees received, money paid out
+  // for expenses, and payroll paid (salaries and what was paid over to the tax office and pension funds).
+  const fromRegister = await isFinanceV2('reports')
+  const payrollRuns = fromRegister ? [] : await completedPayrollRuns()
 
   return Promise.all(
     [1, 2, 3].map(async (term) => {
+      if (fromRegister) {
+        const window = await loadTermWindow(academicYear, term)
+        if (window) {
+          const totals = await registerTotals(window.from, window.to)
+          const revenue = Number(totals.FEES_RECEIVED)
+          const expenseTotal = Number(totals.EXPENSES_PAID)
+          const payroll = Number(totals.PAYROLL_PAID)
+          return {
+            academicYear, term,
+            revenue: Math.round(revenue), expenses: Math.round(expenseTotal), payroll: Math.round(payroll),
+            net: Math.round(revenue - expenseTotal - payroll),
+          }
+        }
+        logger.warn({ academicYear, term }, 'reports: no usable term dates, cash flow read from invoices and expenses')
+      }
       const [invoices, expenses] = await Promise.all([
         prisma.invoice.aggregate({
           _sum: { paidAmount: true },
@@ -915,7 +953,7 @@ export async function getFinanceCashFlow(academicYear: string): Promise<CashFlow
       ])
       const revenue = Number(invoices._sum.paidAmount ?? 0)
       const expenseTotal = Number(expenses._sum.amount ?? 0)
-      const payroll = payrollForTerm(payrollRuns, academicYear, term)
+      const payroll = payrollForTerm(fromRegister ? await completedPayrollRuns() : payrollRuns, academicYear, term)
 
       return {
         academicYear,
@@ -2008,4 +2046,4 @@ export async function getPlacementAnalytics(academicYear: string): Promise<Place
     genderBreakdown: { male, female },
     topUniversities,
   }
-}
+}

@@ -1,6 +1,5 @@
 import { describe, it, expect } from 'vitest'
 import {
-  budgetPosition,
   openLineValue,
   openPoCommitment,
   payrollForTerm,
@@ -72,74 +71,6 @@ describe('reconcilePayments (received = applied + held as credit)', () => {
     const r = reconcilePayments([10], 30)
     expect(r.heldAsCredit).toBe(0)
     expect(r.appliedExceedsReceived).toBe(true)
-  })
-})
-
-describe('budgetPosition', () => {
-  const budgets = [
-    { category: 'UTILITIES', term: 1, allocated: 100_000 },
-    { category: 'UTILITIES', term: 2, allocated: 120_000 },
-    { category: 'MAINTENANCE', term: null, allocated: 300_000 },
-    { category: 'LIBRARY', term: null, allocated: 0 },
-  ]
-  const expenses = [
-    { category: 'UTILITIES', term: 1, amount: 90_000 },
-    { category: 'UTILITIES', term: 2, amount: 30_000 },
-    { category: 'MAINTENANCE', term: 1, amount: 50_000 },
-    { category: 'MAINTENANCE', term: 2, amount: 70_000 },
-    { category: 'TRANSPORT', term: 2, amount: 15_000 },
-  ]
-
-  it('term view = that term’s budgets + annual budgets; each expense counted once', () => {
-    const p = budgetPosition(budgets, expenses, 2)
-    const by = Object.fromEntries(p.rows.map((r) => [r.category, r]))
-    // Utilities: only term-2 budget and term-2 spend (no annual budget absorbs term 1).
-    expect(by.UTILITIES).toMatchObject({ allocated: 120_000, spent: 30_000, utilisation: 25 })
-    // Maintenance: annual budget absorbs year-to-date spend (term 1 + term 2).
-    expect(by.MAINTENANCE).toMatchObject({ allocated: 300_000, spent: 120_000, utilisation: 40 })
-    expect(p.allocated).toBe(420_000)
-    expect(p.spent).toBe(150_000)
-    expect(p.utilisation).toBeCloseTo(35.7, 1)
-  })
-
-  it('reports unbudgeted spend separately and never nets it against allocation', () => {
-    const p = budgetPosition(budgets, expenses, 2)
-    expect(p.unbudgetedSpend).toBe(15_000)
-    const t = p.rows.find((r) => r.category === 'TRANSPORT')
-    expect(t).toMatchObject({ allocated: 0, spent: 15_000, utilisation: null, unbudgeted: true })
-    expect(p.spent).toBe(150_000) // excludes transport
-  })
-
-  it('a budget with zero allocation has a null utilisation, not 0% or Infinity', () => {
-    const p = budgetPosition(budgets, [{ category: 'LIBRARY', term: 1, amount: 500 }], 1)
-    expect(p.rows.find((r) => r.category === 'LIBRARY')?.utilisation).toBeNull()
-  })
-
-  it('year view sums every term', () => {
-    const p = budgetPosition(budgets, expenses, null)
-    expect(p.allocated).toBe(520_000)
-    expect(p.spent).toBe(240_000)
-  })
-
-  it('no budgets → null utilisation', () => {
-    const p = budgetPosition([], expenses, 1)
-    expect(p.utilisation).toBeNull()
-    expect(p.allocated).toBe(0)
-  })
-
-  it('does not double count when a category has several budgets (the cached-spent bug)', () => {
-    // Two departments budget MAINTENANCE; one 60,000 expense must count once.
-    const p = budgetPosition(
-      [
-        { category: 'MAINTENANCE', term: 1, allocated: 100_000 },
-        { category: 'MAINTENANCE', term: 1, allocated: 100_000 },
-      ],
-      [{ category: 'MAINTENANCE', term: 1, amount: 60_000 }],
-      1,
-    )
-    expect(p.spent).toBe(60_000)
-    expect(p.allocated).toBe(200_000)
-    expect(p.utilisation).toBe(30)
   })
 })
 

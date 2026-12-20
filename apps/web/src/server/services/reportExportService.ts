@@ -32,12 +32,23 @@ import { uploadFile, getSignedViewUrl, FILE_PREFIX } from '@/lib/storage'
 import { getRasterSchoolLogo } from '@/server/services/schoolLogoService'
 import { getIdentitySettings } from '@/server/services/settingsService'
 import { statusWord } from '@/lib/hills/statusWord'
+import type { StatementReportType } from '@shared/types/finance-statements'
+import { FinancialError } from '@/server/lib/financialUnitOfWork'
+import { balanceSheet, incomeStatement, trialBalance } from '@/server/services/ledgerStatementService'
+import { cashFlow } from '@/server/services/cashFlowService'
+import { loadTermWindow } from '@/server/services/registerReportingService'
 
-type ReportType =
+export type ReportType =
   | 'fee_collection'
   | 'outstanding_balances'
   | 'expense_breakdown'
   | 'payroll_summary'
+  // [P8-02] The ledger statements for the term's days, as workbooks.
+  | 'trial_balance'
+  | 'income_statement'
+  | 'balance_sheet'
+  | 'cash_flow'
+
 
 export async function generateFinancialReport(
   type: ReportType,
@@ -67,6 +78,12 @@ export async function generateFinancialReport(
       break
     case 'payroll_summary':
       await buildPayrollSheet(wb, new Date().getFullYear(), brand)
+      break
+    case 'trial_balance':
+    case 'income_statement':
+    case 'balance_sheet':
+    case 'cash_flow':
+      await buildStatementSheet(wb, type, academicYear, term, brand)
       break
   }
 
@@ -248,6 +265,71 @@ async function buildExpenseSheet(wb: ExcelJS.Workbook, academicYear: string, ter
       statusWord(e.status),
     ])
   })
+
+  // [P8-02] Only approved expenses are spending, and payroll is spending too. The totals below come from the ledger for the
+  // term's days so they agree with the income statement; the list above is the detail behind the expense records.
+  const approved = expenses.filter((e) => e.status === 'APPROVED').reduce((sum, e) => sum + Number(e.amount), 0)
+  ws.addRow([])
+  const approvedRow = ws.addRow(['Approved expenses in the list', '', approved])
+  approvedRow.font = { bold: true }
+  const window = await loadTermWindow(academicYear, term)
+  if (window) {
+    const statement = await incomeStatement(window)
+    const ledgerRow = ws.addRow(['All expenses in the ledger, payroll included', `${window.from} to ${window.to}`, Number(statement.totalExpenses)])
+    ledgerRow.font = { bold: true }
+  }
+}
+
+/** One workbook sheet per statement, for the term's days (a balance sheet and trial balance are read at the term's last day). */
+async function buildStatementSheet(wb: ExcelJS.Workbook, type: StatementReportType, academicYear: string, term: number, brand: SheetBrand) {
+  const window = await loadTermWindow(academicYear, term)
+  if (!window) throw new FinancialError('VALIDATION_ERROR', 400, 'The term dates are not set, so the statement has no days to cover. Set them in the school settings.')
+  const subtitle = `${window.from} to ${window.to} · Academic Year ${academicYear} · Term ${term}`
+  const money = (text: string) => Number(text)
+
+  let title: string
+  let cols: string[]
+  let rows: Array<Array<string | number>>
+  if (type === 'trial_balance') {
+    const tb = await trialBalance({ asAt: window.to })
+    title = 'Trial balance'
+    cols = ['Code', 'Account', 'Debit (MWK)', 'Credit (MWK)']
+    rows = tb.rows.filter((r) => Number(r.closing) !== 0).map((r) => [r.code, r.name, money(r.closingDebit), money(r.closingCredit)])
+    rows.push(['', 'Total', money(tb.totals.closingDebit), money(tb.totals.closingCredit)])
+    rows.push(['', tb.balanced ? 'Debits equal credits' : `Debits and credits differ by ${tb.difference}`, '', ''])
+  } else if (type === 'income_statement') {
+    const is = await incomeStatement(window)
+    title = 'Income statement'
+    cols = ['Section', 'Code', 'Account', 'Amount (MWK)']
+    rows = is.sections.flatMap((sec) => [...sec.lines.map((l) => [sec.label, l.code, l.name, money(l.amount)] as Array<string | number>), [sec.label, '', 'Total', money(sec.total)] as Array<string | number>])
+    rows.push(['', '', 'Net revenue', money(is.netRevenue)], ['', '', 'Total expenses', money(is.totalExpenses)], ['', '', is.netResult.startsWith('-') ? 'Deficit' : 'Surplus', money(is.netResult)])
+  } else if (type === 'balance_sheet') {
+    const bs = await balanceSheet({ asAt: window.to })
+    title = `Balance sheet as at ${window.to}`
+    cols = ['Section', 'Code', 'Account', 'Amount (MWK)']
+    rows = [...bs.assets, ...bs.liabilities, ...bs.equity].flatMap((sec) => [...sec.lines.map((l) => [sec.label, l.code, l.name, money(l.amount)] as Array<string | number>), [sec.label, '', 'Total', money(sec.total)] as Array<string | number>])
+    rows.push(['', '', 'Total assets', money(bs.totalAssets)], ['', '', 'Total liabilities and equity', money(bs.totalLiabilitiesAndEquity)])
+    rows.push(['', '', bs.balanced ? 'Assets equal liabilities plus equity' : `Assets differ by ${bs.difference}`, ''])
+  } else {
+    const cf = await cashFlow(window)
+    title = 'Cash flow'
+    cols = ['Direction', 'What for', 'Amount (MWK)']
+    rows = [['', 'Cash at the start', money(cf.openingCash)],
+      ...cf.received.map((l) => ['Received', l.label, money(l.amount)] as Array<string | number>),
+      ['Received', 'Total received', money(cf.totalReceived)],
+      ...cf.paid.map((l) => ['Paid', l.label, money(l.amount)] as Array<string | number>),
+      ['Paid', 'Total paid', money(cf.totalPaid)],
+      ['', 'Cash at the end', money(cf.closingCash)],
+      ['', cf.reconciles ? 'Agrees with the ledger' : `Differs from the ledger by ${cf.difference}`, '']]
+  }
+
+  const ws = wb.addWorksheet(title.slice(0, 31))
+  ws.columns = cols.map((_, i) => ({ width: i === cols.length - 2 ? 38 : 18 }))
+  styleHeader(ws, cols, addBanner(ws, brand, title, subtitle, cols.length))
+  for (const row of rows) {
+    const added = ws.addRow(row)
+    row.forEach((value, i) => { if (typeof value === 'number') added.getCell(i + 1).numFmt = '#,##0.00' })
+  }
 }
 
 async function buildPayrollSheet(wb: ExcelJS.Workbook, year: number, brand: SheetBrand) {

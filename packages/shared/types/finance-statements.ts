@@ -187,3 +187,9 @@ export interface ControlAccountReport {
   cutoverApplied: boolean
   agrees: boolean
 }
+
+// ─── Workbook exports ────────────────────────────────────────────────────────
+
+/** The statements that can be downloaded as workbooks for a term's days (Reports export). */
+export const STATEMENT_REPORT_TYPES = ['trial_balance', 'income_statement', 'balance_sheet', 'cash_flow'] as const
+export type StatementReportType = (typeof STATEMENT_REPORT_TYPES)[number]

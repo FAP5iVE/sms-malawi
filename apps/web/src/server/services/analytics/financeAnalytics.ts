@@ -13,9 +13,9 @@ import { prisma } from '@/lib/prisma'
 import type { ReportSectionData, AttentionItem, ReportInsight, ReportWarning } from '@shared/types/reporting'
 import type { ApiFinanceAging, ApiPaymentMix } from '@shared/types/reporting-finance'
 import { buildAging, type AgingInvoiceInput } from './financeAging'
+import { budgetPosition as linePosition } from '@/server/services/budgetService'
 import {
   OPEN_PO_STATUSES,
-  budgetPosition,
   openPoCommitment,
   reconcilePayments,
   summariseInvoices,
@@ -164,27 +164,49 @@ export async function billing(academicYear: string, term: number | null) {
 }
 
 /**
- * Budget position from LIVE approved expenses (see financeLogic.budgetPosition).
- * Shared by the finance overview, the attention queue and the Budget-vs-Actual
- * report so the three can never disagree.
+ * Budget position for the finance overview, the attention queue and the Budget-vs-Actual report.
+ *
+ * [P8-02, X-31] There is ONE position: `budgetService.budgetPosition` (allocated, committed, spent per approved line),
+ * rolled up here by category. This used to add up approved expenses by category on its own, which could disagree with
+ * the Budget tab. Spending in a category that has no approved line in scope is still reported (never netted off): the
+ * expenses are read by category only for that.
  */
 export async function loadBudgetPosition(academicYear: string, term: number | null): Promise<BudgetPosition> {
-  const [budgets, expenses] = await Promise.all([
-    prisma.budget.findMany({
-      // [P4-01] Only lines that take spending count as allocated (a draft or rejected line does not).
-      where: { academicYear, approvalStatus: 'APPROVED' },
-      select: { category: true, term: true, allocated: true },
-    }),
-    prisma.expense.findMany({
-      where: { academicYear, status: 'APPROVED', ...(term !== null ? { term: { lte: term } } : {}) },
-      select: { category: true, term: true, amount: true },
-    }),
-  ])
-  return budgetPosition(
-    budgets.map((b) => ({ category: b.category, term: b.term, allocated: num(b.allocated) })),
-    expenses.map((e) => ({ category: e.category, term: e.term, amount: num(e.amount) })),
-    term,
-  )
+  const lines = await linePosition(academicYear, { approvedOnly: true, ...(term !== null ? { term } : {}) })
+  const byCategory = new Map<string, { allocated: number; spent: number }>()
+  for (const line of lines) {
+    const slot = byCategory.get(line.category) ?? { allocated: 0, spent: 0 }
+    slot.allocated += num(line.allocated)
+    slot.spent += num(line.spent)
+    byCategory.set(line.category, slot)
+  }
+
+  const unbudgetedGroups = await prisma.expense.groupBy({
+    by: ['category'],
+    where: {
+      academicYear, status: 'APPROVED', ...(term !== null ? { term: { lte: term } } : {}),
+      ...(byCategory.size > 0 ? { category: { notIn: [...byCategory.keys()] as never } } : {}),
+    },
+    _sum: { amount: true },
+  })
+
+  const rows: BudgetPosition['rows'] = []
+  let allocated = 0
+  let spent = 0
+  for (const [category, slot] of byCategory) {
+    allocated += slot.allocated
+    spent += slot.spent
+    rows.push({ category, allocated: round(slot.allocated, 2), spent: round(slot.spent, 2), utilisation: ratioPct(slot.spent, slot.allocated), unbudgeted: false })
+  }
+  let unbudgetedSpend = 0
+  for (const group of unbudgetedGroups) {
+    const amount = num(group._sum.amount)
+    if (amount <= 0) continue
+    unbudgetedSpend += amount
+    rows.push({ category: group.category, allocated: 0, spent: round(amount, 2), utilisation: null, unbudgeted: true })
+  }
+  rows.sort((a, b) => a.category.localeCompare(b.category))
+  return { rows, allocated: round(allocated, 2), spent: round(spent, 2), utilisation: ratioPct(spent, allocated), unbudgetedSpend: round(unbudgetedSpend, 2) }
 }
 
 export async function openCommitments() {

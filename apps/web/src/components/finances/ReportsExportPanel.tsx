@@ -19,6 +19,8 @@ interface ReportDef {
   type: string
   label: string
   desc: string
+  /** The statement is read on the Accounting tab; here it can only be downloaded. */
+  downloadOnly?: boolean
 }
 
 const REPORTS: ReportDef[] = [
@@ -34,6 +36,11 @@ const REPORTS: ReportDef[] = [
   },
   { type: 'expense_breakdown', label: 'Expense breakdown', desc: 'All expenses by category' },
   { type: 'payroll_summary', label: 'Payroll summary', desc: 'Monthly payroll runs for the year' },
+  // [P8-02] The ledger statements for the term's days.
+  { type: 'trial_balance', label: 'Trial balance', desc: 'Every account at the end of the term, from the ledger', downloadOnly: true },
+  { type: 'income_statement', label: 'Income statement', desc: 'Revenue and expenses for the term, payroll included', downloadOnly: true },
+  { type: 'balance_sheet', label: 'Balance sheet', desc: 'What the school owns and owes at the end of the term', downloadOnly: true },
+  { type: 'cash_flow', label: 'Cash flow', desc: 'Money received and paid in the term, by what it was for', downloadOnly: true },
 ]
 
 type ReportRow = Record<string, string | number | null>
@@ -148,16 +155,20 @@ export function ReportsExportPanel({ academicYear, term }: { academicYear: strin
                 <p className="font-heading font-semibold text-sm text-brand-navy">{r.label}</p>
                 <p className="text-xs text-muted mt-0.5">{r.desc}</p>
                 <div className="flex items-center gap-2 mt-2">
-                  <button
-                    type="button"
-                    onClick={() => void toggleView(r.type)}
-                    aria-label={`View ${r.label} report`}
-                    className="inline-flex items-center gap-1.5 text-xs font-semibold text-tone-teal app-action"
-                  >
-                    {viewingType === r.type ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
-                    {viewingType === r.type ? 'Hide' : 'View'}
-                  </button>
-                  <span className="text-muted">·</span>
+                  {!r.downloadOnly && (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => void toggleView(r.type)}
+                        aria-label={`View ${r.label} report`}
+                        className="inline-flex items-center gap-1.5 text-xs font-semibold text-tone-teal app-action"
+                      >
+                        {viewingType === r.type ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+                        {viewingType === r.type ? 'Hide' : 'View'}
+                      </button>
+                      <span className="text-muted">·</span>
+                    </>
+                  )}
                   <button
                     type="button"
                     onClick={() => void exportReport(r.type)}

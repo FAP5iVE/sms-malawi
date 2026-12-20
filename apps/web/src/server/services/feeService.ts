@@ -903,14 +903,28 @@ export async function getFinanceSummary(academicYear: string, term: number) {
   const s = summariseInvoices(
     invoices.map((i) => ({ totalAmount: Number(i.totalAmount), paidAmount: Number(i.paidAmount), balance: Number(i.balance) })),
   )
-  const expenses = await prisma.expense.aggregate({
-    where: { academicYear, term, status: 'APPROVED' },
-    _sum: { amount: true },
-  })
+  // [P8-02, D-26] With finance.v2.reports ON the school's spending for the term is what the ledger holds for the term's days,
+  // payroll included, so the dashboard agrees with the income statement. OFF, or with no usable term dates: approved expenses.
+  let totalExpenses: number | null = null
+  if (await settingsService.isFinanceV2('reports')) {
+    const [{ loadTermWindow }, { incomeStatement }] = await Promise.all([
+      import('@/server/services/registerReportingService'),
+      import('@/server/services/ledgerStatementService'),
+    ])
+    const window = await loadTermWindow(academicYear, term)
+    if (window) totalExpenses = Number((await incomeStatement(window)).totalExpenses)
+  }
+  if (totalExpenses === null) {
+    const expenses = await prisma.expense.aggregate({
+      where: { academicYear, term, status: 'APPROVED' },
+      _sum: { amount: true },
+    })
+    totalExpenses = Number(expenses._sum.amount ?? 0)
+  }
   return {
     totalCollected: s.collected,
     totalOutstanding: s.outstanding,
-    totalExpenses: Number(expenses._sum.amount ?? 0),
+    totalExpenses,
     collectionTarget: s.billed,
     // null — not 0 — when nothing has been billed for the term.
     collectionPercent: s.collectionRate,

@@ -53,6 +53,8 @@
 
 import 'server-only'
 import { prisma }   from '@/lib/prisma'
+import { isFinanceV2 } from '@/server/services/settingsService'
+import { registerByMonth } from '@/server/services/registerReportingService'
 
 // ─────────────────────────────────────────────────────────────────────────────
 // TYPES
@@ -80,6 +82,17 @@ export interface ForecastReport {
 // HELPERS
 // ─────────────────────────────────────────────────────────────────────────────
 
+/** The forecast window's days: September of the opening year to the end of the following August (a school year). */
+function academicYearDays(academicYear: string): [string, string] {
+  const year = Number(academicYear.split('/')[0])
+  return [`${year}-09-01`, `${year + 1}-08-31`]
+}
+
+/** "2026-10" → "Oct 2026", the label the chart already uses. */
+function monthLabelOf(month: string): string {
+  return new Date(`${month}-15T12:00:00`).toLocaleDateString('en-GB', { month: 'short', year: 'numeric' })
+}
+
 function addMonths(date: Date, n: number): Date {
   const d = new Date(date)
   d.setMonth(d.getMonth() + n)
@@ -98,16 +111,22 @@ async function projectFeeRevenue(
   // academicYear field of its own; scope via the related Invoice. Every
   // recorded Payment row is already a completed fact (no status field
   // to filter — there is no draft/pending payment state in this schema).
-  const payments = await prisma.payment.findMany({
-    where:   { invoice: { academicYear } },
-    select:  { amount: true, paidAt: true },
-    orderBy: { paidAt: 'asc' },
-  })
-
   const actualByMonth = new Map<string, number>()
-  for (const p of payments) {
-    const label = new Date(p.paidAt).toLocaleDateString('en-GB', { month: 'short', year: 'numeric' })
-    actualByMonth.set(label, (actualByMonth.get(label) ?? 0) + Number(p.amount))
+  if (await isFinanceV2('reports')) {
+    // [P8-02, D-26] Fees received, net of reversals and refunds, as the register holds them.
+    for (const m of await registerByMonth(...academicYearDays(academicYear))) {
+      actualByMonth.set(monthLabelOf(m.month), Number(m.totals.FEES_RECEIVED))
+    }
+  } else {
+    const payments = await prisma.payment.findMany({
+      where:   { invoice: { academicYear } },
+      select:  { amount: true, paidAt: true },
+      orderBy: { paidAt: 'asc' },
+    })
+    for (const p of payments) {
+      const label = new Date(p.paidAt).toLocaleDateString('en-GB', { month: 'short', year: 'numeric' })
+      actualByMonth.set(label, (actualByMonth.get(label) ?? 0) + Number(p.amount))
+    }
   }
 
   // Expected monthly revenue: scope each fee structure to only the
@@ -168,16 +187,23 @@ async function projectExpenses(
   forwardMonths: number,
 ): Promise<MonthlyDataPoint[]> {
   // [P4-01] Only approved expenses are spending (X-31): a pending or rejected one is not.
-  const expenses = await prisma.expense.findMany({
-    where:   { academicYear, status: 'APPROVED' },
-    select:  { amount: true, incurredAt: true },
-    orderBy: { incurredAt: 'asc' },
-  })
-
   const actualByMonth = new Map<string, number>()
-  for (const e of expenses) {
-    const label = new Date(e.incurredAt).toLocaleDateString('en-GB', { month: 'short', year: 'numeric' })
-    actualByMonth.set(label, (actualByMonth.get(label) ?? 0) + Number(e.amount))
+  if (await isFinanceV2('reports')) {
+    // [P8-02, D-26] What was paid out for expenses AND for payroll (salaries and amounts paid over), from the register.
+    // Payroll is the school's largest cost; the forecast used to leave it out.
+    for (const m of await registerByMonth(...academicYearDays(academicYear))) {
+      actualByMonth.set(monthLabelOf(m.month), Number(m.totals.EXPENSES_PAID) + Number(m.totals.PAYROLL_PAID))
+    }
+  } else {
+    const expenses = await prisma.expense.findMany({
+      where:   { academicYear, status: 'APPROVED' },
+      select:  { amount: true, incurredAt: true },
+      orderBy: { incurredAt: 'asc' },
+    })
+    for (const e of expenses) {
+      const label = new Date(e.incurredAt).toLocaleDateString('en-GB', { month: 'short', year: 'numeric' })
+      actualByMonth.set(label, (actualByMonth.get(label) ?? 0) + Number(e.amount))
+    }
   }
 
   const values = [...actualByMonth.values()]
