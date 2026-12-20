@@ -1287,3 +1287,15 @@ export const StatementAsAtQuerySchema = z.object({
   periodId: z.string().trim().min(1).optional(),
 }).refine((value) => !(value.asAt && value.periodId), { message: 'Choose a date or a period, not both.', path: ['asAt'] })
 export type StatementAsAtQuery = z.infer<typeof StatementAsAtQuerySchema>
+
+// ─── AUDIT TRAIL  [P8-04] ────────────────────────────────
+export const AuditTrailQuerySchema = z.object({
+  entityType: z.string().trim().min(1).max(60).optional(),
+  entityId:   z.string().trim().min(1).max(100).optional(),
+  actorUid:   z.string().trim().min(1).max(100).optional(),
+  /** Matches the start of the action name, such as `finance.period`. */
+  action:     z.string().trim().min(1).max(100).optional(),
+  from:       z.coerce.date().optional(),
+  to:         z.coerce.date().optional(),
+  beforeSeq:  z.coerce.number().int().min(1).optional(),
+}).strict()

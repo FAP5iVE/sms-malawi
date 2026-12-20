@@ -42,6 +42,13 @@ vi.mock('@/server/services/auditService', async () => ({
       ? Object.fromEntries(Object.entries(v).sort(([a], [b]) => a.localeCompare(b)))
       : v)),
   log: vi.fn(), logAfterCommit: vi.fn(), recordFinancial: vi.fn(),
+  verifyFinancialAuditChain: vi.fn(async () => ({ ok: true, checked: 0 })),
+}))
+// [P8-04] The computed rules read reports, which have their own tests; here they find nothing.
+vi.mock('@/server/services/controlAccountService', () => ({ controlAccountReport: vi.fn(async () => ({ cutoverApplied: true, ties: [] })) }))
+vi.mock('@/server/services/ledgerStatementService', () => ({
+  trialBalance: vi.fn(async () => ({ balanced: true, difference: '0.00' })),
+  balanceSheet: vi.fn(async () => ({ balanced: true, difference: '0.00' })),
 }))
 
 import {
@@ -50,6 +57,8 @@ import {
 import { SCAN_LIMIT } from '../postingRecoveryService'
 
 const NOW = new Date('2026-12-01T04:00:00.000Z')
+/** Rules written as one query; the others (INV-09, 27, 28, 29) are computed. */
+const QUERY_RULES = INTEGRITY_RULES.filter((r) => r.query)
 const textOf = (query: unknown) => (query as { text: string }).text
 const BALANCE = 'INV-08.balance'
 const balanceRule = INTEGRITY_RULES.find((r) => r.id === BALANCE)!
@@ -81,9 +90,9 @@ beforeEach(() => {
 })
 
 describe('the rules', () => {
-  it('cover INV-01, 02, 05, 06, 07, 08, 10, 11, 12, 20, 21 and 26', () => {
+  it('cover INV-01, 02, 03, 05, 06, 07, 08, 09, 10, 11, 12, 14, 19, 20, 21, 24, 26, 27, 28 and 29', () => {
     expect([...new Set(INTEGRITY_RULES.map((r) => r.id.split('.')[0]))].sort())
-      .toEqual(['INV-01', 'INV-02', 'INV-05', 'INV-06', 'INV-07', 'INV-08', 'INV-10', 'INV-11', 'INV-12', 'INV-20', 'INV-21', 'INV-26'])
+      .toEqual(['INV-01', 'INV-02', 'INV-03', 'INV-05', 'INV-06', 'INV-07', 'INV-08', 'INV-09', 'INV-10', 'INV-11', 'INV-12', 'INV-14', 'INV-19', 'INV-20', 'INV-21', 'INV-24', 'INV-26', 'INV-27', 'INV-28', 'INV-29'])
   })
 
   it('have names that cannot be confused in a fingerprint', () => {
@@ -91,8 +100,8 @@ describe('the rules', () => {
     for (const prefix of prefixes) expect(prefixes.filter((p) => p.startsWith(prefix))).toEqual([prefix])
   })
 
-  it.each(INTEGRITY_RULES.map((r) => [r.id, r] as const))('%s only reads, and reads a limited number of rows', (_id, rule) => {
-    const sql = textOf(rule.query(NOW)).trim()
+  it.each(QUERY_RULES.map((r) => [r.id, r] as const))('%s only reads, and reads a limited number of rows', (_id, rule) => {
+    const sql = textOf(rule.query!(NOW)).trim()
     expect(sql).toMatch(/^(SELECT|WITH)\b/)
     // Quoted names ("createdAt") and quoted values are not statements.
     const statements = sql.replace(/"[^"]*"|'[^']*'/g, '')
@@ -170,7 +179,7 @@ describe('runIntegrityChecks', () => {
     })
     const summary = await runIntegrityChecks(NOW)
     expect(summary.failed).toEqual([BALANCE])
-    expect(h.prisma.$queryRaw).toHaveBeenCalledTimes(INTEGRITY_RULES.length)
+    expect(h.prisma.$queryRaw).toHaveBeenCalledTimes(QUERY_RULES.length)
     expect(Object.keys(summary.found)).toHaveLength(INTEGRITY_RULES.length - 1)
     expect(h.prisma.postingException.findMany).toHaveBeenCalledTimes(INTEGRITY_RULES.length - 1)
     expect(h.error).toHaveBeenCalledWith(expect.objectContaining({ rule: BALANCE }))
@@ -199,5 +208,63 @@ describe('runIntegrityMonitor', () => {
     h.prisma.$queryRaw.mockRejectedValue(new Error('database away'))
     await expect(runIntegrityMonitor(NOW)).rejects.toThrow(/could not run: INV-01\.unbalanced/)
     expect(h.prisma.jobRun.deleteMany).toHaveBeenCalled()
+  })
+})
+
+
+describe('the computed rules [P8-04]', () => {
+  const rule = (id: string) => INTEGRITY_RULES.find((r) => r.id === id)!
+
+  it('INV-27 and INV-28 report one finding with the difference when the books do not balance', async () => {
+    const statements = await import('@/server/services/ledgerStatementService')
+    vi.mocked(statements.trialBalance).mockResolvedValueOnce({ balanced: false, difference: '12.00' } as never)
+    vi.mocked(statements.balanceSheet).mockResolvedValueOnce({ balanced: false, difference: '3.50' } as never)
+    expect(await rule('INV-27.trial_balance').run!(NOW)).toEqual([{ sourceId: 'trial-balance', detail: { difference: '12.00' } }])
+    expect(await rule('INV-28.balance_sheet').run!(NOW)).toEqual([{ sourceId: 'balance-sheet', detail: { difference: '3.50' } }])
+    expect(await rule('INV-27.trial_balance').run!(NOW)).toEqual([])
+  })
+
+  it('INV-09 lists each differing control account, but only once the accrual cutover is applied', async () => {
+    const controls = await import('@/server/services/controlAccountService')
+    const tie = { accountCode: '1100', accountName: 'Fees receivable', subLedger: 'Open invoices', ledger: '900.00', subLedgerTotal: '1000.00', difference: '-100.00', status: 'DIFFERS' }
+    vi.mocked(controls.controlAccountReport).mockResolvedValueOnce({ cutoverApplied: false, ties: [tie] } as never)
+    expect(await rule('INV-09.control_accounts').run!(NOW)).toEqual([])
+    vi.mocked(controls.controlAccountReport).mockResolvedValueOnce({ cutoverApplied: true, ties: [tie, { ...tie, accountCode: '2000', status: 'AGREES' }] } as never)
+    expect(await rule('INV-09.control_accounts').run!(NOW)).toEqual([{
+      sourceId: '1100',
+      detail: { account: 'Fees receivable', subLedger: 'Open invoices', ledger: '900.00', subLedgerTotal: '1000.00', difference: '-100.00' },
+    }])
+  })
+
+  it('INV-29 reports where the audit chain breaks', async () => {
+    const audit = await import('@/server/services/auditService')
+    vi.mocked(audit.verifyFinancialAuditChain).mockResolvedValueOnce({ ok: false, checked: 41, brokenAt: 42, reason: 'CONTENT' } as never)
+    expect(await rule('INV-29.audit_chain').run!(NOW)).toEqual([{ sourceId: 'seq-42', detail: { brokenAt: 42, reason: 'CONTENT', checked: 41 } }])
+    expect(await rule('INV-29.audit_chain').run!(NOW)).toEqual([])
+  })
+})
+
+describe('peekIntegrity [P8-03]', () => {
+  it('reports what the rules find without writing, leaving accepted problems out', async () => {
+    h.prisma.postingException.findMany.mockResolvedValue([{ fingerprint: integrityFingerprint(BALANCE, 'acc2') }])
+    h.prisma.$queryRaw.mockImplementation(async (query: unknown) =>
+      (textOf(query).includes('"fromLines"') ? [finding('acc1'), finding('acc2')] : []))
+    const { peekIntegrity } = await import('../integrityMonitorService')
+    const peek = await peekIntegrity(NOW)
+    expect(peek.findings).toEqual([expect.objectContaining({ id: BALANCE, severity: 'ERROR', found: 1, incomplete: false })])
+    expect(peek.failed).toEqual([])
+    expect(peek.rulesChecked).toBe(INTEGRITY_RULES.length)
+    expect(h.prisma.postingException.createMany).not.toHaveBeenCalled()
+    expect(h.prisma.postingException.updateMany).not.toHaveBeenCalled()
+  })
+
+  it('names a rule that could not run', async () => {
+    h.prisma.postingException.findMany.mockResolvedValue([])
+    h.prisma.$queryRaw.mockImplementation(async (query: unknown) => {
+      if (textOf(query).includes('"fromLines"')) throw new Error('statement timeout')
+      return []
+    })
+    const { peekIntegrity } = await import('../integrityMonitorService')
+    expect((await peekIntegrity(NOW)).failed).toEqual([BALANCE])
   })
 })

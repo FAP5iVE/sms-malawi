@@ -44,7 +44,9 @@ export interface IntegrityRule {
   /** What is wrong, for the person who reads the item. */
   description: string
   /** Read-only. Returns `sourceId` and `detail` (JSON; amounts as text), at most SCAN_LIMIT + 1 rows. */
-  query: (now: Date) => Prisma.Sql
+  query?: (now: Date) => Prisma.Sql
+  /** [P8-04] For a check that is not one query (a report, the audit chain). Same result, at most SCAN_LIMIT + 1 rows. */
+  run?: (now: Date) => Promise<IntegrityFinding[]>
 }
 
 export interface IntegrityFinding {
@@ -69,6 +71,13 @@ const netByReference = () => Prisma.sql`
     FROM "journal_entries" WHERE "isPosted" = true
   ) x
   GROUP BY x."ref"`
+
+/** One rule's findings, whichever way it is written. */
+export async function executeRule(rule: IntegrityRule, now: Date): Promise<IntegrityFinding[]> {
+  if (rule.run) return rule.run(now)
+  if (!rule.query) return []
+  return prisma.$queryRaw<IntegrityFinding[]>(rule.query(now))
+}
 
 export const INTEGRITY_RULES: readonly IntegrityRule[] = [
   {
@@ -452,6 +461,97 @@ export const INTEGRITY_RULES: readonly IntegrityRule[] = [
         AND f."amountPaid" <> COALESCE(p."recorded", 0)
       ORDER BY f."id" LIMIT ${ROWS}`,
   },
+  {
+    id: 'INV-03.payment', kind: 'INVARIANT_VIOLATION', severity: 'ERROR', sourceType: 'PAYMENT',
+    description: 'A payment is not what its allocations and the credit it left add up to',
+    query: () => Prisma.sql`
+      WITH alloc AS (
+        SELECT "paymentId", SUM("appliedAmount") AS "applied"
+        FROM "payment_allocations" WHERE "appliedAmount" IS NOT NULL GROUP BY 1
+      )
+      SELECT p."id" AS "sourceId",
+             jsonb_build_object('amount', p."amount"::text, 'applied', a."applied"::text, 'credit', p."creditAmount"::text,
+               'difference', (p."amount" - a."applied" - p."creditAmount")::text) AS "detail"
+      FROM "payments" p JOIN alloc a ON a."paymentId" = p."id"
+      WHERE p."status" = 'RECORDED' AND p."amount" <> a."applied" + p."creditAmount"
+      ORDER BY p."id" LIMIT ${ROWS}`,
+  },
+  {
+    id: 'INV-14.closed_period', kind: 'INVARIANT_VIOLATION', severity: 'CRITICAL', sourceType: 'JOURNAL_ENTRY',
+    description: 'A journal entry was posted into a month after it was closed',
+    query: () => Prisma.sql`
+      SELECT je."id" AS "sourceId",
+             jsonb_build_object('reference', je."reference", 'entryNumber', je."entryNumber",
+               'periodStart', fp."startDate"::text, 'closedAt', fp."closedAt"::text, 'postedAt', je."postedAt"::text) AS "detail"
+      FROM "journal_entries" je JOIN "financial_periods" fp ON fp."id" = je."periodId"
+      WHERE fp."status" = 'CLOSED' AND fp."closedAt" IS NOT NULL AND je."postedAt" > fp."closedAt"
+        AND je."status" IN ('POSTED', 'REVERSED')
+      ORDER BY je."id" LIMIT ${ROWS}`,
+  },
+  {
+    id: 'INV-19.transfer', kind: 'INVARIANT_VIOLATION', severity: 'ERROR', sourceType: 'ACCOUNT_TRANSFER',
+    description: 'A transfer between accounts: amount sent is not amount received plus the fee',
+    query: () => Prisma.sql`
+      SELECT t."id" AS "sourceId",
+             jsonb_build_object('status', t."status"::text, 'sent', t."amountSent"::text, 'received', t."amountReceived"::text,
+               'fee', t."feeAmount"::text) AS "detail"
+      FROM "account_transfers" t
+      WHERE t."status" = 'COMPLETED' AND t."amountReceived" IS NOT NULL AND t."feeAmount" IS NOT NULL
+        AND t."amountSent" <> t."amountReceived" + t."feeAmount"
+      ORDER BY t."id" LIMIT ${ROWS}`,
+  },
+  {
+    id: 'INV-24.deferred_release', kind: 'INVARIANT_VIOLATION', severity: 'ERROR', sourceType: 'INVOICE_LINE',
+    description: 'A fee line has recognised more income than it is worth, or a negative amount',
+    query: () => Prisma.sql`
+      SELECT l."id" AS "sourceId",
+             jsonb_build_object('invoiceId', l."invoiceId", 'amount', l."amount"::text,
+               'sponsorFundedShare', l."sponsorFundedShare"::text, 'recognised', l."recognisedAmount"::text) AS "detail"
+      FROM "invoice_line_items" l
+      WHERE l."grossAmount" IS NOT NULL
+        AND (l."recognisedAmount" < 0 OR l."recognisedAmount" > l."amount" + l."sponsorFundedShare")
+      ORDER BY l."id" LIMIT ${ROWS}`,
+  },
+  {
+    id: 'INV-09.control_accounts', kind: 'INVARIANT_VIOLATION', severity: 'ERROR', sourceType: 'ACCOUNT',
+    description: 'A control account in the ledger does not equal its sub-ledger (checked once the accrual cutover is applied)',
+    run: async (now) => {
+      const { controlAccountReport } = await import('@/server/services/controlAccountService')
+      const report = await controlAccountReport(now)
+      // Before the cutover the ledger does not yet carry these balances: a difference is expected there, not a fault.
+      if (!report.cutoverApplied) return []
+      return report.ties
+        .filter((tie) => tie.status === 'DIFFERS')
+        .map((tie) => ({ sourceId: tie.accountCode, detail: { account: tie.accountName, subLedger: tie.subLedger, ledger: tie.ledger, subLedgerTotal: tie.subLedgerTotal, difference: tie.difference } }))
+    },
+  },
+  {
+    id: 'INV-27.trial_balance', kind: 'UNBALANCED_ENTRY', severity: 'CRITICAL', sourceType: 'LEDGER',
+    description: 'The trial balance does not balance: debits and credits differ',
+    run: async (now) => {
+      const { trialBalance } = await import('@/server/services/ledgerStatementService')
+      const tb = await trialBalance({ asAt: new Date(now.getTime() + 2 * 3_600_000).toISOString().slice(0, 10) })
+      return tb.balanced ? [] : [{ sourceId: 'trial-balance', detail: { difference: tb.difference } }]
+    },
+  },
+  {
+    id: 'INV-28.balance_sheet', kind: 'INVARIANT_VIOLATION', severity: 'CRITICAL', sourceType: 'LEDGER',
+    description: 'Assets do not equal liabilities plus equity plus the result of the year',
+    run: async (now) => {
+      const { balanceSheet } = await import('@/server/services/ledgerStatementService')
+      const bs = await balanceSheet({ asAt: new Date(now.getTime() + 2 * 3_600_000).toISOString().slice(0, 10) })
+      return bs.balanced ? [] : [{ sourceId: 'balance-sheet', detail: { difference: bs.difference } }]
+    },
+  },
+  {
+    id: 'INV-29.audit_chain', kind: 'INVARIANT_VIOLATION', severity: 'CRITICAL', sourceType: 'AUDIT_LOG',
+    description: 'The financial audit trail has been tampered with: a row is missing, out of order or changed',
+    run: async () => {
+      const { verifyFinancialAuditChain } = await import('@/server/services/auditService')
+      const verdict = await verifyFinancialAuditChain()
+      return verdict.ok ? [] : [{ sourceId: `seq-${verdict.brokenAt}`, detail: { brokenAt: verdict.brokenAt, reason: verdict.reason, checked: verdict.checked } }]
+    },
+  },
 ]
 
 export interface IntegritySummary {
@@ -489,7 +589,7 @@ export async function peekIntegrity(now: Date = new Date()): Promise<IntegrityPe
   const peek: IntegrityPeek = { findings: [], failed: [], rulesChecked: INTEGRITY_RULES.length }
   for (const rule of INTEGRITY_RULES) {
     try {
-      const rows = await prisma.$queryRaw<IntegrityFinding[]>(rule.query(now))
+      const rows = await executeRule(rule, now)
       const incomplete = rows.length > SCAN_LIMIT
       const live = rows.slice(0, SCAN_LIMIT).filter((row) => !accepted.has(integrityFingerprint(rule.id, row.sourceId)))
       if (live.length > 0) {
@@ -558,7 +658,7 @@ export async function runIntegrityChecks(now: Date = new Date()): Promise<Integr
   const summary: IntegritySummary = { found: {}, listed: 0, updated: 0, closed: 0, incomplete: [], failed: [] }
   for (const rule of INTEGRITY_RULES) {
     try {
-      const rows = await prisma.$queryRaw<IntegrityFinding[]>(rule.query(now))
+      const rows = await executeRule(rule, now)
       const complete = rows.length <= SCAN_LIMIT
       if (!complete) summary.incomplete.push(rule.id)
       const findings = rows.slice(0, SCAN_LIMIT)

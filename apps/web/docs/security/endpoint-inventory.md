@@ -8,9 +8,9 @@ Every server entry point, extracted from source by `test/security/endpointInvent
 
 | Measure | Count |
 |---|---:|
-| Express endpoints (mounted under `/api`) | 830 |
+| Express endpoints (mounted under `/api`) | 833 |
 | — mutations (non-GET) | 411 |
-| — with a role/permission gate | 740 (380 mutations) |
+| — with a role/permission gate | 743 (380 mutations) |
 | — signed-in only, with a declared policy | 65 |
 | — public (no identity) | 25 |
 | — declared `cron-or-admin` | 1 |
@@ -89,6 +89,7 @@ A student token passes `verifyAuth`; any mutation that is reachable without a ga
 | `advance.reconcileItems` | finance | high_rank, finance | `assets.manageAdvances`, `finance.approveAdvanceWriteOff` |
 | `advance.record` | finance | finance | `assets.manageAdvances` |
 | `advance.writeOff` | finance | high_rank | `finance.approveAdvanceWriteOff` |
+| `auditTrail.view` | admin, high_rank | admin, high_rank, finance | `finance.viewAuditTrail` |
 | `balance.view` | admin, high_rank, finance, student | high_rank, finance, student (own) | `finance.viewInvoices` |
 | `budget.approve` | admin, high_rank | high_rank | `finance.approveBudget` |
 | `budget.manage` | admin, high_rank, finance | finance | `finance.manageBudget` |
@@ -508,6 +509,14 @@ Columns: **Client IDs** = path params plus `body` / `query` when the handler rea
 | ● | POST | `/api/finances/financial-accounts/check-duplicate` | `requireFinancePermission(financialAccount.manage)` |  | body |
 |  | GET | `/api/finances/financial-accounts/providers` | `requireFinancePermission(financialAccount.view)` |  | query |
 |  | GET | `/api/finances/financial-accounts/selectable` | `requireFinancePermission(financialAccount.select)` |  | query |
+
+### financeControl
+
+| M | Method | Path | Access | Declared policy | Client IDs |
+|:-:|---|---|---|---|---|
+|  | GET | `/api/finance-control/audit-chain` | `requireFinancePermission(auditTrail.view)` |  | — |
+|  | GET | `/api/finance-control/audit-trail` | `requireFinancePermission(auditTrail.view)` |  | query |
+|  | GET | `/api/finance-control/summary` | `requireFinancePermission(controlCentre.view)` |  | — |
 
 ### financeLedger
 

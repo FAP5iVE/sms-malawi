@@ -71,6 +71,7 @@ import { SupplierInvoicesTab }   from '@/components/finances/SupplierInvoicesTab
 import { TransfersTab }          from '@/components/finances/TransfersTab' // [P7-01]
 import { ReconciliationTab }     from '@/components/finances/ReconciliationTab' // [P7-02]
 import { CashbookTab }           from '@/components/finances/CashbookTab' // [P7-04]
+import { ControlCentreTab }      from '@/components/finances/ControlCentreTab' // [P8-04]
 import { formatMWK }             from '@shared/constants/malawi'
 import { Banknote, TrendingDown, TrendingUp, PieChart, TriangleAlert } from 'lucide-react'
 import { ModuleTabs }            from '@/components/shared/ModuleTabs'
@@ -104,6 +105,8 @@ type Tab =
   // [P7-02] Bank and mobile money statements checked against the books.
   | 'reconciliation'
   | 'cashbook'
+  // [P8-04] Whether the books can be trusted, the problems that need a person, the audit trail.
+  | 'control'
 
 /** Every ?tab= value this page knows. */
 const TAB_IDS: readonly Tab[] = [
@@ -114,6 +117,7 @@ const TAB_IDS: readonly Tab[] = [
   'transfers', // [P7-01]
   'reconciliation', // [P7-02]
   'cashbook', // [P7-04]
+  'control', // [P8-04]
 ]
 
 type GroupId =
@@ -274,6 +278,7 @@ function FinancesContent() {
       id: 'accounting', label: 'Accounting', leaves: [
         { id: 'ledger',  label: 'Ledger',  show: shows('ledger.view', wasFinance) },
         { id: 'reports', label: 'Reports', show: shows('financeReport.view', wasFinance) },
+        { id: 'control', label: 'Control centre', show: shows('controlCentre.view', wasFinanceOrHighRank) }, // [P8-04]
       ],
     },
   ] as GroupDef[])
@@ -463,6 +468,7 @@ function FinancesContent() {
       {currentLeaf === 'debts'        && <DebtsLoansTab />}
       {currentLeaf === 'ledger'       && <AccountingLedgerTab key={`${YEAR}-${TERM}`} />}
       {currentLeaf === 'reports'      && <ReportsExportPanel academicYear={YEAR} term={TERM} />}
+      {currentLeaf === 'control'      && <ControlCentreTab />} {/* [P8-04] */}
       </ModuleSurface>
     </div>
   )

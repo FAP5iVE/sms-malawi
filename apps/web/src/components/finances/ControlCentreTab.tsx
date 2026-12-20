@@ -1,0 +1,353 @@
+'use client'
+
+/**
+ * apps/web/src/components/finances/ControlCentreTab.tsx
+ *
+ * [CHANGE TYPE]: NEW FILE
+ * [PLAN]: Finance Hardening Plan P8-04 (Part 5 §4.14 Control Centre; §4.15 audit trail; PR-37).
+ * [PURPOSE]: Accounting, Control centre. One place to see whether the books can be trusted: the headline numbers, the
+ *   financial problems that need a person (with Mark as seen, Resolve and Retry posting), and the audit trail with a
+ *   check that its chain is unbroken. An Admin can switch on a technical view that shows the identifiers.
+ * [API]: see hooks/useFinanceControl.ts
+ */
+
+import { useState, type FormEvent } from 'react'
+import { Loader2 } from 'lucide-react'
+import { Modal, MODAL_BTN_PRIMARY, MODAL_BTN_SECONDARY } from '@/components/shared/Modal'
+import { StatusText, type StatusTone } from '@/components/shared/StatusText'
+import {
+  useAcknowledgeException, useAuditChain, useAuditTrail, useControlExceptions, useControlSummary, useResolveException,
+  useRetryPosting, type AuditTrailFilter, type ExceptionView,
+} from '@/hooks/useFinanceControl'
+import { useFinanceAccess } from '@/hooks/usePermissions'
+import { useAuthStore } from '@/store/authStore'
+import type { ApiPostingException } from '@shared/types/api'
+import type { ControlCentreSummary } from '@shared/types/finance-control'
+import { ErrorNote, btnQuiet, inputCls, labelCls, money } from '@/components/settings/finance/PaymentAccountsShared'
+
+const SEVERITY: Record<ApiPostingException['severity'], { word: string; tone: StatusTone }> = {
+  CRITICAL: { word: 'Critical', tone: 'danger' },
+  ERROR: { word: 'Serious', tone: 'danger' },
+  WARNING: { word: 'Check', tone: 'warning' },
+  INFO: { word: 'For information', tone: 'info' },
+}
+
+const STATE_WORD: Record<ApiPostingException['status'], string> = {
+  OPEN: 'New', ACKNOWLEDGED: 'Seen', RESOLVED: 'Resolved', ACCEPTED: 'Accepted as it is',
+}
+
+const KIND_WORD: Record<string, string> = {
+  MISSING_JOURNAL: 'Record with no ledger entry',
+  POSTING_FAILED: 'Ledger posting failed',
+  UNBALANCED_ENTRY: 'Ledger entry does not balance',
+  INVARIANT_VIOLATION: 'Figures disagree',
+  ORPHAN_SOURCE: 'Ledger entry with no source record',
+  DUPLICATE_SOURCE: 'Posted more than once',
+}
+
+const SOURCE_WORD: Record<string, string> = {
+  INVOICE: 'Invoice', PAYMENT: 'Payment', FINANCIAL_TRANSACTION: 'Register row', JOURNAL_ENTRY: 'Ledger entry',
+  JOURNAL_REFERENCE: 'Ledger reference', EXPENSE: 'Expense', PAYROLL_RUN: 'Payroll run', TRANSFER: 'Transfer',
+}
+
+const when = (iso: string) => new Date(iso).toLocaleString('en-GB', { day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' })
+const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`
+
+function Card({ label, value, tone, note }: { label: string; value: string; tone: StatusTone; note?: string }) {
+  return (
+    <div className="border border-base rounded-2xl p-4 space-y-1.5">
+      <p className="text-xs font-heading font-semibold text-muted">{label}</p>
+      <p><StatusText tone={tone} size="md">{value}</StatusText></p>
+      {note && <p className="text-sm text-muted">{note}</p>}
+    </div>
+  )
+}
+
+function Headlines({ data }: { data: ControlCentreSummary }) {
+  const { exceptions, integrity, ledger, controlAccounts, periods } = data
+  const ledgerOk = ledger.trialBalanced && ledger.balanceSheetBalanced
+  const ledgerNote = ledgerOk
+    ? 'Total debits equal total credits, and assets equal liabilities plus equity.'
+    : [
+        !ledger.trialBalanced ? `Trial balance is out by ${money(ledger.trialDifference)}.` : '',
+        !ledger.balanceSheetBalanced ? `Balance sheet is out by ${money(ledger.balanceSheetDifference)}.` : '',
+      ].filter(Boolean).join(' ')
+  const periodWord = periods.current ? { OPEN: 'Open', SOFT_CLOSED: 'Being closed', CLOSED: 'Closed' }[periods.current.status] : 'No months set up'
+  return (
+    <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+      <Card
+        label="Problems waiting"
+        value={exceptions.total === 0 ? 'None' : plural(exceptions.total, 'problem', 'problems')}
+        tone={exceptions.total === 0 ? 'success' : (exceptions.bySeverity.CRITICAL ?? 0) > 0 ? 'danger' : 'warning'}
+        note={exceptions.total === 0 ? 'Nothing needs a person right now.' : 'Listed below.'}
+      />
+      <Card
+        label="Last overnight check"
+        value={integrity.lastRunAt === null ? 'Has not run yet' : integrity.problemsFound === 0 ? 'Found nothing wrong' : `Found ${plural(integrity.problemsFound ?? 0, 'problem', 'problems')}`}
+        tone={integrity.lastRunAt === null ? 'neutral' : integrity.problemsFound === 0 ? 'success' : 'warning'}
+        {...(integrity.lastRunAt ? { note: when(integrity.lastRunAt) } : {})}
+      />
+      <Card label="Ledger balanced" value={ledgerOk ? 'Yes' : 'No'} tone={ledgerOk ? 'success' : 'danger'} note={ledgerNote} />
+      <Card
+        label="Control accounts"
+        value={controlAccounts.differing > 0 ? `${controlAccounts.differing} differ` : controlAccounts.checked === 0 ? 'Not checked' : 'All agree'}
+        tone={controlAccounts.differing > 0 ? (controlAccounts.cutoverApplied ? 'danger' : 'warning') : controlAccounts.checked === 0 ? 'neutral' : 'success'}
+        note={controlAccounts.differing > 0 && !controlAccounts.cutoverApplied ? 'Expected until the opening balances are brought across.' : `${plural(controlAccounts.checked, 'account', 'accounts')} checked against their subsidiary records.`}
+      />
+      <Card
+        label="This month"
+        value={periodWord ?? ''}
+        tone={periods.current?.status === 'CLOSED' ? 'success' : 'neutral'}
+      />
+      <Card
+        label="Months to close"
+        value={periods.overdueToClose === 0 ? 'None overdue' : `${periods.overdueToClose} overdue`}
+        tone={periods.overdueToClose === 0 ? 'success' : 'warning'}
+        note={periods.overdueToClose === 0 ? undefined : 'These months have ended and are not closed.'}
+      />
+    </div>
+  )
+}
+
+function ResolveDialog({ item, onClose }: { item: ApiPostingException; onClose: () => void }) {
+  const resolve = useResolveException()
+  const [note, setNote] = useState('')
+  const [accept, setAccept] = useState(false)
+  const submit = (e: FormEvent) => {
+    e.preventDefault()
+    resolve.mutate({ id: item.id, note: note.trim(), ...(accept ? { accept: true } : {}) }, { onSuccess: onClose })
+  }
+  return (
+    <Modal
+      title="Record what was done" description="This is kept on the audit trail." onClose={onClose} size="md"
+      busy={resolve.isPending} onSubmit={submit} bodyClassName="space-y-4"
+      footer={
+        <>
+          <button type="button" className={MODAL_BTN_SECONDARY} onClick={onClose} disabled={resolve.isPending}>Cancel</button>
+          <button type="submit" className={MODAL_BTN_PRIMARY} disabled={note.trim().length < 5 || resolve.isPending}>
+            {resolve.isPending && <Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" />}Save
+          </button>
+        </>
+      }
+    >
+      <div>
+        <label htmlFor="resolve-note" className={labelCls}>What was done about it</label>
+        <textarea id="resolve-note" className={inputCls} rows={3} value={note} onChange={(e) => setNote(e.target.value)} maxLength={1000} />
+      </div>
+      <label className="flex items-start gap-2 text-sm text-body">
+        <input type="checkbox" className="mt-1" checked={accept} onChange={(e) => setAccept(e.target.checked)} />
+        <span>Leave it as it is for good. Later checks will not list it again.</span>
+      </label>
+      <ErrorNote error={resolve.error} fallback="Could not record this." />
+    </Modal>
+  )
+}
+
+function ExceptionRow({ item, canAct, technical }: { item: ApiPostingException; canAct: boolean; technical: boolean }) {
+  const acknowledge = useAcknowledgeException()
+  const retry = useRetryPosting()
+  const [resolving, setResolving] = useState(false)
+  const severity = SEVERITY[item.severity]
+  const unresolved = item.status === 'OPEN' || item.status === 'ACKNOWLEDGED'
+  const transactionId = item.kind === 'POSTING_FAILED' && typeof item.detail.transactionId === 'string' ? item.detail.transactionId : null
+  const error = typeof item.detail.error === 'string' ? item.detail.error : null
+  const amount = typeof item.detail.amount === 'string' ? item.detail.amount : null
+  const retried = retry.data
+
+  return (
+    <li className="border border-base rounded-2xl p-4 space-y-2">
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+        <StatusText tone={severity.tone}>{severity.word}</StatusText>
+        <span className="font-heading font-semibold text-sm text-brand-navy">{KIND_WORD[item.kind] ?? 'Other problem'}</span>
+        <span className="text-sm text-muted">{SOURCE_WORD[item.sourceType] ?? 'Record'}{amount ? `, ${money(amount)}` : ''}</span>
+        <span className="text-sm text-muted ml-auto">{STATE_WORD[item.status]}, found {when(item.detectedAt)}</span>
+      </div>
+      {error && <p className="text-sm text-body">{error}</p>}
+      {item.autoRetry && unresolved && <p className="text-sm text-muted">The system will try again by itself.</p>}
+      {item.resolutionNote && <p className="text-sm text-muted">Note: {item.resolutionNote}</p>}
+      {retried && !retried.posted && <p className="text-sm text-tone-coral" role="status">Still not posted: {retried.error}</p>}
+      {retried?.posted && <p className="text-sm text-body" role="status">Posted as ledger entry for {retried.transactionNumber}.</p>}
+      {technical && (
+        <details className="text-xs text-muted">
+          <summary className="cursor-pointer min-h-11 inline-flex items-center">Technical details</summary>
+          <p>Source: {item.sourceType} {item.sourceId}. Kind: {item.kind}. Item: {item.id}</p>
+          <pre className="mt-1 overflow-x-auto bg-page rounded-xl p-2">{JSON.stringify(item.detail, null, 2)}</pre>
+        </details>
+      )}
+      {canAct && unresolved && (
+        <div className="flex flex-wrap gap-2 pt-1">
+          {item.status === 'OPEN' && (
+            <button type="button" className={btnQuiet} disabled={acknowledge.isPending} onClick={() => acknowledge.mutate(item.id)}>
+              {acknowledge.isPending && <Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" />}Mark as seen
+            </button>
+          )}
+          {transactionId && (
+            <button type="button" className={btnQuiet} disabled={retry.isPending} onClick={() => retry.mutate(transactionId)}>
+              {retry.isPending && <Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" />}Retry posting
+            </button>
+          )}
+          <button type="button" className={btnQuiet} onClick={() => setResolving(true)}>Resolve</button>
+        </div>
+      )}
+      <ErrorNote error={acknowledge.error ?? retry.error} fallback="That did not work." />
+      {resolving && <ResolveDialog item={item} onClose={() => setResolving(false)} />}
+    </li>
+  )
+}
+
+const VIEWS: { id: ExceptionView; label: string }[] = [
+  { id: 'unresolved', label: 'Waiting' }, { id: 'RESOLVED', label: 'Resolved' }, { id: 'ACCEPTED', label: 'Accepted' },
+]
+
+function Problems({ canAct, technical }: { canAct: boolean; technical: boolean }) {
+  const [view, setView] = useState<ExceptionView>('unresolved')
+  const list = useControlExceptions(view)
+  return (
+    <section aria-labelledby="cc-problems" className="space-y-3">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <h3 id="cc-problems" className="font-heading font-semibold text-base text-brand-navy">Problems</h3>
+        <div role="group" aria-label="Which problems to show" className="flex gap-2">
+          {VIEWS.map((v) => (
+            <button key={v.id} type="button" aria-pressed={view === v.id} onClick={() => setView(v.id)}
+              className={`${btnQuiet} ${view === v.id ? 'bg-page' : ''}`}>{v.label}</button>
+          ))}
+        </div>
+      </div>
+      {list.isLoading && <div aria-busy="true" aria-label="Loading the problems" className="h-24 rounded-xl bg-page animate-pulse motion-reduce:animate-none" />}
+      <ErrorNote error={list.error} fallback="Could not load the problems." />
+      {list.data && list.data.items.length === 0 && (
+        <p className="text-sm text-muted">{view === 'unresolved' ? 'No problems are waiting. The overnight check looks again every day.' : 'Nothing here yet.'}</p>
+      )}
+      {list.data && list.data.items.length > 0 && (
+        <ul className="space-y-3">
+          {list.data.items.map((item) => <ExceptionRow key={item.id} item={item} canAct={canAct} technical={technical} />)}
+        </ul>
+      )}
+    </section>
+  )
+}
+
+function ChainCheck() {
+  const [asked, setAsked] = useState(false)
+  const chain = useAuditChain(asked)
+  const v = chain.data
+  return (
+    <div className="flex flex-wrap items-center gap-3">
+      <button type="button" className={btnQuiet} disabled={chain.isFetching} onClick={() => (asked ? void chain.refetch() : setAsked(true))}>
+        {chain.isFetching && <Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" />}Check the trail is unbroken
+      </button>
+      {v?.ok && <StatusText tone="success" size="md">Unbroken: {plural(v.checked, 'entry', 'entries')} checked</StatusText>}
+      {v && !v.ok && (
+        <StatusText tone="danger" size="md">
+          Broken at entry {v.brokenAt}. {v.reason === 'GAP' ? 'An entry is missing.' : v.reason === 'LINK' ? 'An entry no longer follows the one before it.' : 'An entry was changed after it was written.'}
+        </StatusText>
+      )}
+      <ErrorNote error={chain.error} fallback="Could not check the trail." />
+    </div>
+  )
+}
+
+function AuditTrail({ technical }: { technical: boolean }) {
+  const [draft, setDraft] = useState({ action: '', from: '', to: '' })
+  const [filter, setFilter] = useState<AuditTrailFilter>({})
+  const trail = useAuditTrail(filter, true)
+  const rows = trail.data?.pages.flatMap((p) => p.rows) ?? []
+  const apply = (e: FormEvent) => {
+    e.preventDefault()
+    setFilter({
+      ...(draft.action.trim() ? { action: draft.action.trim() } : {}),
+      ...(draft.from ? { from: draft.from } : {}),
+      ...(draft.to ? { to: draft.to } : {}),
+    })
+  }
+  return (
+    <section aria-labelledby="cc-trail" className="space-y-3">
+      <h3 id="cc-trail" className="font-heading font-semibold text-base text-brand-navy">Audit trail</h3>
+      <ChainCheck />
+      <form onSubmit={apply} className="grid gap-3 sm:grid-cols-4 items-end">
+        <div>
+          <label htmlFor="trail-action" className={labelCls}>Action starts with</label>
+          <input id="trail-action" className={inputCls} value={draft.action} placeholder="finance.period" onChange={(e) => setDraft({ ...draft, action: e.target.value })} />
+        </div>
+        <div>
+          <label htmlFor="trail-from" className={labelCls}>From</label>
+          <input id="trail-from" type="date" className={inputCls} value={draft.from} onChange={(e) => setDraft({ ...draft, from: e.target.value })} />
+        </div>
+        <div>
+          <label htmlFor="trail-to" className={labelCls}>Up to, not including</label>
+          <input id="trail-to" type="date" className={inputCls} value={draft.to} onChange={(e) => setDraft({ ...draft, to: e.target.value })} />
+        </div>
+        <button type="submit" className={btnQuiet}>Show</button>
+      </form>
+      {trail.isLoading && <div aria-busy="true" aria-label="Loading the trail" className="h-24 rounded-xl bg-page animate-pulse motion-reduce:animate-none" />}
+      <ErrorNote error={trail.error} fallback="Could not load the audit trail." />
+      {trail.data && rows.length === 0 && <p className="text-sm text-muted">Nothing on the trail matches.</p>}
+      {rows.length > 0 && (
+        <div className="overflow-x-auto">
+          <table className="w-full text-sm">
+            <caption className="sr-only">Financial audit trail, newest first</caption>
+            <thead>
+              <tr className="text-left text-xs font-heading font-semibold text-muted">
+                <th scope="col" className="py-2 pr-3">When</th>
+                <th scope="col" className="py-2 pr-3">Who</th>
+                <th scope="col" className="py-2 pr-3">What</th>
+                <th scope="col" className="py-2">Why</th>
+              </tr>
+            </thead>
+            <tbody>
+              {rows.map((row) => (
+                <tr key={row.seq} className="border-t border-base align-top">
+                  <td className="py-2 pr-3 whitespace-nowrap">{when(row.occurredAt)}</td>
+                  <td className="py-2 pr-3">{row.actorName ?? 'Former staff member'}</td>
+                  <td className="py-2 pr-3">
+                    {row.action}
+                    <span className="block text-muted">{row.entityType}{technical ? ` ${row.entityId}` : ''}</span>
+                    {technical && (
+                      <details className="text-xs text-muted">
+                        <summary className="cursor-pointer min-h-11 inline-flex items-center">Before and after</summary>
+                        <pre className="overflow-x-auto bg-page rounded-xl p-2">{JSON.stringify({ before: row.before, after: row.after }, null, 2)}</pre>
+                      </details>
+                    )}
+                  </td>
+                  <td className="py-2 text-muted">{row.reason ?? ''}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+      {trail.hasNextPage && (
+        <button type="button" className={btnQuiet} disabled={trail.isFetchingNextPage} onClick={() => void trail.fetchNextPage()}>
+          {trail.isFetchingNextPage && <Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" />}Load older entries
+        </button>
+      )}
+    </section>
+  )
+}
+
+export function ControlCentreTab() {
+  const finance = useFinanceAccess()
+  const role = useAuthStore((s) => s.role)
+  const summary = useControlSummary()
+  const [technical, setTechnical] = useState(false)
+  const isAdmin = role === 'admin'
+
+  return (
+    <div className="space-y-8">
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <p className="text-sm text-muted max-w-prose">Whether the books can be trusted, and what needs a person.</p>
+        {isAdmin && (
+          <label className="flex items-center gap-2 text-sm text-body min-h-11">
+            <input type="checkbox" checked={technical} onChange={(e) => setTechnical(e.target.checked)} />
+            Technical view
+          </label>
+        )}
+      </div>
+      {summary.isLoading && <div aria-busy="true" aria-label="Loading the summary" className="h-32 rounded-xl bg-page animate-pulse motion-reduce:animate-none" />}
+      <ErrorNote error={summary.error} fallback="Could not load the summary." />
+      {summary.data && <Headlines data={summary.data} />}
+      <Problems canAct={finance.can('exception.resolve')} technical={technical} />
+      {finance.can('auditTrail.view') && <AuditTrail technical={technical} />}
+    </div>
+  )
+}
