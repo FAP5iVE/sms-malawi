@@ -466,6 +466,43 @@ export interface IntegritySummary {
   failed: string[]
 }
 
+/** What a read-only look at the rules finds right now (the period close reads this; nothing is written). */
+export interface IntegrityPeek {
+  /** Rules that found something, accepted problems left out. */
+  findings: Array<{ id: string; severity: PostingExceptionSeverity; description: string; found: number; incomplete: boolean }>
+  /** Rules whose query failed: the look is not complete. */
+  failed: string[]
+  rulesChecked: number
+}
+
+/**
+ * [P8-03] Run every rule without touching the queue. Unlike runIntegrityChecks it lists nothing and closes nothing, so
+ * the period close can ask "is the ledger clean right now?" at any time. A problem a person has accepted does not count.
+ */
+export async function peekIntegrity(now: Date = new Date()): Promise<IntegrityPeek> {
+  const accepted = new Set(
+    (await prisma.postingException.findMany({
+      where: { status: 'ACCEPTED', fingerprint: { startsWith: 'INV:' } },
+      select: { fingerprint: true },
+    })).map((row) => row.fingerprint),
+  )
+  const peek: IntegrityPeek = { findings: [], failed: [], rulesChecked: INTEGRITY_RULES.length }
+  for (const rule of INTEGRITY_RULES) {
+    try {
+      const rows = await prisma.$queryRaw<IntegrityFinding[]>(rule.query(now))
+      const incomplete = rows.length > SCAN_LIMIT
+      const live = rows.slice(0, SCAN_LIMIT).filter((row) => !accepted.has(integrityFingerprint(rule.id, row.sourceId)))
+      if (live.length > 0) {
+        peek.findings.push({ id: rule.id, severity: rule.severity, description: rule.description, found: live.length, incomplete })
+      }
+    } catch (err) {
+      peek.failed.push(rule.id)
+      logger.error({ event: 'integrity.peek_rule_failed', rule: rule.id, err })
+    }
+  }
+  return peek
+}
+
 /** Bring the queue in line with what one rule found. */
 async function reconcile(rule: IntegrityRule, findings: IntegrityFinding[], complete: boolean) {
   const known = await prisma.postingException.findMany({

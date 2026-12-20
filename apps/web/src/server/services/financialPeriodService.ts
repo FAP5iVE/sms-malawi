@@ -15,7 +15,7 @@
  *   - ON, and no period has ever been generated: nothing to enforce yet; posting is as before.
  *   - ON, with periods: the entry's school-time day must fall in an OPEN period. A day no period covers is refused
  *     (generate it first). A CLOSED period is refused (the database refuses it too, TRG-04). A SOFT_CLOSED period is
- *     refused until the High Rank override arrives with the period close (P8-03), which is also what closes periods.
+ *     refused unless a High Rank person passes a recorded override (P8-03; authorisePeriodOverride).
  *
  * Generated periods are always a contiguous run that includes today, so switching enforcement on by generating a
  * year cannot lock out today's work.
@@ -29,6 +29,8 @@ import { recordFinancial } from '@/server/services/auditService'
 import * as settingsService from '@/server/services/settingsService'
 import { SETTING_KEYS } from '@shared/types/settings'
 import { daysBetween, schoolDayOf, todayInSchool } from '@shared/utils/assignment'
+import { hasPermission } from '@shared/types/permissions'
+import type { UserRole } from '@shared/types/roles'
 
 type PeriodDb = Pick<Prisma.TransactionClient, 'financialPeriod'>
 
@@ -60,8 +62,40 @@ export function fiscalYearOf(day: string, startMonth: number): number {
 
 // ─── The rule ─────────────────────────────────────────────────────────────────
 
-export async function resolvePeriodForPosting(db: PeriodDb, entryDate: Date): Promise<string | null> {
-  if (!(await settingsService.isFinanceV2('accountsRegistry'))) return null
+/** A High Rank person's recorded decision to post into a period that is being closed (SOFT_CLOSED). */
+export interface PeriodOverride {
+  actorUid: string
+  reason: string
+  /** Set by the period check when this override let an entry into a SOFT_CLOSED period; the poster then audits it. */
+  used?: boolean
+}
+
+/**
+ * [P8-03] The override, once the person is known to hold `finance.closePeriod` (High Rank). Anyone else, or a missing
+ * reason, is refused here, so a caller cannot pass an override it was not entitled to.
+ */
+export function authorisePeriodOverride(
+  actor: { uid: string; role: UserRole; superUser?: boolean },
+  reason: string | undefined,
+): PeriodOverride {
+  if (!hasPermission(actor.role, 'finance.closePeriod', actor.superUser === true)) {
+    throw new FinancialError('FORBIDDEN', 403, 'Only High Rank can post into a period that is being closed.')
+  }
+  const why = (reason ?? '').trim()
+  if (why.length < 5) {
+    throw new FinancialError('REASON_REQUIRED', 422, 'Give the reason for posting into a period that is being closed.')
+  }
+  return { actorUid: actor.uid, reason: why }
+}
+
+export interface ResolvedPeriod {
+  periodId: string | null
+  /** True when a SOFT_CLOSED period took the entry because of an override; the caller records it. */
+  overridden: boolean
+}
+
+export async function resolvePeriodDetail(db: PeriodDb, entryDate: Date, override?: PeriodOverride): Promise<ResolvedPeriod> {
+  if (!(await settingsService.isFinanceV2('accountsRegistry'))) return { periodId: null, overridden: false }
 
   const day = schoolDayOf(entryDate)
   const period = await db.financialPeriod.findFirst({
@@ -69,7 +103,7 @@ export async function resolvePeriodForPosting(db: PeriodDb, entryDate: Date): Pr
     select: { id: true, status: true },
   })
   if (!period) {
-    if ((await db.financialPeriod.count()) === 0) return null
+    if ((await db.financialPeriod.count()) === 0) return { periodId: null, overridden: false }
     throw new FinancialError(
       'NOT_CONFIGURED', 409,
       `No financial period covers ${day}. Generate that fiscal year under Settings → Finance → Periods first.`,
@@ -78,15 +112,24 @@ export async function resolvePeriodForPosting(db: PeriodDb, entryDate: Date): Pr
   if (period.status === 'CLOSED') {
     throw new FinancialError('PERIOD_CLOSED', 422, `This date falls in a closed financial period (${day}).`)
   }
-  if (period.status !== 'OPEN') {
-    throw new FinancialError('PERIOD_CLOSED', 422, `The financial period holding ${day} is being closed and takes no new postings.`)
+  if (period.status === 'SOFT_CLOSED') {
+    // The one door into a period being closed: a High Rank person with a reason. The caller records it in the audit trail.
+    if (override && override.reason.trim().length > 0) {
+      override.used = true
+      return { periodId: period.id, overridden: true }
+    }
+    throw new FinancialError('PERIOD_CLOSED', 422, `The financial period holding ${day} is being closed and takes no new postings without a High Rank override.`)
   }
-  return period.id
+  return { periodId: period.id, overridden: false }
+}
+
+export async function resolvePeriodForPosting(db: PeriodDb, entryDate: Date, override?: PeriodOverride): Promise<string | null> {
+  return (await resolvePeriodDetail(db, entryDate, override)).periodId
 }
 
 /** Refuse a date the ledger would refuse, before any work is done. Same rule, same errors. */
-export async function assertDateOpen(db: PeriodDb, date: Date): Promise<void> {
-  await resolvePeriodForPosting(db, date)
+export async function assertDateOpen(db: PeriodDb, date: Date, override?: PeriodOverride): Promise<void> {
+  await resolvePeriodForPosting(db, date, override)
 }
 
 // ─── Reading ──────────────────────────────────────────────────────────────────
@@ -98,6 +141,9 @@ export interface FinancialPeriodView {
   fiscalYear: number
   status: FinancialPeriodStatus
   closedAt: Date | null
+  /** [P8-03] Why the month was last reopened, and when; null if never. */
+  reopenReason: string | null
+  reopenedAt: Date | null
 }
 
 export interface PeriodOverview {
@@ -132,6 +178,8 @@ export async function getPeriodOverview(now: Date = new Date()): Promise<PeriodO
     fiscalYear: row.fiscalYear,
     status: row.status,
     closedAt: row.closedAt,
+    reopenReason: row.reopenReason,
+    reopenedAt: row.reopenedAt,
   }))
   const today = todayInSchool(now)
   const have = new Set(periods.map((p) => p.startDate))

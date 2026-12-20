@@ -38,7 +38,7 @@ import type { Prisma, JournalEntryKind, FinancialSourceType, PartyType } from '@
 import { prisma }     from '@/lib/prisma'
 import { logger }     from '@/lib/logger'
 // [P2-05] Every posting resolves its financial period (off, and without periods, this changes nothing).
-import { resolvePeriodForPosting } from '@/server/services/financialPeriodService'
+import { resolvePeriodForPosting, type PeriodOverride } from '@/server/services/financialPeriodService'
 // [P1-01] All arithmetic below uses the shared money utility (Decimal, half-up, 2 dp) instead of
 // JavaScript floats (plan X-11). Amounts still leave this module as numbers where they did before.
 import { add, sub, sum, round2, toNumber, eq, gt, lt, isZero, ZERO } from '@/lib/money'
@@ -316,6 +316,8 @@ export async function postEntry(
   entryId:  string,
   actorUid: string,
   tx?:      LedgerTx,
+  // [P8-03] A High Rank person's recorded decision to post into a period that is being closed.
+  opts?:    { periodOverride?: PeriodOverride },
 ): Promise<void> {
   const normalDebitTypes  = new Set(['ASSET', 'EXPENSE'])
 
@@ -353,7 +355,7 @@ export async function postEntry(
     const ordered = [...deltaByAccount.entries()].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
 
     // [P2-05] The period of the entry's date: refused here, before anything is claimed, when it takes no postings.
-    const periodId = await resolvePeriodForPosting(db, entry.entryDate)
+    const periodId = await resolvePeriodForPosting(db, entry.entryDate, opts?.periodOverride)
 
     // 3. CLAIM: one conditional write; exactly one concurrent caller can change status DRAFT → POSTED.
     const claim = await db.journalEntry.updateMany({
@@ -369,6 +371,16 @@ export async function postEntry(
       await db.chartOfAccount.update({
         where: { id: accountId },
         data:  { balance: { increment: delta } },
+      })
+    }
+
+    // [P8-03] Posting into a period being closed is the exception: say who allowed it and why, in the same transaction.
+    if (opts?.periodOverride?.used) {
+      const { recordFinancial } = await import('@/server/services/auditService')
+      await recordFinancial(db, {
+        action: 'period.soft_close_override', entityType: 'JournalEntry', entityId: entryId,
+        actorUid: opts.periodOverride.actorUid, reason: opts.periodOverride.reason,
+        after: { periodId, entryDate: entry.entryDate.toISOString() },
       })
     }
   })

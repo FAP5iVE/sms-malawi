@@ -50,6 +50,14 @@ export type FinancialErrorCode =
   | 'NOT_CONFIGURED'
   // [P2-05] The date is in a financial period that takes no new postings.
   | 'PERIOD_CLOSED'
+  // [P8-03] Closing and reopening a month.
+  | 'PERIOD_NOT_ENDED'
+  | 'CHECKLIST_FAILED'
+  | 'INVALID_STATE'
+  | 'LATER_PERIOD_CLOSED'
+  | 'REASON_REQUIRED'
+  | 'SEPARATION_OF_DUTIES'
+  | 'UNPAID_PAYROLL_NOT_ACCEPTED'
   // [P3] Receivables: payments, credits, refunds, sponsors.
   | 'DUPLICATE_REFERENCE'
   | 'POSSIBLE_DUPLICATE'

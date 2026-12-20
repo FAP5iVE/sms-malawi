@@ -5,8 +5,7 @@
  *
  * [CHANGE TYPE]: NEW FILE
  * [PLAN]: Finance Hardening Plan P2-05 (D-19; Part 5 §4.3: calendar of periods with status and a lock on closed ones).
- * [PURPOSE]: The monthly periods by fiscal year, and generating a fiscal year. Closing and reopening are not here:
- *   they arrive with the period close (P8-03).
+ * [PURPOSE]: The monthly periods by fiscal year, generating a fiscal year, and (P8-03) closing and reopening a month.
  * [API]: GET /finance-ledger/periods, POST /finance-ledger/periods/generate
  */
 
@@ -16,6 +15,7 @@ import ConfirmDialog from '@/components/shared/ConfirmDialog'
 import { StatusText } from '@/components/shared/StatusText'
 import { useFinanceAccess } from '@/hooks/usePermissions'
 import { useFinancialPeriods, useGeneratePeriods, type FinancialPeriodRow } from '@/hooks/useFinanceLedger'
+import { PeriodClosePanel } from './PeriodClosePanel'
 import { ErrorNote, btnPrimary, btnQuiet, inputCls, labelCls } from './PaymentAccountsShared'
 
 const monthName = (iso: string, withYear = true) =>
@@ -49,6 +49,8 @@ export function FinancialPeriods() {
   const [startMonth, setStartMonth] = useState<number | null>(null)
   const [confirmYear, setConfirmYear] = useState<number | null>(null)
   const [message, setMessage] = useState<string | null>(null)
+  const [selectedId, setSelectedId] = useState<string | null>(null)
+  const selected = data?.periods.find((p) => p.id === selectedId) ?? null
 
   const chosenMonth = startMonth ?? data?.fiscalYearStartMonth ?? 1
   const years = [...new Set((data?.periods ?? []).map((p) => p.fiscalYear))].sort((a, b) => b - a)
@@ -63,7 +65,7 @@ export function FinancialPeriods() {
         <h2 className="font-heading font-bold text-lg text-brand-navy">Financial periods</h2>
         <p className="text-sm text-muted mt-0.5 max-w-2xl">
           The ledger is kept in monthly periods. Once periods exist and the accounts registry is switched on, nothing can be
-          posted to a date outside an open period. Closing a month arrives with the period close.
+          posted to a date outside an open period. High Rank closes a month once its checklist has passed.
         </p>
       </div>
 
@@ -123,14 +125,22 @@ export function FinancialPeriods() {
               <h3 className="font-heading font-semibold text-sm text-body">Fiscal year {fiscalYearName(year, data.fiscalYearStartMonth)}</h3>
               <ul className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
                 {data.periods.filter((p) => p.fiscalYear === year).map((period) => (
-                  <li key={period.id} className="flex items-center justify-between gap-3 border border-base rounded-xl px-3 py-2.5 text-sm">
-                    <span className="text-body">{monthName(period.startDate)}</span>
-                    <PeriodStatus status={period.status} />
+                  <li key={period.id}>
+                    <button
+                      type="button"
+                      aria-pressed={selectedId === period.id}
+                      onClick={() => setSelectedId(selectedId === period.id ? null : period.id)}
+                      className={`w-full min-h-[44px] flex items-center justify-between gap-3 border rounded-xl px-3 py-2.5 text-sm text-left hover:bg-page transition-colors ${selectedId === period.id ? 'border-brand-teal' : 'border-base'}`}
+                    >
+                      <span className="text-body">{monthName(period.startDate)}</span>
+                      <PeriodStatus status={period.status} />
+                    </button>
                   </li>
                 ))}
               </ul>
             </section>
           ))}
+          {selected && <PeriodClosePanel period={selected} monthLabel={monthName(selected.startDate)} />}
         </>
       )}
 

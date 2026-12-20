@@ -8,9 +8,9 @@ Every server entry point, extracted from source by `test/security/endpointInvent
 
 | Measure | Count |
 |---|---:|
-| Express endpoints (mounted under `/api`) | 824 |
-| — mutations (non-GET) | 408 |
-| — with a role/permission gate | 734 (377 mutations) |
+| Express endpoints (mounted under `/api`) | 830 |
+| — mutations (non-GET) | 411 |
+| — with a role/permission gate | 740 (380 mutations) |
 | — signed-in only, with a declared policy | 65 |
 | — public (no identity) | 25 |
 | — declared `cron-or-admin` | 1 |
@@ -183,7 +183,10 @@ A student token passes `verifyAuth`; any mutation that is reachable without a ga
 | `payroll.run` | finance | finance | `finance.runPayroll` |
 | `payroll.view` | high_rank, finance, hr | high_rank, finance, hr | `finance.viewPayrollRuns` |
 | `payroll.void` | finance | finance | `finance.runPayroll` |
+| `period.close` | high_rank | high_rank | `finance.closePeriod` |
 | `period.generate` | admin, high_rank, finance | high_rank, finance | `finance.manageChartOfAccounts`, `finance.closePeriod` |
+| `period.reopen` | high_rank | high_rank | `finance.reopenPeriod` |
+| `period.softClose` | high_rank | high_rank | `finance.closePeriod` |
 | `period.view` | admin, high_rank, finance | high_rank, finance | `finance.viewLedger` |
 | `receipt.view` | admin, high_rank, finance, student | high_rank, finance, student (own) | `finance.viewPayments` |
 | `reconciliation.approve` | admin, high_rank | high_rank | `finance.approveReconciliation` |
@@ -522,6 +525,12 @@ Columns: **Client IDs** = path params plus `body` / `query` when the handler rea
 | ● | POST | `/api/finance-ledger/mappings/proposals` | `requireFinancePermission(mapping.propose)` |  | body |
 | ● | POST | `/api/finance-ledger/mappings/proposals/:id/decision` | `requireFinancePermission(mapping.decide)` |  | :id, body |
 |  | GET | `/api/finance-ledger/periods` | `requireFinancePermission(period.view)` |  | — |
+|  | GET | `/api/finance-ledger/periods/:id/checklist` | `requireFinancePermission(period.view)` |  | :id |
+| ● | POST | `/api/finance-ledger/periods/:id/close` | `requireFinancePermission(period.close)` |  | :id, body |
+| ● | POST | `/api/finance-ledger/periods/:id/reopen` | `requireFinancePermission(period.reopen)` |  | :id, body |
+|  | GET | `/api/finance-ledger/periods/:id/report` | `requireFinancePermission(period.view)` |  | :id |
+|  | GET | `/api/finance-ledger/periods/:id/report.pdf` | `requireFinancePermission(period.view)` |  | :id |
+| ● | POST | `/api/finance-ledger/periods/:id/soft-close` | `requireFinancePermission(period.softClose)` |  | :id |
 | ● | POST | `/api/finance-ledger/periods/generate` | `requireFinancePermission(period.generate)` |  | body |
 
 ### financeReconciliation

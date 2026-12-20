@@ -1816,6 +1816,10 @@ export const FINANCE_GATES = {
   // [P2-05] Financial periods. Generating months changes what dates can be posted to.
   'period.view':           { permissions: ['finance.viewLedger'], before: roles('admin', 'high_rank', 'finance') },
   'period.generate':       { permissions: ['finance.manageChartOfAccounts', 'finance.closePeriod'], before: roles('admin', 'high_rank', 'finance') },
+  // [P8-03] Closing a month, and reopening it. Only High Rank holds these (Part 4 §12.2; SM-19).
+  'period.softClose':      { permissions: ['finance.closePeriod'], before: roles('high_rank') },
+  'period.close':          { permissions: ['finance.closePeriod'], before: roles('high_rank') },
+  'period.reopen':         { permissions: ['finance.reopenPeriod'], before: roles('high_rank') },
   // [P2-06] Opening balances: Finance prepares, High Rank approves, never the same person (SoD-01).
   'openingBalance.view':    { permissions: ['finance.viewFinancialAccounts'], before: roles('admin', 'high_rank', 'finance') },
   'openingBalance.prepare': { permissions: ['finance.prepareOpeningBalance'], before: roles('admin', 'finance') },

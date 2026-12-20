@@ -582,6 +582,19 @@ export const GeneratePeriodsSchema = z.object({
 })
 export type GeneratePeriodsInput = z.infer<typeof GeneratePeriodsSchema>
 
+/** [P8-03] Closing a month: payroll accepted as unpaid, and the reason when the closer prepared work in the month. */
+export const ClosePeriodSchema = z.object({
+  acceptUnpaidRuns: z.array(z.object({
+    runId: z.string().min(1),
+    note: z.string().trim().min(5, 'Say why this payroll is left unpaid (at least 5 characters).').max(500),
+  }).strict()).max(20).optional(),
+  overrideReason: z.string().trim().min(5, 'Give the reason (at least 5 characters).').max(500).optional(),
+}).strict()
+
+export const ReopenPeriodSchema = z.object({
+  reason: z.string().trim().min(5, 'Give the reason for reopening this month (at least 5 characters).').max(500),
+}).strict()
+
 // ─── OPENING BALANCES [P2-06] ───────────────────────────────
 
 /** An amount as typed: up to two decimals, negative for an overdrawn bank account, never zero. */

@@ -166,3 +166,36 @@ describe('the daily job', () => {
     expect(db.periods).toHaveLength(24)
   })
 })
+
+// ── [P8-03] The High Rank override for a period being closed ─────────────────
+
+import { authorisePeriodOverride, resolvePeriodDetail } from '../financialPeriodService'
+
+describe('period override [P8-03]', () => {
+  beforeEach(() => { db.periods.length = 0; db.flag = true })
+  const soft = () => db.periods.push({ id: 'ps', startDate: new Date('2026-10-01T00:00:00Z'), endDate: new Date('2026-10-31T00:00:00Z'), fiscalYear: 2026, status: 'SOFT_CLOSED', closedAt: null })
+  const when = new Date('2026-10-15T09:00:00Z')
+
+  it('refuses a soft closed period without an override, takes it with one', async () => {
+    soft()
+    await expect(resolvePeriodDetail(prisma as never, when)).rejects.toMatchObject({ code: 'PERIOD_CLOSED' })
+    expect(await resolvePeriodDetail(prisma as never, when, { actorUid: 'h', reason: 'Late fee waiver' })).toEqual({ periodId: 'ps', overridden: true })
+  })
+
+  it('never lets an override into a closed period', async () => {
+    soft(); db.periods[0]!.status = 'CLOSED'
+    await expect(resolvePeriodDetail(prisma as never, when, { actorUid: 'h', reason: 'Late fee waiver' })).rejects.toMatchObject({ code: 'PERIOD_CLOSED' })
+  })
+
+  it('an open period is not marked overridden', async () => {
+    soft(); db.periods[0]!.status = 'OPEN'
+    expect(await resolvePeriodDetail(prisma as never, when, { actorUid: 'h', reason: 'x'.repeat(8) })).toEqual({ periodId: 'ps', overridden: false })
+  })
+
+  it('only High Rank holds the override, and a reason is needed', () => {
+    expect(() => authorisePeriodOverride({ uid: 'f', role: 'finance' }, 'Late fee waiver')).toThrow(/High Rank/)
+    expect(() => authorisePeriodOverride({ uid: 'a', role: 'admin' }, 'Late fee waiver')).toThrow(/High Rank/)
+    expect(() => authorisePeriodOverride({ uid: 'h', role: 'high_rank' }, ' ')).toThrow(/reason/)
+    expect(authorisePeriodOverride({ uid: 'h', role: 'high_rank' }, ' Late fee waiver ')).toEqual({ actorUid: 'h', reason: 'Late fee waiver' })
+  })
+})

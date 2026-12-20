@@ -33,6 +33,8 @@ vi.mock('@/lib/prisma', () => ({ prisma: h.db }))
 vi.mock('@/lib/logger', () => ({ logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() } }))
 const period = vi.hoisted(() => ({ resolve: vi.fn() }))
 vi.mock('@/server/services/financialPeriodService', () => ({ resolvePeriodForPosting: period.resolve }))
+const audit = vi.hoisted(() => ({ record: vi.fn() }))
+vi.mock('@/server/services/auditService', () => ({ recordFinancial: audit.record }))
 
 import * as accounting from '../accountingService'
 import { LedgerError } from '../accountingService'
@@ -225,5 +227,27 @@ describe('the financial period (P2-05, D-19)', () => {
     await expect(accounting.postEntry('je1', 'u1')).rejects.toThrow('closed')
     expect(h.db.journalEntry.updateMany).not.toHaveBeenCalled()
     expect(h.db.chartOfAccount.update).not.toHaveBeenCalled()
+  })
+
+  // [P8-03] A High Rank override into a period being closed is audited with the reason, in the same transaction.
+  it('audits the override when the period check used it', async () => {
+    h.db.journalEntry.findUnique.mockResolvedValue({ ...balanced(), entryDate: new Date('2026-10-15T09:00:00Z') })
+    const override = { actorUid: 'high1', reason: 'Late fee waiver', used: false }
+    period.resolve.mockImplementation(async (_db: unknown, _date: Date, given?: { used?: boolean }) => {
+      if (given) given.used = true
+      return 'period-1'
+    })
+    await accounting.postEntry('je1', 'u1', undefined, { periodOverride: override })
+    expect(period.resolve.mock.calls[0]![2]).toBe(override)
+    expect(audit.record).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({
+      action: 'period.soft_close_override', entityType: 'JournalEntry', entityId: 'je1', actorUid: 'high1', reason: 'Late fee waiver',
+    }))
+  })
+
+  it('records nothing when an override was passed but the period was open', async () => {
+    h.db.journalEntry.findUnique.mockResolvedValue(balanced())
+    period.resolve.mockResolvedValue('period-1')
+    await accounting.postEntry('je1', 'u1', undefined, { periodOverride: { actorUid: 'high1', reason: 'Not needed' } })
+    expect(audit.record).not.toHaveBeenCalled()
   })
 })

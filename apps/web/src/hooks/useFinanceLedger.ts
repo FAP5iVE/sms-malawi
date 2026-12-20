@@ -16,6 +16,7 @@ import type {
   UpdateChartAccountInput,
 } from '@shared/schemas/finance'
 import type { LedgerAccountType, StatementSection } from '@shared/constants/chartOfAccounts'
+import type { CloseChecklist, ClosePeriodInput, PeriodCloseResult } from '@shared/types/finance-period-close'
 
 export interface ChartAccount {
   id: string
@@ -171,6 +172,8 @@ export interface FinancialPeriodRow {
   fiscalYear: number
   status: 'OPEN' | 'SOFT_CLOSED' | 'CLOSED'
   closedAt: string | null
+  reopenReason: string | null
+  reopenedAt: string | null
 }
 
 export interface PeriodOverview {
@@ -197,3 +200,33 @@ export function useGeneratePeriods() {
     onSettled: () => void qc.invalidateQueries({ queryKey: ['finance-ledger', 'periods'] }),
   })
 }
+
+// ── Period close  [P8-03] ─────────────────────────────────────────────────────
+
+export function usePeriodChecklist(periodId: string | null) {
+  return useQuery({
+    queryKey: ['finance-ledger', 'periods', periodId, 'checklist'],
+    queryFn: () => apiFetch<CloseChecklist>(`/finance-ledger/periods/${periodId}/checklist`),
+    enabled: periodId !== null,
+  })
+}
+
+function usePeriodAction<V>(path: (v: V) => string, body: (v: V) => unknown) {
+  const qc = useQueryClient()
+  return useMutation({
+    mutationFn: (v: V) => apiFetch<PeriodCloseResult>(path(v), { method: 'POST', body: JSON.stringify(body(v)) }),
+    onSettled: () => void qc.invalidateQueries({ queryKey: ['finance-ledger', 'periods'] }),
+  })
+}
+
+export const useSoftClosePeriod = () =>
+  usePeriodAction<{ id: string }>((v) => `/finance-ledger/periods/${v.id}/soft-close`, () => ({}))
+
+export const useClosePeriod = () =>
+  usePeriodAction<{ id: string } & ClosePeriodInput>(
+    (v) => `/finance-ledger/periods/${v.id}/close`,
+    (v) => ({ ...(v.acceptUnpaidRuns?.length ? { acceptUnpaidRuns: v.acceptUnpaidRuns } : {}), ...(v.overrideReason ? { overrideReason: v.overrideReason } : {}) }),
+  )
+
+export const useReopenPeriod = () =>
+  usePeriodAction<{ id: string; reason: string }>((v) => `/finance-ledger/periods/${v.id}/reopen`, (v) => ({ reason: v.reason }))

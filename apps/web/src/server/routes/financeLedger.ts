@@ -17,14 +17,18 @@ import { sendError } from '@/server/lib/sendError'
 import * as chartService from '@/server/services/chartOfAccountsService'
 import * as mappingService from '@/server/services/accountMappingService'
 import * as periodService from '@/server/services/financialPeriodService'
+import * as periodCloseService from '@/server/services/periodCloseService'
+import { generatePeriodCloseReport } from '@/server/services/periodCloseReportService'
 import { assertRegistryOn } from '@/server/services/accountMappingService'
 import {
   ChartAccountQuerySchema,
+  ClosePeriodSchema,
   ChartAccountReasonSchema,
   CreateChartAccountSchema,
   DecideAccountMappingSchema,
   GeneratePeriodsSchema,
   ProposeAccountMappingSchema,
+  ReopenPeriodSchema,
   UpdateChartAccountSchema,
 } from '@shared/schemas/finance'
 
@@ -161,5 +165,64 @@ financeLedgerRouter.post('/periods/generate', verifyAuth, requireFinancePermissi
     return res.status(201).json(await periodService.generatePeriods(parsed.data, req.user!.uid))
   } catch (err) {
     return sendError(res, err, { tags: { module: 'financeLedger', route: 'periods-generate' } })
+  }
+})
+
+// ── PERIOD CLOSE  [P8-03] ─────────────────────────────────────────────────────
+
+const periodTag = (route: string) => ({ tags: { module: 'financeLedger', route } })
+
+financeLedgerRouter.get('/periods/:id/checklist', verifyAuth, requireFinancePermission('period.view'), async (req, res) => {
+  try {
+    return res.json(await periodCloseService.evaluateChecklist(String(req.params.id), req.user!.uid))
+  } catch (err) {
+    return sendError(res, err, periodTag('period-checklist'))
+  }
+})
+
+financeLedgerRouter.post('/periods/:id/soft-close', verifyAuth, requireFinancePermission('period.softClose'), async (req, res) => {
+  try {
+    return res.json(await periodCloseService.softClosePeriod(String(req.params.id), { uid: req.user!.uid }))
+  } catch (err) {
+    return sendError(res, err, periodTag('period-soft-close'))
+  }
+})
+
+financeLedgerRouter.post('/periods/:id/close', verifyAuth, requireFinancePermission('period.close'), async (req, res) => {
+  const parsed = ClosePeriodSchema.safeParse(req.body ?? {})
+  if (!parsed.success) return res.status(400).json({ errors: parsed.error.flatten() })
+  try {
+    return res.json(await periodCloseService.closePeriod(String(req.params.id), { uid: req.user!.uid }, parsed.data))
+  } catch (err) {
+    return sendError(res, err, periodTag('period-close'))
+  }
+})
+
+financeLedgerRouter.post('/periods/:id/reopen', verifyAuth, requireFinancePermission('period.reopen'), async (req, res) => {
+  const parsed = ReopenPeriodSchema.safeParse(req.body)
+  if (!parsed.success) return res.status(400).json({ errors: parsed.error.flatten() })
+  try {
+    return res.json(await periodCloseService.reopenPeriod(String(req.params.id), { uid: req.user!.uid }, parsed.data.reason))
+  } catch (err) {
+    return sendError(res, err, periodTag('period-reopen'))
+  }
+})
+
+financeLedgerRouter.get('/periods/:id/report', verifyAuth, requireFinancePermission('period.view'), async (req, res) => {
+  try {
+    return res.json(await periodCloseService.periodCloseReport(String(req.params.id)))
+  } catch (err) {
+    return sendError(res, err, periodTag('period-report'))
+  }
+})
+
+financeLedgerRouter.get('/periods/:id/report.pdf', verifyAuth, requireFinancePermission('period.view'), async (req, res) => {
+  try {
+    const { pdf, filename } = await generatePeriodCloseReport(String(req.params.id))
+    res.setHeader('Content-Type', 'application/pdf')
+    res.setHeader('Content-Disposition', `attachment; filename="${filename}"`)
+    return res.send(pdf)
+  } catch (err) {
+    return sendError(res, err, periodTag('period-report-pdf'))
   }
 })
