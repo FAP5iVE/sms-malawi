@@ -1816,6 +1816,9 @@ export const FINANCE_GATES = {
   // [P2-05] Financial periods. Generating months changes what dates can be posted to.
   'period.view':           { permissions: ['finance.viewLedger'], before: roles('admin', 'high_rank', 'finance') },
   'period.generate':       { permissions: ['finance.manageChartOfAccounts', 'finance.closePeriod'], before: roles('admin', 'high_rank', 'finance') },
+  // [P9-01] Historical repair. Finance scans (dry run only) and High Rank approves later; both may read the reports. Admin has no part.
+  'repair.view':           { permissions: ['finance.runHistoricalRepair', 'finance.approveHistoricalRepair'], before: roles('high_rank', 'finance') },
+  'repair.scan':           { permissions: ['finance.runHistoricalRepair'], before: roles('finance') },
   // [P8-04] The financial audit trail (Admin may look, High Rank may look; nobody edits it).
   'auditTrail.view':       { permissions: ['finance.viewAuditTrail'], before: roles('admin', 'high_rank') },
   // [P8-03] Closing a month, and reopening it. Only High Rank holds these (Part 4 §12.2; SM-19).

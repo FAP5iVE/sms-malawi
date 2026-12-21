@@ -234,3 +234,8 @@ Possible. Part 6 §2: P3 depends on P2, and P4 depends on P2 only. Conditions:
 - Ageing and control accounts have no PDF or Excel export.
 - No integration suite for P8 has run; no P8 screen has been looked at in a browser.
 - The five payments with no ledger entry (P9) may block a month's close through the "no open serious problems" item.
+
+## 13. What P9-01 leaves for later
+
+- P9-02 to P9-06 are not started: Class A backfills, Class B adjusting entries, the accrual cutover, the legacy `1000` reclassification, and the final verification and flag flips. Read `DECISIONS-P9.md` (I-711) for what the scan deliberately does not prove yet.
+- `repairScan.itest.ts` has not run, and the Repair screen has not been looked at in a browser.

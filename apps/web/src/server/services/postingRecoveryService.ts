@@ -423,9 +423,9 @@ export async function retryDuePostings(now: Date = new Date()): Promise<RetrySum
 // RECORDS WITH NO JOURNAL ENTRY (listed only)
 // ─────────────────────────────────────────────────────────────────────────────
 
-type MissingSource = 'PAYMENT' | 'EXPENSE' | 'EXPENSE_PAYMENT' | 'LIBRARY_FINE' | 'PAYROLL_RUN'
+export type MissingSource = 'PAYMENT' | 'EXPENSE' | 'EXPENSE_PAYMENT' | 'LIBRARY_FINE' | 'PAYROLL_RUN'
 
-interface MissingRow {
+export interface MissingRow {
   sourceId: string
   amount: string
   /** When the money event happened, if the record says. */
@@ -445,7 +445,7 @@ const MISSING_DESCRIPTION: Record<MissingSource, string> = {
 // A record is covered when the register knows it (those rows are handled above) or when a posted entry matches it.
 // Entries written before the register are matched by the reference the code built then (Part 1 §3.3), and for fee
 // payments also by amount, because every payment on one invoice shares one reference.
-const MISSING_QUERIES: Record<MissingSource, () => Prisma.Sql> = {
+export const MISSING_QUERIES: Record<MissingSource, () => Prisma.Sql> = {
   PAYMENT: () => Prisma.sql`
     WITH pay AS (
       SELECT p."id", p."amount", p."paidAt",

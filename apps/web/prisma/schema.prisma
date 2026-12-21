@@ -1937,6 +1937,23 @@ model PostingException {
   @@map("posting_exceptions")
 }
 
+/// [P9-01] The report of one historical-repair scan (plan Part 6 §5.4). Written once; the database refuses any change or
+/// delete (migration 20270112000000, trigger repair_scan_reports_guard). `reportHash` is SHA-256 of the report with its
+/// keys in sorted order, so a reader can show the report has not been altered.
+model RepairScanReport {
+  id           String   @id @default(cuid())
+  scanNumber   Int      @unique @default(autoincrement())
+  rulesVersion Int
+  createdByUid String
+  createdAt    DateTime @default(now())
+  totals       Json
+  report       Json
+  reportHash   String
+
+  @@index([createdAt])
+  @@map("repair_scan_reports")
+}
+
 /// Finance Hardening Plan P1-11: append-only, hash-chained record of every change to money (TRG-05).
 /// Written only by auditService.recordFinancial, inside the transaction of the change it describes.
 model FinancialAuditLog {

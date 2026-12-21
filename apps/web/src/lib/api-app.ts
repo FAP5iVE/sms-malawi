@@ -102,6 +102,7 @@ import { financeReconciliationRouter } from '@/server/routes/financeReconciliati
 import { financeLedgerRouter } from '@/server/routes/financeLedger'
 import { financeReportsRouter } from '@/server/routes/financeReports' // [P8-01]
 import { financeControlRouter } from '@/server/routes/financeControl' // [P8-04]
+import { financeRepairRouter } from '@/server/routes/financeRepair' // [P9-01]
 import { payrollRouter }       from '@/server/routes/payroll'
 import { examsRouter }         from '@/server/routes/exams'
 import { announcementsRouter } from '@/server/routes/announcements'
@@ -249,6 +250,7 @@ export function createApiApp() {
   app.use('/finances/financial-accounts', financeAccountsRouter)
   app.use('/finances/opening-balances',   openingBalancesRouter) // [P2-06]
   app.use('/finance-control', financeControlRouter) // [P8-04] Control Centre numbers and the audit trail
+  app.use('/finance-repair', financeRepairRouter) // [P9-01] historical repair: scan reports (read-only; no repair is applied here)
   app.use('/finances/reports', financeReportsRouter) // [P8-01] ledger statements, before /finances so '/reports' is not read as an id
   app.use('/finances',        financeReconciliationRouter) // [P7] transfers, reconciliation, cashbook
   app.use('/finances',        financesRouter)

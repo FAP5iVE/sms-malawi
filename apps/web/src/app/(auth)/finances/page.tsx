@@ -72,6 +72,7 @@ import { TransfersTab }          from '@/components/finances/TransfersTab' // [P
 import { ReconciliationTab }     from '@/components/finances/ReconciliationTab' // [P7-02]
 import { CashbookTab }           from '@/components/finances/CashbookTab' // [P7-04]
 import { ControlCentreTab }      from '@/components/finances/ControlCentreTab' // [P8-04]
+import { RepairConsoleTab }      from '@/components/finances/RepairConsoleTab' // [P9-01]
 import { formatMWK }             from '@shared/constants/malawi'
 import { Banknote, TrendingDown, TrendingUp, PieChart, TriangleAlert } from 'lucide-react'
 import { ModuleTabs }            from '@/components/shared/ModuleTabs'
@@ -107,6 +108,8 @@ type Tab =
   | 'cashbook'
   // [P8-04] Whether the books can be trusted, the problems that need a person, the audit trail.
   | 'control'
+  // [P9-01] The dry run of the historical repair.
+  | 'repair'
 
 /** Every ?tab= value this page knows. */
 const TAB_IDS: readonly Tab[] = [
@@ -118,6 +121,7 @@ const TAB_IDS: readonly Tab[] = [
   'reconciliation', // [P7-02]
   'cashbook', // [P7-04]
   'control', // [P8-04]
+  'repair', // [P9-01]
 ]
 
 type GroupId =
@@ -279,6 +283,7 @@ function FinancesContent() {
         { id: 'ledger',  label: 'Ledger',  show: shows('ledger.view', wasFinance) },
         { id: 'reports', label: 'Reports', show: shows('financeReport.view', wasFinance) },
         { id: 'control', label: 'Control centre', show: shows('controlCentre.view', wasFinanceOrHighRank) }, // [P8-04]
+        { id: 'repair', label: 'Repair', show: shows('repair.view', wasFinanceOrHighRank) }, // [P9-01]
       ],
     },
   ] as GroupDef[])
@@ -469,6 +474,7 @@ function FinancesContent() {
       {currentLeaf === 'ledger'       && <AccountingLedgerTab key={`${YEAR}-${TERM}`} />}
       {currentLeaf === 'reports'      && <ReportsExportPanel academicYear={YEAR} term={TERM} />}
       {currentLeaf === 'control'      && <ControlCentreTab />} {/* [P8-04] */}
+      {currentLeaf === 'repair'       && <RepairConsoleTab />} {/* [P9-01] */}
       </ModuleSurface>
     </div>
   )

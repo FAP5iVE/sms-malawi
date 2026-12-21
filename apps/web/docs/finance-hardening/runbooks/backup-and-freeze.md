@@ -256,6 +256,18 @@ Switching on: there is no new switch. The statements and the Control Centre are 
 
 After the merge: `_prisma_migrations` shows it with `finished_at` set; `SELECT count(*) FROM account_period_balances` is 0 until the first close.
 
+## 2i. Merging P9-01 (`20270112000000_repair_scan_reports`)
+
+Additive and safe to run twice. One transaction. It creates the table that keeps repair scan reports, a check that each report has a 64-character hash and is a JSON object, and a trigger that refuses UPDATE, DELETE and TRUNCATE on that table (`REPAIR_REPORT_KEPT`). No existing table or row is touched, and the previous application version does not know the table.
+
+Before the merge: the rolled-back trial (§2) has been done on a Neon branch, and `repairScan.itest.ts` has passed on the test branch (written, never run).
+
+Switching on: there is no new switch. Finance (and High Rank, to read) see Accounting, Repair. Running a scan only reads the books and writes its own report and one audit entry. **Before the first scan on production:** take a branch named `pre-P9-01-<date>` (§4). Scans do not need the freeze; applying a repair does.
+
+Because a kept report cannot be deleted, a scan run by mistake stays on the list. That is intended: the list is the record of what was looked at and when.
+
+After the merge: `_prisma_migrations` shows it with `finished_at` set; `SELECT count(*) FROM repair_scan_reports` is 0 until the first scan.
+
 ## 3. Rolling a migration back
 
 Because migrations are additive, the first response to a problem is **to switch the module's flag off**

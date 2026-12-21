@@ -8,9 +8,9 @@ Every server entry point, extracted from source by `test/security/endpointInvent
 
 | Measure | Count |
 |---|---:|
-| Express endpoints (mounted under `/api`) | 833 |
-| — mutations (non-GET) | 411 |
-| — with a role/permission gate | 743 (380 mutations) |
+| Express endpoints (mounted under `/api`) | 836 |
+| — mutations (non-GET) | 412 |
+| — with a role/permission gate | 746 (381 mutations) |
 | — signed-in only, with a declared policy | 65 |
 | — public (no identity) | 25 |
 | — declared `cron-or-admin` | 1 |
@@ -197,6 +197,8 @@ A student token passes `verifyAuth`; any mutation that is reachable without a ga
 | `refund.pay` | admin, finance | finance | `finance.payRefund` |
 | `refund.request` | admin, finance | finance | `finance.manageRefunds` |
 | `refund.view` | admin, high_rank, finance | high_rank, finance | `finance.manageRefunds`, `finance.approveRefund`, `finance.payRefund` |
+| `repair.scan` | finance | finance | `finance.runHistoricalRepair` |
+| `repair.view` | high_rank, finance | high_rank, finance | `finance.runHistoricalRepair`, `finance.approveHistoricalRepair` |
 | `salaryStructure.manage` | high_rank, finance, hr | high_rank, finance, hr | `hr.manageSalaryStructure`, `finance.manageSalaryStructure` |
 | `scholarship.approve` | admin, high_rank | high_rank | `finance.approveScholarship` |
 | `scholarship.manage` | admin, finance | finance | `finance.manageScholarships` |
@@ -597,6 +599,14 @@ Columns: **Client IDs** = path params plus `body` / `query` when the handler rea
 | ● | POST | `/api/finances/transfers/:id/reverse` | `requireFinancePermission(transfer.approve)` |  | :id, body |
 | ● | POST | `/api/finances/transfers/:id/send` | `requireFinancePermission(transfer.manage)` |  | :id, body |
 |  | GET | `/api/finances/transfers/options` | `requireFinancePermission(transfer.view)` |  | — |
+
+### financeRepair
+
+| M | Method | Path | Access | Declared policy | Client IDs |
+|:-:|---|---|---|---|---|
+|  | GET | `/api/finance-repair/scans` | `requireFinancePermission(repair.view)` |  | — |
+| ● | POST | `/api/finance-repair/scans` | `requireFinancePermission(repair.scan)` |  | — |
+|  | GET | `/api/finance-repair/scans/:id` | `requireFinancePermission(repair.view)` |  | :id |
 
 ### financeReports
 
