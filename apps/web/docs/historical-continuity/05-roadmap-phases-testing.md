@@ -1,121 +1,126 @@
-# Part 5: Roadmap, phases, testing and owner checklist
+# Part 5: Roadmap, tasks, testing and owner checklist
 
-[CHANGE TYPE]: NEW FILE. Plan only. Nothing here has been built. Phase letters are **C1..C6** ("Continuity") so they cannot be confused with finance P-phases or audit H-findings. Task ids are `Cn-nn`.
-
-Sizes are relative (S ≈ one focused session, M ≈ two to three, L ≈ four or more) and include tests. They are planning estimates, not commitments.
+[CHANGE TYPE]: MODIFY (Revision 3, 22 Dec 2026: phases C1..C6 of Revision 2 are replaced by **HC-0..HC-4 plus integration tasks INT-1..8**, designed to run **in parallel** with Student 360's SIS-0..7; see Part 7). **Plan only.** Nothing is built. Sizes are relative (S ≈ one focused session, M ≈ two to three, L ≈ four or more), including tests; planning estimates, not commitments.
 
 ---
 
-## 1. Ground rules for every phase (inherited from the repo)
+## 1. Two lanes, one go-live
 
-1. One phase at a time; one task at a time; no parallel agents.
+```
+ Lane S (Student 360, already started):  SIS-0 ─ SIS-1 ─ SIS-2 ─┬─ SIS-3 ─ SIS-4 ─ SIS-5 ─ SIS-6 ─ SIS-7
+                                                                │
+ Lane H (this plan):   HC-0 ─ HC-1 (1.1-1.6) ─ HC-2 (2.1-2.4) ─ HC-3 (3.1-3.4) ─ HC-4        (no waiting on lane S)
+                                                                │
+ Joined by (second finisher executes): INT-1 timeline · INT-2 identity seam · INT-3 data checks · INT-4 tab mounts
+                                       INT-5 placements · INT-6 retention · INT-7 support-need filter · INT-8 acceptance
+```
+
+- **Parallelism is real:** no HC task requires a Student 360 task, and no Student 360 task requires an HC task (checked table by table and function by function in Part 7 §5). The few shared functions are split by region and protected by a seam test.
+- **Go-live gate** = *what is lost forever if it is not captured before the first real record?* For HC that is **HC-0 to HC-3 and INT-2** (the identity seam must be live). Student 360 applies the same logic to its ledger (SIS D-02: strict from the first record), so the combined gate is: **SIS-0..SIS-2 (its call) + HC-0..HC-3 + INT-2**. HC-4, INT-1, 3-8 can follow go-live; the data they display is already being captured.
+
+## 2. Ground rules (inherited from the repo and the owner)
+
+1. **One task at a time per session; no parallel agents inside a session.** Parallelism here means two separate sessions working on two lanes, never two tasks in one session.
 2. Only the owner pushes to `main`. Merging to `main` runs `tools/migrate-deploy.mjs` on production: **no production migration or deploy is authorised by this plan**; each migration PR is reviewed on its own.
-3. Nothing destructive unless the owner's message asks and names the target. The owner said database content is demo/seed data that may be reset (OQ-01 checks whether that is still true for production).
-4. Never print or commit `.env` or `service-account.json`. Never commit `AGENTS.md`/`CLAUDE.md` created by `next dev`.
-5. Prisma engine download is blocked in the agent workspace: Prisma client and database work are verified by the owner on Windows PowerShell; the agent supplies copy-ready commands.
-6. Hills gate: every phase that touches `src/server/**`, `src/lib/**`, `src/app/api/**` or `prisma/**` declares its logic changes in `tools/hills/logic-allowlist.json` (or lands outside an active Hills phase). `pnpm hills:logic-diff` must exit 0.
-7. Finance is read-only for this feature. P9 repair owns finance corrections; OQ-14/OQ-15 stay gated.
-8. **Parity (D-28):** each task ships API + UI + permission + test together; the PR carries its row from `06-ui-backend-parity.md` §3.
-9. Delivery format (owner preference): a delta zip of only the changed/new files, with a README and a MANIFEST and complete setup steps.
+3. Nothing destructive unless the owner's message asks and names the target.
+4. Never print or commit `.env` or `service-account.json`; never commit `AGENTS.md`/`CLAUDE.md` created by `next dev`.
+5. Prisma engine download is blocked in the agent workspace: Prisma client and database work is verified by the owner on Windows PowerShell; the agent supplies copy-ready commands.
+6. **Gates (HD-18):** ordinary feature work, not Hills. No allowlist entries; record `hills:inventory:check` and `hills:ratchets` before and after each task; `hills:test` and `hills:contrast` must pass.
+7. Finance is read-only for this feature. P9 repair owns finance corrections. The eight finance integration tests that create students directly are untouched.
+8. **Parity (HD-20):** each task ships API + UI + permission + test together; the PR carries its row from `06-ui-backend-parity.md`.
+9. **Lane discipline (Part 7 §4):** only HC-owned files and the marked regions; `// HC-SEAM:<id>` lines on every edit inside a Student 360 region; `history/seams.test.ts` and `history/noCrossImports.test.ts` green before every merge.
+10. **Delivery format (owner preference):** delta zip of only changed/new files, README and MANIFEST, complete setup steps.
 
-## 2. Phase map
+## 3. Phase map
 
-| Phase | Theme | Closes | Size | Depends on |
+| Phase | Theme | Closes | Size | Needs from Student 360 |
 |---|---|---|---|---|
-| **C1** | Stop the loss (with Journey v0) | H-04, H-11, H-14, X-01, X-02, X-03, X-09, H-03 (partly), first view of H-01/H-16 | L | none |
-| **C2** | Results and documents that stay true | H-07, H-08, H-09, H-10, X-05, X-06 | L | C1 |
-| **C3** | Enrollment and lifecycle | H-05, H-17, X-04 | L | C1 (spine), C2 optional |
-| **C4** | Journey complete: finance projection, filters, then-and-now | H-01, H-16 | M | C1, C3 (chapters), C2 (documents) |
-| **C5** | Follow-ups and as-at | H-13, H-18 | M | C3, C4 |
-| **C6** | Adapters, integrity, retention, backfill | X-07, X-08, H-03 (rest), retention | M-L | C4 |
+| **HC-0** | Scaffolding, contracts, seam tests | (enables the rest) | S | none |
+| **HC-1** | Capture foundations: terms, attendance, grading policy, identity, support needs, atomic audit | H-04, H-11, H-14, HX-01, HX-02, HX-09, H-03 (part) | L | none (HC-1.4 shares one function, §4) |
+| **HC-2** | Results and documents that stay true | H-07, H-08, H-09, H-10, HX-05, HX-06 | L | none (reads publication only through the existing code) |
+| **HC-3** | Staff, user and asset change history | HX-03, HX-07, HX-08 | M | none |
+| **--- GO-LIVE GATE (with INT-2 and SIS-0..2) ---** | | | | |
+| **HC-4** | As-at student statement | H-13 | S-M | none (class line optional) |
+| **INT-1..8** | Joining the lanes | H-01, H-16 (HC part), retention, checks | S each | the Student 360 task each names |
 
-Why this order: C1 and C2 stop **ongoing** loss and are visible to parents (report cards). C3 is the most invasive refactor (~10 writers) so it comes after the cheap wins. C1 already shows events (Journey v0) so nothing is write-only; C4 completes the story once C2/C3 emit richer events. C5/C6 add convenience and hardening.
+Audit findings closed by Student 360 instead (not repeated here): H-05, H-17 (SIS-2 ledger and lifecycle), H-01/H-16 story and tabs (SIS-6), H-18 (SIS-5 cases), H-02 and H-06 dropped (Part 1).
 
-## 3. Tasks
+## 4. Tasks
 
-**Parity rule (Part 6, D-28):** every task below ships its API *and* its UI slice *and* the permission check *and* a test that touches both. The exact route, screen, permission key and test per task are in the matrix in `06-ui-backend-parity.md` §3 (same task ids); a task whose matrix row has an empty cell is not done. Acceptance below is the behaviour, not the whole parity checklist.
+### HC-0: Scaffolding (S, no behaviour change)
+| Task | Description | Acceptance |
+|---|---|---|
+| HC-0.1 | Create `services/history/` with `contracts.ts` (types for `TimelineEvent`, `IntegrityCheck`, `RetentionContribution`), `ports.ts` (`PlacementReader` + default implementation), empty `timelineSources.ts`, `integrityChecks.ts`, `retention.ts` | Type-checks; default port returns `TermResult.classId` for a seeded term and `null` when nothing is known |
+| HC-0.2 | Tests `history/seams.test.ts`, `history/noCrossImports.test.ts`, `history/supportNeedReaders.test.ts` (initially green because there are no seams yet and `activeSupportNeedWhere` has no callers) | Tests run in `test:unit`; each fails when a seeded violation file is added |
+| HC-0.3 | `IMPLEMENTATION-LOG.md` in this folder; HV-checks recorded as the first entry; schema block markers in `schema.prisma` | Log exists; markers present |
 
-### C1: Stop the loss (each item visible in the product)
+### HC-1: Capture foundations (each item visible in the product)
 | Task | Description | Size | Acceptance |
 |---|---|---|---|
-| C1-00 | Spine: `history_events` table + `emitStudentEvent` helper (+ `buildEventKey`, array-form builder). | M | Unit tests for key building and idempotent insert; helper works with `tx` and array form. |
-| C1-01 | `AcademicTerm` table seeded from settings; Settings → Academic policy "Terms" table; `getAttendanceSummaryForTerm` reads it with constant fallback. | M | Editing a term in the UI changes the attendance summary range; missing row falls back. |
-| C1-02 | `Attendance.updatedAt` + `AttendanceCorrection`; `markAttendance` hook; attendance page "Edited" marker, reason dialog and history popover. | M | Flip A→P writes one correction visible in the popover and Journey; first marking and no-op write none; original marker recoverable. |
-| C1-03 | `AcademicPolicyRevision`; hook `updateGradeScale`/`resetToDefaults` (first audit entries); reason field and "Policy history" drawer in `ExamGradingSettings`. | M | Identical re-save creates no revision; a change creates one revision plus one audit row, visible in the drawer. |
-| C1-04 | `StudentIdentityRevision`; widen `update()` before-state; audit inside the transaction; `StudentForm` reason field; `StudentIdentity` "Edit history". | M | Every editable identity field appears in a diff; NRB number never stored; failed audit rolls the update back. |
-| C1-05 | Support-need end (`endedAt/endedReason/endedByUid`); `WelfareCard` "End this need" and "Past needs"; RESTRICTED events. | M | Ending keeps the row; active list excludes it; no welfare content in audit/event. |
-| C1-06 | Audit atomicity for history-bearing writes; pending-action rejection/cancel to sync `log`; user role/claims/disable audit rows; user-management "History" via `AuditLogViewer`. | M | `user.role_changed`/`user.suspended` rows exist and show in the UI; audit and change commit or roll back together. |
-| C1-07 | **Journey v0**: `GET /students/:id/journey` (keyset, domain permission filter) + flat list on the student page with "Load older" and domain chips. | M | Events from C1-02..05 appear; a role without a domain sees none of it; empty state for a new student. |
+| HC-1.1 | `AcademicTerm`; `GET/PUT /settings/academic-terms`; "Terms" table in `AcademicPolicySettings`; `getAttendanceSummaryForTerm` reads it (`HC-SEAM:att-range`) with constant fallback | M | Editing a term in the UI changes the attendance summary range; a year with no rows falls back; overlapping terms are rejected |
+| HC-1.2 | `Attendance.updatedAt` + `AttendanceCorrection`; upsert-loop hook (`HC-SEAM:att-upsert`); 422 `REASON_REQUIRED`; attendance page "Edited" marker, reason dialog, per-day popover | M | Flip A→P on a past day requires a reason and writes one correction shown in the popover; same-day flip needs none; first marking and no-op re-save write none; original marker recoverable |
+| HC-1.3 | `AcademicPolicyRevision`; hook `updateGradeScale`/`resetToDefaults` (first audit entries); reason field and "Policy history" drawer in `ExamGradingSettings` | M | Identical re-save creates no revision; a change creates one revision plus one audit row, visible in the drawer |
+| HC-1.4 | `StudentIdentityRevision`; `identityHistory.captureInTx`; wrap in `studentService.update` (`HC-SEAM:identity`); `IdentityEditHistory` in `StudentIdentity` | M | Every editable identity field appears in a diff; NRB number never stored; a status-only/class-only edit writes none; injected audit failure rolls the update back |
+| HC-1.5 | Support-need end (`endedAt/endedReason/endedByUid`); `endSupportNeed` + route replacing DELETE; `activeSupportNeedWhere` applied to existing readers; `WelfareCard` "End this need" and "Past needs" | M | Ending keeps the row; active lists exclude it; past list shows it; no welfare text in audit |
+| HC-1.6 | `pendingActionService` rejection/cancel audit via synchronous `log` | S | Entries remain visible in the Approvals page as before; no `logAsync` caller remains on a history-bearing path |
 
-### C2: Results and documents that stay true
+### HC-2: Results and documents that stay true
 | Task | Description | Size | Acceptance |
 |---|---|---|---|
-| C2-01 | `TermResultRevision` + seal in `releaseTermEndResults`; write `releasedAt`, `currentRevisionId`; release UI states "sealed as version N". | L | Release creates rev 1; identical re-release is a no-op; changed content creates rev N+1 with reason. |
-| C2-02 | Reopen: `unlockMarks` requires reason, emits `results.reopened`, marks documents STALE; Reopen dialog in `ResultsReleaseWorkflow`. | S | Reopen after release leaves all revisions intact; reason required. |
-| C2-03 | Version history + compare endpoints; "Version history" and compare drawer in `StudentResultsView`. | S-M | Two revisions → compare shows the changed subject, class, scale used. |
-| C2-04 | `StudentDocument` registry + `documentService.issue` (dedupe by `inputHash`, supersede, new R2 key each time); Journey Documents table; `ReportCardGenerator` returns the existing copy and offers Re-issue only when stale. | L | Two generate clicks with the same inputs return one document; a changed input supersedes and the old PDF stays downloadable. |
-| C2-05 | Report card and transcript built from sealed revisions (class, form, teacher, scale, attendance, issue date, MANEB, annual outcomes); "mine" route and parent portal serve the CURRENT stored file; flags. | L | A term released in 2026 renders identically in 2027 after the class teacher, scale and the student's class change; transcript includes MANEB rows. |
-| C2-06 | `sealLegacyReleasedTerms` dry-run + apply with **Data history → Jobs** card (only if OQ-01 says real data exists). | M | Dry run shows counts by confidence; apply is idempotent. |
-| C2-07 | **Data history** settings section shell: Health card skeleton and the read-flag switches. | S | Toggling a flag switches reader behaviour; every action audited. |
+| HC-2.1 | `TermResultRevision`; `sealClassResults` in `releaseTermEndResults` (self-repairing); write `releasedAt`, `currentRevisionId`; `unlockMarks` atomic with required reason; `computeTermResults` released-class guard; `ResultsReleaseWorkflow` "Sealed as version N" and Reopen dialog | L | Release creates v1 for every student; re-pressing Release changes nothing; reopen without a reason is rejected; revised content creates v2 with the reopen reason; manual recompute of a released class is 409 |
+| HC-2.4 | `reportCardFromRevision` and `transcriptFromRevisions`; early dispatch seams (`HC-SEAM:reportcard`, `HC-SEAM:transcript`); MANEB class from the placement port; "Provisional" label for unreleased | L | A term released in 2026 renders identically in 2027 after the class teacher, scale and the student's class change; transcript includes MANEB rows and outcomes; a released term with no revision returns 409 |
+| HC-2.3 | `StudentDocument` + `documentService.issue` (dedupe by `inputHash`, supersede, new R2 key each time); `GET …/documents`; `ReportCardGenerator`/transcript action return the existing copy and offer Re-issue when outdated; "mine" routes serve the stored copy (`HC-SEAM:doc-serve`); pointers kept | L | Two generate clicks with identical inputs return one document; changed inputs supersede and the old PDF stays downloadable; transcript dedupes despite having no year/term |
+| HC-2.2 | Version list + compare endpoints; `ResultVersionHistory` mounted in `StudentResultsView` (`HC-SEAM:ui-versions`) | S-M | Two revisions → compare shows the changed subject, class and scale used |
+Recommended order inside HC-2: **2.1 → 2.4 → 2.3 → 2.2** (documents need the revision ids; versions UI is independent after 2.1).
 
-### C3: Enrollment and lifecycle
+### HC-3: Staff, user and asset history
 | Task | Description | Size | Acceptance |
 |---|---|---|---|
-| C3-01/02 | `StudentEnrollment` + migration SQL (partial unique index, CHECK) and `enrollmentService` (admit, move, promote, repeat, exit, graduate, readmit) with events + audit in-transaction; Journey **chapters**; Move class / Exit / Readmit dialogs. | L | Two open episodes for one student rejected by the DB; per-operation unit + integration tests; promotion of 60 students stays inside the existing timeout. |
-| C3-03 | Rewire the ~10 writers of `Student.classId/status`. | L | Grep test finds no direct writers; existing student/promotion tests green. |
-| C3-04 | Per-student `outcome.recorded` events + audit rows in `commitPromotion`; `PromotionEngine` post-commit outcome list with "View journey" links. | S-M | Every promoted/repeated student has one event and one audit row per run, visible from the list. |
-| C3-05 | Class roster as at: endpoint + date picker on the class page. | S | A past date shows the roster as then. |
-| C3-06 | HINV-01/02, `DataQualityFinding`, **Data history → Findings** list with acknowledge/resolve, "Run checks now", dashboard attention badge. | M | Seeded mismatch produces a finding; fixing it auto-resolves; badge appears and clears. |
-| C3-07 | `backfillEnrollments` dry-run + report + approve/apply UI (only if OQ-01 says real data exists); `EXCLUDE` constraint migration after a clean report. | M-L | Report has counts by confidence and the list of unresolved students; the constraint migration succeeds only with zero overlaps. |
+| HC-3.1 | `auditService.queryByEntityPage`; `entityHistoryService` with per-subject whitelists; `EntityHistoryList` component | M | Keyset paging stable under concurrent inserts; a seeded audit row with a pay field never appears in the projection |
+| HC-3.2 | `userManagementService` audit rows (create, role, claims, disable/enable) with before/after; `user-management` History tab | M | A role change and a suspension appear in History; provider failure writes no row |
+| HC-3.3 | `hrService` before/after for HR fields; `hr/[id]` History tab | M | One edit → one entry with before/after of those fields only; salary/bank/national-ID absent |
+| HC-3.4 | `assetService` before/after for condition, status, location; asset detail History tab | S-M | Custody episodes untouched; changes listed |
 
-### C4: Journey complete
+### HC-4: As-at statement
 | Task | Description | Size | Acceptance |
 |---|---|---|---|
-| C4-01 | `financeProjector` (whitelist, watermark on `postedAt`, per-student read-time catch-up) + Data history "Projection status" and "Run now". | M | Running twice yields the same events; a reversal links to its original; test asserts finance row counts and hashes unchanged; status shows lag. |
-| C4-02 | Filters (domains, date range, chapter) with removable chips, counts and "Clear all". | S-M | Each control changes the request (spy test); paging stable under concurrent inserts. |
-| C4-03 | "What changed" then-and-now disclosure on revised results and superseded documents. | S | Opens the compare view from C2-03. |
-| C4-04 | "Reconstructed from records" marker and "Details removed on request" placeholder. | S | Backfilled rows show the marker; redacted rows show the placeholder. |
-| C4-05 | View audit for RESTRICTED reads, surfaced in `AuditLogViewer` for admins. | S | Welfare-role read produces one listed audit row. |
-| C4-06 | Performance check and index review. | S | Measured p95 under 300 ms for a seeded student with 500 events; `EXPLAIN` shows the index. Hills checks pass (Part 4 §3). |
+| HC-4.1 | Statement builder `asAt`; route param; date picker in the fee/statement view | M | Statement at a past date equals the ledger-derived balance at that date for seeded data; "Other adjustments" untouched; class line hidden when unknown |
 
-### C5: Follow-ups and as-at
-| Task | Description | Size | Acceptance |
-|---|---|---|---|
-| C5-01 | `FollowUp` + endpoints + Journey section + dashboard card + `Follow-ups` list page + close dialog + attention badge + risk-list "Create follow-up". | M-L | Create from the risk list, see it in My follow-ups, close with an outcome; no automatic creation from risk scoring. |
-| C5-02 | Automatic triggers: `unlockMarks` → `DOCUMENTS_STALE`; exit → `EXIT_CLEARANCE`. | S | Reopen results creates a follow-up linking to the stale document; exit creates a clearance follow-up. |
-| C5-03 | As-at student statement (`asAt`, optional "known by" time) + fee-view date picker + Journey "As at" header. | M | Statement at a past date equals the ledger-derived balance at that date for seeded data; "Other adjustments" row untouched. |
+### INT: joining the lanes (executed by the second finisher; each is S)
+| Task | Ready when (Student 360 side) | Acceptance (detail in Part 7 §7) |
+|---|---|---|
+| INT-1 | SIS-6.1 merged | Five HC sources and chapter 9 appear in the Story tab with correct permissions |
+| INT-2 | SIS-2.5 merged (verify seam; part of the **go-live gate**) | Identity edit writes one revision + one audit row; status change writes none |
+| INT-3 | SIS-0.1 merged | IC-15..18 on the Data checks page |
+| INT-4 | SIS-6.2/6.3/6.4 and the Overview merged | HC components render inside the tabs under the tab's permission |
+| INT-5 | SIS-2.2 merged | Report card class comes from the ledger when it differs |
+| INT-6 | SIS-7.1 merged | HC rows in the retention report and runbook |
+| INT-7 | SIS-6.4 merged | Support-need grep test green; Care tab shows active and ended needs separately |
+| INT-8 | all of the above | "One student story" test (Part 7 §9) passes |
 
-### C6: Adapters, integrity, retention
-| Task | Description | Size | Acceptance |
-|---|---|---|---|
-| C6-01 | Staff and user adapters on the spine + `hr/[id]` and user-management "History". | M | A staff role change yields one event with before/after of those HR fields only, shown in History. |
-| C6-02 | Asset adapter (condition/status/location) + asset detail "History" tab. | M | Custody episodes untouched; changes listed. |
-| C6-03 | HINV-03..07 and the dedicated route `app/api/cron/history-integrity` (`guardCron`); findings list reused. | M | Each rule has a seeded-violation test; route rejects requests without the cron secret. |
-| C6-04 | `historyRedactionService` + Data history "Redact student history" (type-to-confirm). | M | Redaction nulls payload, sets `redactedAt`, writes one audit row, leaves finance/results/enrollment dates intact; Journey shows placeholders. |
-| C6-05 | `retentionReport()` + Data history "Retention report" table and CSV (dry-run only). | S | Counts match seeded data; no deletions possible from the UI. |
-| C6-06 | Optional library/inventory read-only projections (only if the owner wants them in the story). | S-M | Same projector properties as finance. |
+## 5. Rollout and rollback
 
-## 4. Rollout and rollback
+- **No flags, no dark launch.** There is no earlier behaviour to protect and no data to compare. Report cards and transcripts read sealed revisions from the first release.
+- **Each migration PR stands alone**, replays on an empty database, and is order-independent of Student 360's migrations.
+- **Before go-live** rollback = revert the PR and reset the database. **After go-live** forward-fix only, with the normal additive migration discipline restored.
 
-- **Writes are always on** from the phase that adds them (additive tables). **Reads are flagged** with `settingsService` keys (Part 3 §16). Turning a flag off returns the previous behaviour with no migration.
-- **Dark launch in C2:** build revisions and documents for a few weeks of real use with flags off, compare report card output from revision vs live for the **current** term (they must match when nothing changed), then flip the flag.
-- **C3 cutover:** deploy `enrollmentService` and rewiring with HINV-01 reporting only; fix findings; then add the `EXCLUDE` constraint.
-- **Rollback:** flags off; the additive tables remain and are ignored. Legacy columns (`Student.classId/status`, `reportCardKey`, `transcriptKey`) were never replaced, so they still hold the current truth.
-
-## 5. Testing strategy
+## 6. Testing strategy
 
 | Layer | What | Where |
 |---|---|---|
-| Pure unit | canonical JSON + `contentHash`; `buildEventKey`; as-at filtering; statement builder with `asAt`; backfill evidence ranking | `vitest --project unit` |
-| Service integration | each hook is atomic (inject a failure after the business write and assert both roll back); idempotent re-run of projector/seal/backfill; promotion batch within timeout | `vitest --project integration` (owner runs against the test database) |
-| Constraint tests | partial unique index, CHECK, `EXCLUDE` overlap rejection, redaction keeps shape | integration |
-| Permission matrix | each role × each domain on the timeline API | integration |
-| Finance non-interference | row counts and `FinancialAuditLog` hashes unchanged by projector runs | integration |
-| UI | Hills checks (`pnpm hills:test`, `hills:contrast`, `hills:ratchets`), manual phone-width walkthrough | owner |
-| Parity | per task: UI action → API call → stored row → UI shows it (component test with mocked API + service integration test using the same route); V-16 grep that no new route/service/control is orphaned | agent + owner |
-| Regression guard | report card for a term released before a class/scale/teacher change renders the same after the change | integration (golden) |
+| Pure unit | canonical JSON + `contentHash`; Blantyre same-day rule; `scopeKey`/`inputHash` building; whitelist projection; as-at filtering; timeline source shape (copy of the SIS §9 type) | `vitest --project unit` |
+| Service integration | each hook is atomic (inject a failure after the business write and assert both roll back): attendance correction, identity revision, policy revision, seal, unlock, support-need end, user/staff/asset audit; seal self-repair; document dedupe incl. transcript | `vitest --project integration` (owner runs against the test database) |
+| Constraint tests | unique `(termResultId, contentHash)`, unique document key, terms unique per year/term | integration |
+| Replay | `prisma migrate reset` on a throwaway local database reaches the last migration | owner (PowerShell, below) |
+| Permission matrix | each role × each endpoint and tab; no HC response contains welfare text, NRB values or pay fields | integration |
+| Finance non-interference | no finance file in the diff; the eight finance integration tests pass unmodified | integration |
+| Regression golden | report card for a term released before a class/scale/teacher change renders the same after | integration |
+| UI | `hills:test`, `hills:contrast`, before/after of inventory/ratchets, 360 px walkthrough | owner |
+| Parity | per task: UI action → API call → stored row → UI shows it; V-grep that no new route/service/control is orphaned | agent + owner |
+| **Lane tests** | seam, no-cross-import, support-need readers, timeline-source contract, integrity checks (Part 7 §9) | unit |
+| **Cross-lane** | "One student story" (INT-8) | integration, owner |
 
-Pre-merge commands the owner runs per phase (PowerShell, from the repo root; each phase's delta README repeats them with the exact task ids):
+Pre-merge commands per task (PowerShell, from the repo root; each delta README repeats them with the exact task ids; HV-17 confirms the script names against `apps/web/package.json`):
 
 ```powershell
 pnpm install --frozen-lockfile
@@ -124,37 +129,36 @@ pnpm --filter web typecheck
 pnpm --filter web lint
 pnpm --filter web test:unit
 pnpm --filter web test:integration
-pnpm --filter web hills:logic-diff
 pnpm --filter web hills:test
+pnpm --filter web hills:contrast
 ```
 
-(V-12 confirms that the `--filter web` spellings match the root scripts before the first phase ships; the script names above are taken from `apps/web/package.json`.)
+Replay check for a migration PR, **local/throwaway database only, never a shared or production database** (this wipes the database it points at):
 
-## 6. Acceptance for the feature as a whole
+```powershell
+# confirm DATABASE_URL points at your LOCAL throwaway database first
+pnpm --filter web exec prisma migrate reset --force --skip-seed
+pnpm --filter web exec prisma migrate status
+```
 
-1. A report card or transcript for any released term is byte-for-byte reproducible from stored revisions and cannot change because a class, teacher or grading scale changed later.
-2. Regenerating a document with unchanged inputs returns the same stored document; changed inputs supersede, and the old PDF is still reachable.
-3. For every student, the class path is a gap-free, non-overlapping list of enrollment episodes, and the nightly integrity run reports zero open findings after backfill.
-4. An attendance flip, a grading-scale edit, a role change, a support-need end and an identity edit each leave a durable, attributable record.
-5. The Journey tab shows the student's story in chapters, respects the permission matrix, and answers within the performance budget.
-6. No finance table or finance write path was modified (diff-checked).
-7. A redaction request can be satisfied without breaking any report, and retention is reportable.
+## 7. Acceptance for the feature as a whole
 
-## 7. Risks
+1. A report card or transcript for any released term is reproducible from stored revisions and cannot change because a class, teacher or grading scale changed later.
+2. Regenerating a document with unchanged inputs returns the same stored document; changed inputs supersede, and the old PDF stays reachable.
+3. An attendance flip, a grading-scale edit, a role change, a staff HR change, an asset condition change, a support-need end and an identity edit each leave a durable, attributable record that a person can see in the product.
+4. With both lanes merged and the INT tasks done, the Story tab shows those moments under the right chapters, respects the role matrix, and the Data checks page reports IC-15..18.
+5. No finance table or finance write path was modified; the existing finance tests pass untouched.
+6. No automatic deletion anywhere; HC tables follow Student 360's retention rules.
+7. Either lane can be reverted without breaking the other (Part 7 §8).
 
-| Risk | Mitigation |
-|---|---|
-| C3 refactor misses a `classId` writer | Grep test + nightly HINV-01; ship reporting-only first. |
-| Event insert in a transaction slows promotion | Batch `createMany`; chunk per class; measured acceptance test. |
-| Backfill fabricates history | Evidence ranking, confidence labels, "no evidence → finding, not guess", owner-approved report before apply. |
-| Scope creep into a workflow engine | Five follow-up triggers, no templates, no automation from risk. |
-| Privacy exposure via timeline | Domain filter, RESTRICTED view-audit, params minimised, redaction tooling, staff-only v1. |
-| Scheduler unavailable | Read-time projection; integrity route also runnable from an admin button. |
-| Hills gate blocks logic changes | Declared in allowlist or scheduled outside Hills phases (checklist line). |
+## 8. Owner checklist
 
-## 8. Owner checklist before C1 starts
+**Before HC starts**
+1. Run the database reset (you said you are doing it); confirm the database is empty and `prisma migrate status` is clean.
+2. Paste the **handoff note** (Part 7 §10) into the Student 360 session.
+3. Decide who executes the INT tasks (default: the session that finishes second).
 
-1. Answer OQ-01 (is production data real?), OQ-02, OQ-03, OQ-05 in `DECISIONS.md` (defaults are written so you can reply "approve defaults").
-2. Confirm which scheduler triggers frequent jobs (V-02).
-3. Decide whether C1/C2 land inside or outside the current Hills phase (OQ-09).
-4. Take a Neon branch/snapshot before the first migration reaches any shared database (standard practice; this plan does not run migrations itself).
+**Before go-live (after HC-3 and INT-2)**
+4. Enter the academic terms for the current year (Settings → Academic policy → Terms).
+5. Compliance review with counsel (consent for children's data, rectification/erasure handling, archiving): shared with Student 360's retention work; a school policy step, not a build gate.
+6. Smoke test: mark and correct attendance, edit a phone number, release results, reopen with a reason and re-release, issue a report card twice, change a grading scale, change a user's role, edit a staff job title, change an asset's condition: each should appear on its screen as described in Part 4.

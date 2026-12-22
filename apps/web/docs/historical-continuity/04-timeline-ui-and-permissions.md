@@ -1,83 +1,81 @@
-# Part 4: Journey tab, permissions and UI rules
+# Part 4: Screens, permissions and UI rules
 
-[CHANGE TYPE]: NEW FILE. Specification only. **Screen inventory and the API behind each control are in `06-ui-backend-parity.md` (authoritative, added at the owner's request); the Journey ships in two steps: v0 in C1 (flat list, load older, domain chips) and the full version in C4.** UI must follow `docs/hills/RULEBOOK.md` (R-numbers below). The student page lives under `src/app/(auth)/students`.
+[CHANGE TYPE]: MODIFY (Revision 3, 22 Dec 2026: the Journey tab, enrollment chapters and Settings → Data history of Revision 2 are removed because Student 360 owns the Story tab, the tabs and the Data checks page). **Specification only.** The authoritative list of every control and the endpoint behind it is `06-ui-backend-parity.md`.
 
 ---
 
-## 1. What the person sees: the "Journey" tab
+## 1. Principle: every HC feature has a home before integration, and a second home after
 
-A new tab on the student record, next to the existing tabs. It tells the student's story in **chapters**, one per enrollment episode, newest first.
+Each capture ships with a screen **in the same task** (parity rule). The screens live inside components that already exist or in new HC components, so HC never edits Student 360's page structure. Once Student 360's tabs exist, the same components are mounted there (integration task INT-4) and the same events appear in the Story tab (INT-1).
 
-```
- Journey
- ┌────────────────────────────────────────────────────────────────────────────┐
- │ Now: Form 2B · 2026 · Active          [ As at: today ▾ ]   [ Filters ▾ ]   │
- │                                                                            │
- │ ▸ Chapter 3: Form 2B, 2026                         (open)                  │
- │     12 Dec   Results released, Term 1     v1   Report card issued          │
- │     03 Nov   Attendance corrected (Absent → Present), 14 Oct, by Mrs Banda │
- │     05 Sep   Payment received  MWK ...   REF-..                            │
- │ ▸ Chapter 2: Form 1A, 2025                          Promoted  Jan 2026     │
- │ ▸ Chapter 1: Admitted  Jan 2025 → Form 1A                                  │
- └────────────────────────────────────────────────────────────────────────────┘
-```
-
-Behaviour:
-
-- **Chapters = enrollment episodes** (Part 2 §10). A chapter header shows class, year, how it started and how it ended (promoted, repeated, transferred out...). Only the open chapter is expanded by default.
-- **Items** are `StudentEvent` rows rendered through one formatter map keyed by `summaryKey` (one file; no text stored in the database beyond keys and small params). Each item has a domain icon, a one-line sentence, the date, the actor's name and role, and a link to its source (the results page, the invoice, the document).
-- **Restated vs original ("then and now").** For `results.revised` and `document.superseded`, the item has a "What changed" disclosure showing the sealed revision versus the current one (subject marks, class, scale used). This is the visible payoff of seal-at-release.
-- **As at** control (C5): pick a date; the header shows the class, status and fee position **as at that date** using the enrollment episode and the as-at statement. It does not rewrite the list; it answers "where was this student on 3 March?"
-- **Filters**: domain chips (Lifecycle, Academic, Attendance, Finance, Welfare, Guardian, Documents) and a date range. Chips follow R7.5 (removable, count shown, "Clear all") and R2.7 (a selectable chip keeps a border, button radius).
-- **Paging**: server keyset paging (R7.4 allows server-paged lists to stay server-paged). Desktop shows 25 per page with a "Load older" button; phones show 20 then "Show 20 more" (R7.1, R7.2). No infinite scroll.
-- **Documents sub-section** (same tab, collapsed): the registry for this student, current and superseded, with issue date and who issued it.
-- **Follow-ups sub-section**: open follow-ups for this student with owner and due date; "Add follow-up" opens a small dialog (R8.2 small, R8.3 primary on the right).
-
-Out of scope for v1: guardian-facing and student-facing timelines, editing history, free-text "notes" on the timeline, export to PDF.
-
-## 2. Permission mapping
-
-No new permission keys in v1 (smaller blast radius, existing role matrices stay valid). The timeline API filters by domain using keys that already exist in `packages/shared/types/permissions.ts`:
-
-| Domain | Visible to a user who holds | Notes |
+| HC feature | Home while building in parallel | Second home after integration |
 |---|---|---|
-| LIFECYCLE | `student.view` (or the existing basic student read key; V-05 confirms the exact key) | Includes `exitNote`? **No.** The note is shown only with `student.viewWelfare`. |
-| ACADEMIC | same as results visibility for that role (class teacher: own class only, as today) | Row-level class scoping stays in the service, not the UI. |
-| ATTENDANCE | `student.viewAttendance` | |
-| FINANCE | `student.viewFeeStatus` | Amounts resolved at read time. |
-| WELFARE | `student.viewWelfare` | `RESTRICTED`. Each read is view-audited. |
-| GUARDIAN | `student.view` | Only that a link was made or changed; no contact details. |
-| DOCUMENT | `student.printProfile` or results visibility | |
-| (`viewLibraryStatus`) | reserved for the C6 library projection | |
+| Attendance corrections | Attendance page: "Edited" marker on a corrected day, per-day history popover, one-tap reason dialog | Story tab, Attendance chapter (INT-1) |
+| Term dates | Settings → Academic policy → "Terms" table | n/a (configuration) |
+| Grading-policy history | `ExamGradingSettings`: reason field, "Policy history" drawer | n/a (configuration) |
+| Identity edit history | `StudentIdentity`: "Edit history" disclosure (needs `student.edit`) | Overview tab (INT-4); Story tab, Records chapter (INT-1) |
+| Support need end / past needs | `WelfareCard`: "End this need", "Past needs" | Care tab hosts `WelfareCard` as is (INT-4/7); Story, Care chapter (INT-1) |
+| Sealed result versions | `ResultsReleaseWorkflow`: "Sealed as version N", Reopen dialog with reason; `StudentResultsView`: "Version history" + compare | Academics tab (INT-4); Story tab, Academics chapter (INT-1) |
+| Issued documents | `ReportCardGenerator` and the transcript action: shows the issued copy, "Re-issue" only when outdated; `StudentDocumentsList` | Academics tab (INT-4); Story tab (INT-1) |
+| Staff, user, asset history | "History" tab on `hr/[id]`, `user-management`, asset detail | n/a (own pages) |
+| As-at statement | Date picker in the student fee/statement view | Accounts tab statement block (INT-4) |
 
-Rules: **default deny.** A role with none of these sees an empty Journey, not an error that reveals what exists. The `student.viewRiskStatus` key is **not** used by the timeline (risk is never persisted, D-15); it still gates the existing risk display and the "create follow-up" button.
+## 2. Permissions (no new keys)
 
-Redaction and retention actions (`historyRedactionService`) are admin/owner only and are not in the Journey UI; they run from an admin tool (C6).
+Keys below are the existing ones; names marked † are checked in HV-12 before the task starts.
 
-## 3. Hills rulebook compliance checklist (for the PR that builds the tab)
-
-| Rule | Application |
+| Endpoint / control | Permission |
 |---|---|
-| R1.1/R1.2 | One surface; chapters are tint tiles, no inner borders. |
-| R1.3 | Tab label sits on the sky with `.app-sky-idle` when idle. |
-| R2.1-R2.5 | Status words ("Open", "Promoted", "Superseded", "Stale", "Overdue") use the existing `StatusText` component; no pills; at most 25 characters. "Stale" and "Overdue" carry the word plus an icon (R2.4). |
-| R3.x | Use text-use tones only; new colour pairs go into `check-contrast.mts`. |
-| R4 (words) | Plain sentences, e.g. "Results released for Term 1", not "results.released". Wording reviewed against the rulebook's words section before merge. |
-| R7.1-R7.5 | Paging and filter-chip behaviour as above. |
-| R8.2-R8.6 | The follow-up and redaction dialogs use the standard sizes, primary on the right, close button, focus return. |
-| §11 | **Documents:** the report card/transcript *templates are frozen server code*; this feature changes **what data feeds** them, not their layout. If a template field is added (for example "issued on"), that is a declared logic change. |
+| `GET/PUT /settings/academic-terms` | Settings → Academic policy roles (admin, high_rank) |
+| `markAttendance` reason + `GET …/corrections` | `class.markAttendance` (+ class ownership, unchanged) to write; `student.viewAttendance` to read a student's corrections |
+| Policy revisions list, reason on save | the roles that can open Exam & grading settings today |
+| `GET /students/:id/identity-revisions` | `student.edit` |
+| End support need / list past needs | `student.editWelfare`† to end; `student.viewWelfare` to read |
+| Result revisions list/compare | the "view any student performance" key† used by the results views (exam_officer, academic, admin, high_rank) |
+| Release (sealing) | `exam.authorizeRelease`, unchanged |
+| Reopen with reason | `exam.unlockMarks` (exam_officer / high_rank), unchanged |
+| Documents list; Re-issue | `exam.generateReportCard`† to issue/re-issue (`student.printProfile` is for the profile print only); students and parents keep the "mine" routes, now serving the stored copy after Student 360's publication guard |
+| `GET /users/:uid/history` | admin |
+| `GET /staff/:id/history` | the HR module's existing read permission† (non-pay projection only) |
+| `GET /assets/:id/history` | the asset module's existing read permission† |
+| Statement `asAt` | `student.viewFeeStatus` |
+| Timeline sources (after INT-1) | the permission of the chapter they join (Part 7 §6 C1); **no HC chapter is visible without it** |
 
-**Logic-diff guard.** `src/server/**`, `src/lib/**`, `src/app/api/**` and `prisma/**` are *frozen* paths in `tools/hills/logic-allowlist.json` while Hills phases run. Every phase of this plan that touches them either (a) lands **outside** an active Hills phase, or (b) adds `newFiles`/declared logic entries with a reason so `pnpm hills:logic-diff` exits 0. This is a checklist line in each phase (Part 5), because forgetting it fails the phase gate, not the feature.
+`welfare` content never appears in any HC response; the Care chapter item says only that a need ended and its type label.
 
-## 4. Empty, loading and error states
+## 3. Screen sketches (text)
 
-- **Brand-new student:** one chapter ("Admitted ...") and nothing else; never a blank page.
-- **Pre-feature students:** older chapters carry a quiet marker "Reconstructed from records" (confidence DERIVED/ESTIMATED) with the evidence in a tooltip; EXACT rows have no marker. This is how the UI stays honest about backfilled history.
-- **Redacted rows:** show "Details removed on request" with the date and keep the type and time.
-- **Projection lag / finance:** if the per-student catch-up fails, the Finance items are omitted and a one-line notice says "Finance items could not be refreshed"; the rest of the page still renders.
-- **Loading:** the existing skeleton pattern, motion per R9.
+**Attendance reason dialog** (opens on a 422 `REASON_REQUIRED`; one tap, applies to every change in this save):
 
-## 5. Accessibility and performance
+```
+ You are changing 2 marks for Tue 14 Oct (Form 2B)
+   Chikondi Banda   Absent → Present
+   Mphatso Phiri    Present → Absent
+ Reason   (•) Marked in error  ( ) Arrived late  ( ) Absence explained  ( ) Other [________]
+                                                   [ Cancel ]  [ Save changes ]
+```
 
-- Chapters are a disclosure list with keyboard support; each item is a list row, not a card with nested interactive elements.
-- A page of 25 events costs: one events query (index-backed), one batched ledger lookup, one actors lookup. Target < 300 ms p95 for a typical student (a few hundred events over six years). This is a **measured acceptance criterion in C4**, not an assumption (Part 5).
+**Corrected day** shows a small "Edited" marker; tapping it opens a popover: *Marked Absent by Mr Mwale (08:05) → changed to Present by Mrs Banda, Fri 17 Oct, "Arrived late"*.
+
+**Results versions** (per term, in `StudentResultsView`):
+
+```
+ Term 1, 2026   Average 68.4 · Position 3 of 41        Version 2 ▾
+   Version 2  released 12 Dec by E. Phiri  · reason: "English paper 2 re-marked"   [ Compare with v1 ]
+   Version 1  released 05 Dec by E. Phiri
+```
+
+Compare shows only what differs (subject marks/grades, positions, comments, scale used). Staff only.
+
+**Documents** (list in `ReportCardGenerator` / Academics tab): kind, term, issued date and by whom, status badge **Current**, **Superseded** or **Outdated** (newer results exist) with a "Re-issue" button on Outdated; every superseded file stays downloadable.
+
+**History tab** (staff, users, assets): a flat newest-first list with the actor's name and role, the date, a one-line sentence ("Role changed: teacher → head teacher"), before/after chips for whitelisted fields, and "Load older". Empty state: "Nothing recorded yet."
+
+## 4. UI rules (inherited from the repo)
+
+1. **Ordinary feature work, not a Hills phase** (HD-18). No `logic-allowlist.json` entries. `hills:logic-diff` reporting "needs review" for server/schema files is expected. Record `hills:inventory:check` and `hills:ratchets` before and after each task (they already fail on other files; the new work must not worsen them). `hills:test` and `hills:contrast` must pass.
+2. New UI follows `docs/hills/RULEBOOK.md` looks rules and reuses existing primitives; no new colours or one-off components where an existing one fits.
+3. Every screen has loading, empty, error and permission-denied states; every destructive-looking action (End this need, Reopen) states what is kept ("Past needs stay on record").
+4. Phone width: dialogs and the History list work at 360 px.
+5. Copy: plain language; no internal words ("revision" appears to users as "version"; "seal" as "finalised").
+6. HC never edits `students/[id]/page.tsx`, the Data checks page, the lifecycle dialogs or the cases UI (Student 360 files).

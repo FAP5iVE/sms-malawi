@@ -26,7 +26,20 @@ A student should have **one continuous story** in the system: applied → admitt
 - **Case management is core, not optional** → built as SIS-5, before the 360 tabs, inside hard limits (Part 1 D-12).
 - **Every backend has a screen and every screen has a backend** → a two-way manifest (Part 5 §6) is part of each task's definition of done.
 - **Under 10,000 data subjects; retention not stated in the privacy notice** → periods decided in Part 1 D-22 (permanent academic record; 2 years after exit for welfare/cases/guardian cards/accounts; 12 months for unadmitted applications); a Retention review page and updated notice wording are SIS-7. The owner approved the periods and the notice text (OQ-13); the final wording is Part 5 Appendix A.
-- Still on their stated defaults: OQ-02 (warn on returnee debt), OQ-04, OQ-10, OQ-11, OQ-12.
+- Still on their stated defaults: OQ-02 (warn on returnee debt), OQ-04, OQ-10, OQ-11, OQ-12.  
+  
+
+
+##  Handoff note for the Student 360 session From historical continuity
+> **From the Historical Continuity plan (`apps/web/docs/historical-continuity`, Part 7).** We are building in parallel; please:
+> 1. **Do not create or alter** these tables/columns: `term_result_revisions`, `student_documents`, `attendance_corrections`, `student_identity_revisions`, `academic_policy_revisions`, `academic_terms`, `Attendance.updatedAt`, `StudentSupportNeed.ended*`, `TermResult.currentRevisionId`. Name your migrations `*_sis_*`; HC's are `*_hc_*`. Keep your models in your own delimited block at the end of `schema.prisma`.
+> 2. **Keep every `// HC-SEAM:<id>` line** in `markAttendance`, `getAttendanceSummaryForTerm`, `studentService.update`, `getReportCardData`, `getTranscriptData` and the report-card "mine" routes. If your edit would remove one, re-add it; `history/seams.test.ts` will tell you.
+> 3. **Do not import** (marked seam lines excepted) from `services/history/**` or `components/history/**`, and do not edit them.
+> 4. In your new readers of `StudentSupportNeed` (Care endpoint, timeline, risk), filter `endedAt: null` (HC ends needs instead of deleting them); `history/supportNeedReaders.test.ts` checks this.
+> 5. Leave a one-line extension point where convenient: your timeline source list (SIS-6.1), your chapter map, and your integrity check list (SIS-0.1) should each be a plain array/object that one line can extend. HC will append to them in INT-1/INT-3.
+> 6. Your `classForPeriod` (SIS-2.2) may be used by HC through a port at INT-5; please keep its signature `(studentId, academicYear, term)`.
+> Nothing else in your plan changes.
+Read the historical continuity files so that you are in line
 
 ## Working rules for the implementer
 One task at a time · no package installs · additive migrations only · append every task's outcome to `IMPLEMENTATION-LOG.md` (created in SIS-0.5) · re-run the V-checks before each phase.

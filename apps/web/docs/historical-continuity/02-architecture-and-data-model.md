@@ -1,346 +1,222 @@
 # Part 2: Architecture and data model
 
-[CHANGE TYPE]: NEW FILE. **Specification only.** The Prisma snippets below are a *design sketch* to be implemented in the phases of Part 5; nothing here has been applied, and no migration exists yet. New migrations must sort **after** `20270111000000_period_close_guards`.
+[CHANGE TYPE]: MODIFY (Revision 3, 22 Dec 2026: rewritten as the **complement** of the Student 360 plan; Revision 2 content for the enrollment ledger, event table, follow-ups and findings table is removed, see Part 7 §11). **Specification only.** The Prisma snippets are a design sketch for the tasks in Part 5; nothing is applied and no migration exists. Greenfield: the database is reset to empty, so there is no backfill and constraints apply from each table's first migration. HC migrations are named `<ts>_hc_*` and sort after the latest existing migration at the time they are created.
 
 ---
 
 ## 1. Design principles
 
-1. **Capture what would otherwise be lost; project what is already kept.** If a durable row already tells the story (ledger entries, `AssetAssignment`, `StaffPromotion`), we read it; we only add storage where the current code destroys or never records the fact.
-2. **Seal at publication.** Facts a person relied on (a report card, a transcript) are frozen at the moment they are published. We do not try to make every attribute bitemporal.
-3. **Additive only.** New tables and nullable columns. No change to finance tables or write paths. Legacy columns stay as the "current value" cache.
-4. **Same-transaction capture.** A history row is written in the same database transaction as the change it describes, using the existing `tx` parameter (`auditService.log(entry, tx)`) or the existing array `$transaction` form where a service already uses one.
-5. **Never invent history.** Backfill labels every row `EXACT | DERIVED | ESTIMATED`, with the evidence used, and refuses to guess below a floor (Part 3 §11).
-6. **History is personal data of children.** Every history row must be redactable and retention must be configurable (§10). Minimise what is copied: store *what changed*, not whole records.
-7. **Fit the platform.** Vercel Hobby 60 s function ceiling, one daily cron, Prisma interactive-transaction defaults (maxWait 2 s, timeout 5 s). History capture must be cheap inside a transaction, and heavy work (projection, integrity rules) runs from its own route, not the crowded 13-task daily cron.
+1. **Capture what would otherwise be lost; derive or read what is already kept.** Student 360 derives the student's story from durable rows (SIS D-10). HC adds durable rows only where today's code overwrites, regenerates or never records a fact.
+2. **Seal at publication.** What a parent, student or auditor relied on (a report card, a transcript) is frozen when it is published. We do not try to version every attribute.
+3. **Additive and independent.** New tables reference only existing tables; no foreign key to, or change of, any Student 360 table (Part 7 §4). No change to finance tables or write paths.
+4. **Same-transaction capture.** A history row is written in the same database transaction as the change it describes (`auditService.log(entry, tx)` already accepts a `tx`).
+5. **History starts at go-live and is never reconstructed.** No backfill. Mistakes are corrected by making the correction visible (a new revision), never by rewriting.
+6. **History is personal data of children.** Store *what changed*, not whole records; never copy national-ID values or welfare content; retention follows SIS D-22 (§9).
+7. **Fit the platform.** Vercel Hobby, Prisma interactive-transaction defaults (maxWait 2 s, timeout 5 s), one daily cron. HC adds **no cron job and no projector**: every capture is a synchronous hook and every reader is on-demand.
 
-## 2. Time model (what "when" means)
+## 2. Time model
 
-| Column | Meaning | Where used |
+| Column | Meaning | Used by |
 |---|---|---|
-| `occurredAt` | When it happened in the real world (may be back-dated by staff) | `StudentEvent`, `FinancialTransaction` (existing) |
-| `recordedAt` / `createdAt` | When the system learned it (server clock, never user-supplied) | all new tables |
-| `startDate`/`endDate` (date) | Effective range for facts that **have duration** | `StudentEnrollment`, support-need `identifiedAt..endedAt`, `AcademicTerm` |
-| `releasedAt` | When a result set was published | `TermResult`/`TermResultRevision` |
+| `recordedAt` / `createdAt` | When the system learned it (server clock, never user-supplied) | every HC table |
+| `releasedAt` | When a result set was published | `TermResult`, `TermResultRevision` |
+| `issuedAt` | When a document was produced | `StudentDocument` |
+| `startDate` / `endDate` | Effective range, only for facts with duration | `AcademicTerm`; support needs use `identifiedAt` → `endedAt` |
 
-Rule: **only enrollment, support needs and terms carry an effective range**. Everything else has `occurredAt` + `recordedAt`, and the rest is answered from revisions or audit. (Fowler, *Temporal Patterns*: additive-only changes, and "know which dimension you have in your model and which you leave to the audit log".)
+Only terms and support needs carry a range; everything else is a point in time plus the audit log (Fowler, *Temporal Patterns*: know which dimension you model and leave the rest to the audit log). **`academicYear` is a `String` such as `"2025/2026"` everywhere** (verified on `Class`, `TermResult`, `AnnualResult`, unique keys).
 
-## 3. The pieces at a glance
+## 3. Overview
 
 ```
-                       writes (same transaction)                         reads
- studentService  ─┐                                                   ┌─ Journey tab (timeline API)
- promotionService ├─► enrollmentService ─► StudentEnrollment ─┐       │
- examService      ├─► releaseService ───► TermResultRevision  ├──► emitStudentEvent(tx) ─► StudentEvent ─► keyset-paged API
- attendanceService┘   AttendanceCorrection / IdentityRevision ┘                                 ▲
-                                                                                               │ idempotent catch-up
- FinancialTransaction (partyType=STUDENT) ──────────── financeProjector (job, read-only on finance) ┘
- StudentDocument ◄── report card / transcript generation (dedupe by inputHash, supersede on change)
- FollowUp ◄── a handful of event triggers + staff-created
- DataQualityFinding ◄── HINV-xx integrity rules (own route, own schedule)
+ release flow ──► TermResultRevision (sealed, versioned) ──► StudentDocument (issued PDFs, dedupe)
+ markAttendance ─► AttendanceCorrection (+ Attendance.updatedAt)
+ studentService.update ─► StudentIdentityRevision (changed fields only)
+ gradeService ─► AcademicPolicyRevision        AcademicTerm (term dates)
+ support needs ─► ended* columns (soft end)
+ user / staff / asset services ─► complete atomic AuditLog entries ─► read back by entity (no new table)
 ```
 
-## 4. `StudentEvent`: the generic spine
+All of these are read by (a) their own screen in the same task and (b) Student 360's timeline, Data checks and retention through the contracts in Part 7 §6.
 
-One append-only table answers "what happened to this subject, in order". It is a **curated index**, not a copy of every audit row, and it is generic (`subjectType`) so staff, users and assets can reuse it later without a second system (D-02, D-22).
+## 4. Attendance: `AttendanceCorrection` and `Attendance.updatedAt`
 
-```prisma
-// SPECIFICATION - not applied
-model StudentEvent {                       // table: history_events (name kept generic on purpose)
-  id               String   @id @default(cuid())
-  subjectType      HistorySubject            // STUDENT | STAFF | USER | ASSET   (v1 emits STUDENT only)
-  subjectId        String
-  domain           HistoryDomain             // LIFECYCLE ACADEMIC ATTENDANCE FINANCE WELFARE GUARDIAN DOCUMENT
-  eventType        String                    // e.g. "enrollment.started"; catalogue in §4.2
-  occurredAt       DateTime                  // real-world time (staff may back-date)
-  recordedAt       DateTime @default(now())  // server time
-  actorUid         String?
-  actorRole        String?
-  sourceEntityType String?                   // e.g. "TermResultRevision"
-  sourceEntityId   String?
-  eventKey         String   @unique          // idempotency: "<sourceType>:<sourceId>:<eventType>[:v]"
-  correlationId    String?                   // groups one user action (e.g. one promotion run)
-  causationId      String?                   // the event that caused this one
-  supersedesEventId String?                  // a correction replaces, never edits
-  summaryKey       String                    // UI formatter key, e.g. "results.released"
-  summaryParams    Json?                     // small, non-sensitive params (names of terms, class labels)
-  sensitivity      Sensitivity @default(NORMAL)   // NORMAL | RESTRICTED (welfare/health)
-  redactedAt       DateTime?                 // set when params/summary were nulled on request
-  schemaVersion    Int      @default(1)
-
-  @@index([subjectType, subjectId, occurredAt(sort: Desc), id(sort: Desc)])  // keyset paging
-  @@index([domain, occurredAt])
-  @@index([correlationId])
-  @@map("history_events")
-}
-```
-
-### 4.1 Rules
-
-- **Append-only.** No update path in code, except `redactedAt` + nulling of `summaryParams` through the redaction service (§10). A correction is a *new* event with `supersedesEventId`.
-- **`eventKey` makes emission idempotent**: re-running a projector or a retried request cannot duplicate.
-- **`summaryParams` holds no welfare content, no marks, no national-ID values.** Anything sensitive stays in its protected source row (identity revision, support need) and the event points at it by `sourceEntityId`.
-- **Emission failure policy:** inside the same transaction as the change, so it either commits with the change or the change rolls back. (A missing event is worse than a failed request for this feature.) Projected finance events are the exception: they are produced by the catch-up job and tolerate lag.
-- **No global hash chain** (D-10). Tamper-evidence = append-only + `eventKey` uniqueness + HINV rules that compare events against source rows.
-
-### 4.2 Event catalogue (v1, ≈22 types; kept deliberately small)
-
-| Domain | eventType | Emitted by | Sensitivity |
-|---|---|---|---|
-| LIFECYCLE | `student.admitted`, `enrollment.started`, `enrollment.ended`, `class.changed`, `status.changed`, `student.exited`, `student.readmitted`, `student.graduated` | enrollment service, studentService | NORMAL (`exitNote` never in params) |
-| LIFECYCLE | `identity.revised` | studentService.update | NORMAL (field names only) |
-| ACADEMIC | `results.released`, `results.revised`, `results.reopened`, `outcome.recorded` (promoted/repeated/graduated) | release flow, promotionService | NORMAL |
-| ATTENDANCE | `attendance.corrected` | attendanceService | NORMAL |
-| FINANCE | `invoice.issued/adjusted/voided`, `penalty.applied`, `payment.received/reversed`, `credit.applied`, `refund.paid`, `fine.*` | **projector only** (reads posted `FinancialTransaction` rows where `partyType = STUDENT`, whitelist in Part 3 §9) | NORMAL |
-| WELFARE | `support_need.opened`, `support_need.ended` | studentService | **RESTRICTED** |
-| GUARDIAN | `guardian.linked`, `guardian.status_changed` | guardian services (existing audit actions already name these moments) | NORMAL |
-| DOCUMENT | `document.issued`, `document.superseded` | document registry | NORMAL |
-
-Library, inventory and assignment events are **not** in v1. If a school wants them in the story they arrive as read-only projections in C6, using the same pattern as finance.
-
-## 5. Attendance: `AttendanceCorrection` and `Attendance.updatedAt`
-
-Today `markAttendance` upserts status **and** `markedBy`, so the first marker is lost and a flip from ABSENT→PRESENT is invisible.
+Today `markAttendance` upserts status **and** `markedBy`, so the first marker is lost and an ABSENT → PRESENT flip is invisible; the audit entry holds class-level counts only.
 
 ```prisma
 // SPECIFICATION - not applied
 model AttendanceCorrection {
-  id                    String   @id @default(cuid())
-  attendanceId          String
-  studentId             String
-  classId               String
-  date                  DateTime @db.Date
-  previousStatus        AttendanceStatus
-  newStatus             AttendanceStatus
-  previousMarkedByUid   String?
-  correctedByUid        String
-  reason                String?          // required when the entry is older than today (OQ-07)
-  correctedAt           DateTime @default(now())
+  id                  String   @id @default(cuid())
+  attendanceId        String
+  studentId           String
+  classId             String
+  date                DateTime                      // same type as Attendance.date (midnight, day granularity)
+  previousStatus      AttendanceStatus
+  newStatus           AttendanceStatus
+  previousMarkedByUid String?
+  correctedByUid      String
+  reasonCode          AttendanceCorrectionReason?   // required when the register date is before today (Blantyre), HD-17
+  reasonText          String?                       // only with OTHER
+  correctedAt         DateTime @default(now())
   @@index([studentId, date])
   @@index([attendanceId])
   @@map("attendance_corrections")
 }
-// Attendance: add  updatedAt DateTime @updatedAt   (nullable backfill = createdAt)
+enum AttendanceCorrectionReason { MARKED_IN_ERROR ARRIVED_LATE ABSENCE_EXPLAINED OTHER }
+// Attendance: add  updatedAt DateTime @updatedAt   (NOT NULL; the table is empty)
 ```
 
-- Written **only when an existing row's status actually changes** (not on first marking, not on a no-op re-save). The original marker is recoverable: if corrections exist, the earliest correction's `previousMarkedByUid`; otherwise `Attendance.markedBy`.
-- Emits `attendance.corrected`.
+- Written **only when an existing row's status actually changes**; first marking and no-op re-saves write nothing.
+- `attendanceId` is deliberately not a Prisma relation (no cross-model coupling, and SIS D-15 allows two rows per student per date after a same-day class transfer, so the id is the precise key).
+- Original marker: the earliest correction's `previousMarkedByUid`, else `Attendance.markedBy`.
+- **Reason rule (HD-17):** required when the register date is before today in Africa/Blantyre; free for same-day fixes. One reason applies to all changes in one save.
 
-## 6. Identity: `StudentIdentityRevision`
+## 5. Identity: `StudentIdentityRevision`
 
 ```prisma
 // SPECIFICATION - not applied
 model StudentIdentityRevision {
-  id            String   @id @default(cuid())
+  id            String    @id @default(cuid())
   studentId     String
-  revisionNo    Int
-  changedFields String[]        // names only, e.g. ["village","guardianPhone"]
-  before        Json            // only the changed fields
+  changedFields String[]               // names only, e.g. ["village","guardianPhone"]
+  before        Json                   // only the changed fields
   after         Json
-  nrbChanged    Boolean @default(false)   // the number itself is NEVER copied here
+  nrbChanged    Boolean   @default(false)   // the number itself is NEVER copied
   changedByUid  String
-  reason        String?
-  recordedAt    DateTime @default(now())
+  recordedAt    DateTime  @default(now())
   redactedAt    DateTime?
-  @@unique([studentId, revisionNo])
+  @@index([studentId, recordedAt])
   @@map("student_identity_revisions")
 }
 ```
 
-- Fixes the audit gap in the `update()` before-state select (missing `dateOfBirth, sex, nationality, district, village, address, phone, email, guardianName/Phone/Relation`).
-- Access is permission-gated (it holds personal data); redaction nulls `before/after` and sets `redactedAt` while keeping `changedFields` (the *fact* of change survives, the values do not).
+- Fixes the audit gap: the current before-state select omits `dateOfBirth, sex, nationality, district, village, address, phone, email, guardianName/Phone/Relation` (verified, H-04), and NRB is masked on both sides so a *replacement* is invisible.
+- **Excluded from this table on purpose:** `classId`, `status` and exit fields (Student 360's ledger records them), and fee-structure fields. An edit that changes only those writes no revision.
+- No `revisionNo`: ordering is `(recordedAt, id)`, which avoids a max+1 race.
+- Redaction (when SIS-7.3's runbook exists) nulls `before/after`, sets `redactedAt`, and keeps `changedFields` and time.
 
-## 7. Results: `TermResultRevision` (seal at release)
+## 6. Results: `TermResultRevision` (sealed at release)
+
+`TermResult` is verified as one row per student/year/term, recomputed in place; `releasedAt` exists but is never written; `reportCardKey` is overwritten; the row also carries `teacherComment`, `headComment`, `position`, `classPosition`, `classTotal`, `attendanceDays`, `absentDays`, `gradingTrack`, `aggregatePoints/Subjects`, `subjectResults`.
 
 ```prisma
 // SPECIFICATION - not applied
 model TermResultRevision {
-  id               String   @id @default(cuid())
-  termResultId     String
-  studentId        String
-  academicYear     Int
-  term             Int
-  revisionNo       Int
-  // frozen facts, exactly as published:
-  classId          String
-  className        String
-  form             Int
-  classTeacherName String?
-  subjectResults   Json            // copy of TermResult.subjectResults at release
-  summary          Json            // totals, average, position, overall grade
-  attendanceDays   Int?
-  absentDays       Int?
-  gradingPolicyRevisionId String?  // AcademicPolicyRevision used to grade
-  contentHash      String          // sha256 of the canonical frozen content
-  releasedAt       DateTime
-  releasedByUid    String?
-  reason           String?         // required for revisionNo > 1
+  id                   String   @id @default(cuid())
+  termResultId         String
+  studentId            String
+  academicYear         String
+  term                 Int
+  revisionNo           Int
+  classId              String
+  contentHash          String          // sha256 of canonical JSON of `content`
+  content              Json            // frozen, exactly as published: the TermResult scoring/comment/attendance fields,
+                                       // class name, form, class teacher name, subject names, scale used (see policyRevisionId)
+  policyRevisionId     String?         // AcademicPolicyRevision(GRADING_SCALE) in force at release
+  releasedAt           DateTime
+  releasedByUid        String?
+  changeReasons        String[]        // reasons recorded at each reopen since the previous revision (revisionNo > 1)
   supersedesRevisionId String?
-  createdAt        DateTime @default(now())
+  createdAt            DateTime @default(now())
   @@unique([termResultId, revisionNo])
-  @@unique([termResultId, contentHash])   // re-sealing identical content is a no-op
+  @@unique([termResultId, contentHash])    // sealing identical content again is a no-op
+  @@index([studentId, academicYear, term])
   @@map("term_result_revisions")
 }
-// TermResult: write releasedAt (already exists, never written today); add currentRevisionId String?
+// TermResult: write releasedAt (already a column); add  currentRevisionId String?
 ```
 
-- **Auto-seal in `releaseTermEndResults`**, no new "term close" ritual (D-08). Release → revision 1. `unlockMarks` after release → emits `results.reopened` and marks that term's documents STALE; the next release creates revision N+1 **only if** `contentHash` differs.
-- Report cards and transcripts for released terms are built **from the revision**, not from live `student.class`, current scale or "now" (Part 3 §4).
-- Unreleased terms keep the existing live preview, clearly labelled provisional.
+- **Seal inside the release flow, per class**, after `computeTermResults` succeeds for that class (Part 3 §4). Re-pressing "Release" re-seals any released class that lacks a current revision, so a crash between status change and seal self-repairs, and IC-15 reports any gap.
+- **Reopen** (`unlockMarks`) is unchanged for visibility (Student 360 derives publication from exam status). HC adds: a reason is **required** when the exam is `RESULTS_RELEASED`, written into the same-transaction audit entry. When the class is released again, the new revision (only if `contentHash` differs) copies those reasons into `changeReasons`.
+- Report cards and transcripts for released terms are built **from the revision**, never from live class, scale or "now" (Part 3 §5).
+- Unreleased terms keep today's live preview, labelled provisional.
 
-## 8. Documents: `StudentDocument`
+## 7. Documents: `StudentDocument`
 
 ```prisma
 // SPECIFICATION - not applied
 model StudentDocument {
-  id             String   @id @default(cuid())
-  studentId      String
-  kind           DocumentKind        // REPORT_CARD | TRANSCRIPT   (extensible)
-  academicYear   Int?
-  term           Int?
-  storageKey     String              // R2 object (never overwritten)
-  sha256         String
-  sizeBytes      Int
-  templateVersion String
-  inputHash      String              // hash of the revision ids / outcome ids used
-  status         DocStatus           // CURRENT | SUPERSEDED | STALE
-  issuedAt       DateTime @default(now())
-  issuedByUid    String?
-  supersededById String?
-  supersededAt   DateTime?
-  @@unique([studentId, kind, academicYear, term, templateVersion, inputHash])  // dedupe regenerate-on-click
+  id                 String         @id @default(cuid())
+  studentId          String
+  kind               DocumentKind   // REPORT_CARD | TRANSCRIPT
+  scopeKey           String         // NOT NULL: "TERM:2025/2026:1" or "TRANSCRIPT" (a unique index over NULLs would not dedupe)
+  templateVersion    String
+  inputHash          String         // hash of the revision ids + outcome/MANEB ids + template version
+  sourceRevisionIds  String[]       // the TermResultRevision ids used
+  storageKey         String         // R2 object; never overwritten
+  sha256             String
+  sizeBytes          Int
+  status             DocumentStatus // CURRENT | SUPERSEDED
+  issuedAt           DateTime       @default(now())
+  issuedByUid        String?
+  supersededById     String?
+  supersededAt       DateTime?
+  @@unique([studentId, kind, scopeKey, templateVersion, inputHash])
   @@index([studentId, kind, status])
   @@map("student_documents")
 }
 ```
 
-- Stops "regenerate on every click" and orphaned PDFs: same inputs + same template = same document row.
-- `TermResult.reportCardKey` and `Student.transcriptKey` stay as pointers to the **CURRENT** document so existing UI keeps working (D-10 additive).
-- Old PDFs are retained (cheap in R2; OQ-10).
+- Ends "regenerate on every click" and orphaned PDFs: same inputs and template → the same row.
+- **Outdated is derived, not stored**: a CURRENT document is *outdated* when the student's current revision ids for its scope no longer equal `sourceRevisionIds` (IC-16, and the "Re-issue" offer on the screen). Nothing needs flipping at reopen.
+- `TermResult.reportCardKey` and `Student.transcriptKey` stay as pointers to the CURRENT document's key so existing readers keep working (HV-03 lists them).
+- Superseded PDFs are kept forever (no automatic deletion, HD-07).
 
-## 9. Policies and calendar
+## 8. Policies, calendar and support needs
 
 ```prisma
 // SPECIFICATION - not applied
 model AcademicPolicyRevision {
-  id            String   @id @default(cuid())
-  kind          PolicyKind   // GRADING_SCALE | PROMOTION_RULES | CA_CONFIG   (CA only if stored as a setting; verify V-08)
-  payload       Json
-  contentHash   String
-  reason        String?
-  createdByUid  String?
-  createdAt     DateTime @default(now())
+  id           String     @id @default(cuid())
+  kind         PolicyKind        // GRADING_SCALE   (PROMOTION_RULES / CA_CONFIG only if stored as settings: HV-05)
+  payload      Json
+  contentHash  String
+  reason       String?
+  createdByUid String?
+  createdAt    DateTime   @default(now())
   @@index([kind, createdAt])
   @@map("academic_policy_revisions")
 }
 
 model AcademicTerm {
   id           String   @id @default(cuid())
-  academicYear Int
+  academicYear String                      // "2025/2026"
   term         Int
   startDate    DateTime @db.Date
   endDate      DateTime @db.Date
-  source       String   // SETTINGS_SEED | MANUAL
   createdAt    DateTime @default(now())
   @@unique([academicYear, term])
   @@map("academic_terms")
 }
 ```
 
-- A new policy revision is written **only if `contentHash` differs from the latest of that kind** (hash dedupe), inside the same transaction as the scale change. `gradeService.updateGradeScale` and `resetToDefaults` also get their first real audit entry (X-01).
-- `AcademicTerm` is seeded from today's settings; `getAttendanceSummaryForTerm` reads it and falls back to the hard-coded constants when a row is missing, so rollout cannot break reports.
+- A new policy revision is written **only if `contentHash` differs from the latest of that kind**, in the same transaction as the change. `gradeService.updateGradeScale` and `resetToDefaults` also get their first audit entries (HX-01).
+- `AcademicTerm` is maintained in Settings → Academic policy (existing roles). `getAttendanceSummaryForTerm` reads it and keeps the hard-coded `ACADEMIC_TERMS` constants as the fallback for a year with no rows; IC-18 reports a year that has attendance but no term rows.
+- **Support needs:** add `endedAt`, `endedReason`, `endedByUid` to `StudentSupportNeed`; `deleteSupportNeed` becomes "end"; every reader filters `endedAt: null` (contract C5). The welfare audit stays field-names-only; no welfare text enters any HC table. The existing `onDelete: Cascade` from `Student` stays.
 
-## 10. Enrollment: `StudentEnrollment`
+## 9. Staff, users and assets: no new table
 
-```prisma
-// SPECIFICATION - not applied
-model StudentEnrollment {
-  id            String   @id @default(cuid())
-  studentId     String
-  classId       String            // year-specific Class
-  academicYear  Int               // denormalised from Class for queries
-  startDate     DateTime @db.Date
-  endDate       DateTime? @db.Date   // null = open
-  startReason   EnrollStart       // ADMISSION | PROMOTION | REPEAT | TRANSFER_IN | READMISSION | CLASS_CHANGE
-  endReason     EnrollEnd?        // PROMOTED | REPEATED | CLASS_CHANGED | GRADUATED | TRANSFERRED_OUT | DROPPED_OUT | DISMISSED | DECEASED | WITHDRAWN | OTHER
-  exitNote      String?           // restricted; moved here from the student row so readmission cannot erase it
-  source        HistorySource @default(LIVE)     // LIVE | BACKFILL
-  confidence    Confidence    @default(EXACT)    // EXACT | DERIVED | ESTIMATED
-  evidenceRef   String?
-  createdByUid  String?
-  recordedAt    DateTime @default(now())
-  @@index([studentId, startDate])
-  @@index([classId])
-  @@map("student_enrollments")
-}
-```
+The first two revisions put these on a generic event table. With the event table gone (Student 360 D-10 rejected it and HC agrees), the simplest correct design is: **make the existing `AuditLog` complete for these entities and read it back by entity**. `AuditLog` is already indexed on `[entityType, entityId]`, and the services already write most entries; the gaps are verified:
 
-- `endReason` reuses the **existing** `ExitReason` vocabulary (`TRANSFERRED_OUT, DROPPED_OUT, DISMISSED, DECEASED, WITHDRAWN, OTHER`) plus promotion/repeat/class-change/graduated values, so exit data is not re-invented.
-- **Invariant:** a student has an open enrollment **iff** `Student.status ∈ {ACTIVE, AWAITING_MANEB_RESULTS}`, and that episode's `classId == Student.classId`. Enforced two ways:
-  1. **One service choke point** (`enrollmentService`): the only code allowed to change `Student.classId`/`status`; the ~10 existing writers call it (Part 3 §2).
-  2. **Database constraints** via raw SQL migration: partial unique index `(studentId) WHERE endDate IS NULL`, `CHECK (endDate IS NULL OR endDate >= startDate)`, and later (after backfill is clean) `EXCLUDE USING gist (studentId WITH =, daterange(startDate, endDate, '[)') WITH &&)`. Neon supports `btree_gist`, so `CREATE EXTENSION IF NOT EXISTS btree_gist` is available; PostgreSQL 18's `WITHOUT OVERLAPS` is **not** needed (D-07).
-- Nightly **HINV-01** compares `Student.classId/status` with the open episode and files a finding on mismatch.
-- `Student.exitReason/exitDate/exitNote` remain (current-state cache); on readmission they are still cleared as today, but the episode keeps them.
+| Subject | Today | HC closes |
+|---|---|---|
+| Users | `userManagementService` only calls `logger.info` for create, role change, disable/enable; no audit row (action names `user.role_changed` and `user.suspended` are registered in severities but never written) | audit rows with before/after role/claims/disabled, written together with the local change |
+| Staff | `hrService` audits **field names only** (`hr.staff_compliance_edited`, `hr.staff_identity_edited`) | before/after values for the HR fields job title, department, role, status, contract expiry (**never pay, bank or national-ID fields**) |
+| Assets | `asset.update` / `asset.markCondition` audit the new value only | before and after for condition, status, location |
 
-## 11. Follow-ups and findings
+Read side: a shared `entityHistoryService` returns a **whitelisted projection** (so pay fields that sit in older audit rows are never shown) with keyset paging (`queryByEntity` is un-paged and returns max 200, H-02). Custody episodes (`AssetAssignment`) and staff promotions (`StaffPromotion`) already exist and are shown as they are.
 
-```prisma
-// SPECIFICATION - not applied
-model FollowUp {
-  id           String   @id @default(cuid())
-  studentId    String
-  domain       HistoryDomain
-  kind         FollowUpKind     // ATTENDANCE_CONCERN | SUPPORT_REVIEW | EXIT_CLEARANCE | DOCUMENTS_STALE | OTHER
-  status       FollowUpStatus @default(OPEN)    // OPEN | DONE | DISMISSED
-  ownerUid     String?
-  ownerRole    String?
-  dueDate      DateTime? @db.Date
-  reasonCodes  String[]        // domain codes only, e.g. ["ATTENDANCE"]; never a score, never welfare detail
-  sourceEventId String?
-  outcomeNote  String?
-  createdByUid String?
-  createdAt    DateTime @default(now())
-  closedAt     DateTime?
-  closedByUid  String?
-  @@index([status, dueDate])
-  @@index([studentId, status])
-  @@map("follow_ups")
-}
+## 10. Privacy and retention
 
-model DataQualityFinding {           // same shape idea as PostingException
-  id           String   @id @default(cuid())
-  ruleCode     String               // HINV-01 ...
-  severity     String
-  subjectType  String
-  subjectId    String
-  fingerprint  String
-  details      Json                 // ids and counts only
-  status       FindingStatus @default(OPEN)   // OPEN | ACKNOWLEDGED | RESOLVED | WONT_FIX
-  firstSeenAt  DateTime @default(now())
-  lastSeenAt   DateTime @default(now())
-  resolvedAt   DateTime?
-  resolvedByUid String?
-  @@unique([ruleCode, fingerprint])
-  @@map("data_quality_findings")
-}
-```
+- Minimisation: identity revisions copy changed fields only; NRB values never; welfare content never; pay data never.
+- Redaction/anonymisation and retention periods belong to **Student 360 (SIS-7, D-22)**. HC only declares which rule each table follows (Part 7 §6 C3) and keeps all payload columns nullable-by-redaction (`before`, `after`, free-text reasons) so the runbook can null them without breaking the shape of the history.
+- **No automatic deletion anywhere** (owner decision, 21 Dec 2026).
+- Malawi Data Protection Act 2024 summary: see Student 360 D-20; not legal advice.
+- Access: staff-only; each screen uses the permission key already guarding its subject (Part 4).
 
-## 12. Support needs
+## 11. Migration ordering and concurrency
 
-Add `endedAt`, `endedReason`, `endedByUid` to `StudentSupportNeed`; `deleteSupportNeed` becomes "end", all reads filter `endedAt IS NULL`. The existing `onDelete: Cascade` from `Student` stays (a student row is never hard-deleted in normal operation; `softDelete` exists). The welfare audit stays field-names-only; the event is `RESTRICTED`.
-
-## 13. Privacy, retention and redaction
-
-Malawi's Data Protection Act, 2024 (as read for this plan; **not legal advice**, see OQ-05) treats a child as under 18, requires parental/guardian consent for processing a child's data, and imposes data minimisation, accuracy, storage-limitation (with public-interest archiving allowed if minimised or pseudonymised), a 14-day rectification window and a right to erasure in defined cases. The Act sets **no fixed retention period**. Design consequences:
-
-- **Every history table can be redacted** without breaking referential integrity: payload columns are nulled (`before/after`, `summaryParams`, `exitNote`) and `redactedAt` is set; the *shape* of the history (that a change happened, when) survives.
-- **Retention is a setting, not code.** v1 ships a **dry-run report only** (what would be eligible at N years after exit). No automatic deletion until the owner sets N and confirms the legal stance (OQ-03, OQ-05). Proposed default: results, enrollment and transcripts kept for life (the school's own legal/academic obligation); routine records (attendance corrections, follow-ups, welfare reviews) eligible N years after exit.
-- **Minimisation:** identity revisions copy changed fields only; NRB numbers are never copied; welfare content never enters events or audit (existing rule, kept).
-- **Access:** timeline is staff-only in v1, filtered per domain by existing permission keys (Part 4). Guardian/student-facing views are later and out of scope.
-
-## 14. Migration ordering and safety
-
-1. All migrations additive, sorted after `20270111000000`.
-2. Suggested order (matches the phases in Part 5): `C1` spine, terms, policy revisions, attendance corrections, identity revisions, support-need columns → `C2` result revisions, then documents → `C3` enrollment (+ partial unique index and CHECK in the same SQL) and findings → later `EXCLUDE` constraint in its own migration, after the backfill report shows zero overlaps → `C5` follow-ups. `C6` adds no new tables.
-3. Merging to `main` runs `tools/migrate-deploy.mjs` on production, so each migration PR must be reviewable on its own and safe on a non-empty table (nullable columns, no rewrites, indexes created in the same migration only on new/small tables; for large existing tables like `Attendance` use `ADD COLUMN ... NULL` then `CREATE INDEX` in a separate migration).
-4. Rollback story: all new structures are additive, so rollback = stop reading them (settings flag, Part 5 §4); the legacy columns still hold the current truth.
+1. Migrations are named `<ts>_hc_<what>` and are written to replay on an **empty database** (`prisma migrate reset` must reach the end). `NOT NULL` columns and full constraints are allowed from the first migration (greenfield).
+2. HC migrations are order-independent of Student 360's (disjoint tables, no cross-references), so the two lanes may merge in either order. Prisma applies pending migrations in name order regardless of merge order.
+3. Proposed split (one reviewable PR each): `hc_academic_terms`; `hc_attendance_corrections` (+ `Attendance.updatedAt`); `hc_policy_revisions`; `hc_identity_revisions`; `hc_support_need_end`; `hc_result_revisions` (+ `TermResult.currentRevisionId`); `hc_student_documents`. Staff, user and asset history and the as-at statement need no migration.
+4. Merging to `main` runs `tools/migrate-deploy.mjs` on production, so the owner runs each deliberately; no migration is authorised by this plan.
+5. Before go-live rollback = revert the PR and reset the database; after go-live forward-fix only. There are no read flags.

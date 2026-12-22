@@ -1,196 +1,120 @@
 # Part 3: Service and workflow specification
 
-[CHANGE TYPE]: NEW FILE. Specification only. Function names and line numbers refer to `main @ 973ae20` and are re-verified by V-xx before each phase. "Hook" means *add a call inside the existing function's transaction*, not rewrite the function.
+[CHANGE TYPE]: MODIFY (Revision 3, 22 Dec 2026: rewritten as the complement of the Student 360 plan; the enrollment service, `emitStudentEvent`, finance projector, follow-ups, redaction and HINV rules of Revision 2 are removed). **Specification only.** Function and file names were re-read on `main` (the commit that merged both plans, `7e4a81d`); line numbers are deliberately omitted because Student 360 is editing neighbouring code, and `HV-01` re-reads each function before its task starts. "Hook" means *add a call inside the existing function*, never rewrite the function. Every HC line placed inside a Student 360 region is marked `// HC-SEAM:<id>` (Part 7 §5.2).
 
 ---
 
-## 1. Shared helper: `emitStudentEvent`
+## 1. Conventions
 
-```ts
-// SPECIFICATION - signature sketch only
-emitStudentEvent(tx: Prisma.TransactionClient, e: {
-  subjectType: 'STUDENT'; subjectId: string; domain: HistoryDomain; eventType: string;
-  occurredAt: Date; actor?: { uid: string; role?: string };
-  source?: { type: string; id: string }; eventKeyVersion?: string;
-  correlationId?: string; causationId?: string; supersedesEventId?: string;
-  summaryKey: string; summaryParams?: Record<string, string | number>; sensitivity?: 'NORMAL' | 'RESTRICTED';
-}): Promise<void>   // upsert-ignore on eventKey, so retries are safe
-```
+- **Namespace.** New services live in `src/server/services/history/`; routes in `src/server/routes/history.ts` (one mount line); schemas in `packages/shared/schemas/history.ts`; components in `src/components/history/`.
+- **Atomic capture.** A history row and the change it describes commit together (interactive `$transaction` with the existing `tx` convention). The one exception is changes made through an external identity provider (users, §9), described there.
+- **No new permission keys, no cron, no projector.** Each endpoint reuses an existing key (Part 4 §2).
+- **Cheap inside transactions.** Prisma's default interactive timeout is 5 s; any task that writes per-student rows batches with `createMany`, chunks per class, and sets an explicit timeout where measured (HV-08).
 
-- Lives next to `auditService`, not inside it (audit stays generic).
-- **Two call forms.** Services with interactive transactions call it with `tx`. `commitPromotion` uses the array `$transaction([...])` form, so the helper also exposes `buildStudentEventOps(...)` returning prepared `createMany` operations to include in the array (and `createMany` with `skipDuplicates`, keeping the batch inside Prisma's 5 s default timeout; a large promotion is chunked per class, which is how `commitPromotion` already scopes work).
-- **Fail-closed inside the transaction.** If the event insert throws, the business change rolls back. Exception: projector-produced finance events (§9).
-- Pure function `buildEventKey(sourceType, sourceId, eventType, version?)`; unit-tested.
+## 2. Attendance corrections (HC-1.2)
 
-## 2. Enrollment service (the choke point)
+`markAttendance` (in `attendanceService`) is split into two regions. **Student 360 owns the preamble** (roster membership and ACTIVE check with a 409 offenders list, membership by placement at the date). **HC owns the upsert loop** (`HC-SEAM:att-upsert`):
 
-`enrollmentService` is the **only** module allowed to change `Student.classId` or `Student.status`. Operations, each in one transaction with the event emission and an `AuditLog` row (via `auditService.log(entry, tx)`):
+1. Inside the loop's transaction, read the existing row for `(studentId, classId, date)`.
+2. No existing row → create as today (first marking: nothing extra is written).
+3. Existing row, same status → no write (no-op re-save).
+4. Existing row, different status → update status, `markedBy`, `updatedAt`, **and** insert one `AttendanceCorrection` (previous status, previous `markedBy`, corrector, reason).
+5. **Reason rule (HD-17):** if any row changed and `date` is before today in Africa/Blantyre, the request must carry `reasonCode` (and `reasonText` only with `OTHER`); otherwise respond **422** `{ code: "REASON_REQUIRED", changes: [{ studentId, from, to }] }` and write nothing. Same-day changes need no reason.
+6. The existing class-level aggregate audit entry stays.
 
-| Operation | Effect |
-|---|---|
-| `admit(student, classId, startDate)` | create student (existing code) + open episode `ADMISSION`; event `student.admitted`, `enrollment.started` |
-| `move(student, newClassId, date, reason)` | close current (`CLASS_CHANGED`), open new (`CLASS_CHANGE`); sets `Student.classId`; event `class.changed` |
-| `promote(student, nextClassId, date)` | close (`PROMOTED`), open (`PROMOTION`); used by `commitPromotion` |
-| `repeat(student, nextClassId, date)` | close (`REPEATED`), open (`REPEAT`) |
-| `exit(student, reason, date, note)` | close with `endReason` + `exitNote`; sets status `ARCHIVED` and the legacy exit columns; event `student.exited` |
-| `graduate(student, date)` | close (`GRADUATED`); status `GRADUATED`/`AWAITING_MANEB_RESULTS` as today |
-| `readmit(student, classId, date)` | open `READMISSION`; clears legacy exit columns **after** the episode already holds them; event `student.readmitted` |
+Reads: `GET /attendance/corrections?classId&date` (per-day popover) and `GET /students/:id/attendance-corrections?term&year` (student view), both returning corrector names resolved by the existing user lookup.
 
-**Rewiring (C3-03).** The ~10 existing writers (studentService `create` l.902, `update` l.1083 when `classId` changes, `changeStatus` l.1283, `createFromApplication` l.1496, `softDelete` l.1237, and promotionService l.≈590/597/607) call these operations instead of writing `classId/status` directly. An ESLint-style guard is **not** added (too heavy); instead HINV-01 catches drift nightly and a unit test greps the services for direct `classId:` writes (V-xx check).
+`getAttendanceSummaryForTerm` (`HC-SEAM:att-range`): resolve the term start/end from `AcademicTerm` for `(academicYear, term)`; fall back to the constants (`ACADEMIC_TERMS`) when no row exists. **Counting is Student 360's** (distinct dates, SIS-1.6) and is untouched.
 
-**`commitPromotion` constraint.** It uses the array `$transaction`. `enrollmentService.promote/repeat` therefore also exposes batch builders returning operation arrays (close episodes with `updateMany`, create episodes with `createMany`), so the whole promotion stays one atomic batch inside the existing timeout. A per-student `outcome.recorded` event and per-student audit row are added (closes X-04).
+## 3. Term dates (HC-1.1)
 
-**Concurrency.** The partial unique index (one open episode per student) turns a race into a unique violation, which the service maps to a retryable 409.
+`GET/PUT /settings/academic-terms?year=` (admin, high_rank): list, add and edit the term rows for a year; validation: `startDate < endDate`, terms of a year do not overlap, term number 1-3. Hosted by `AcademicPolicySettings` ("Terms" table). IC-18 reports attendance in a year with no rows.
 
-## 3. Identity revision hook
+## 4. Results: seal, reopen, guard (HC-2.1)
 
-In `studentService.update` (l.≈1083): widen the before-state select to the full set of editable identity fields (H-04), compute the diff, and if non-empty insert a `StudentIdentityRevision` and an `identity.revised` event **inside the same transaction as the update** (the current code writes audit after the transaction; for this path the audit also moves inside using the `tx` parameter, C1-08). NRB: set `nrbChanged = true`, never copy the number. Redaction hook: §10.
+**Release (`examService.releaseTermEndResults`).** Today it flips approved END_TERM exams to `RESULTS_RELEASED` in an array transaction, writes one audit entry, then calls `computeTermResults` per released class, then posts the top-performers announcement. HC adds, **after each class's compute succeeds**:
 
-## 4. Results: seal, revise, reopen
+`sealClassResults(classId, academicYear, term, actor)` in one interactive transaction (explicit timeout, chunks of 100 rows if a class is larger):
 
-**Seal (in `releaseTermEndResults`, l.≈1386).** For each `TermResult` released in the call, in the same transaction:
+1. Load the class's `TermResult` rows, the class (name, form, class-teacher display name as of now), and the **head** `AcademicPolicyRevision(GRADING_SCALE)` (created now if none exists yet).
+2. For each row build the canonical `content` (scores, comments, positions, attendance days, subject results, aggregate fields, track, class name, form, teacher name, scale revision id), `contentHash = sha256(canonicalJson(content))`.
+3. If a revision with that hash exists for the row: nothing. Otherwise insert `revisionNo = latest + 1` (unique constraint retries once on a race), `changeReasons` = the reasons from `exam.marks_unlocked` audit entries for that class's END_TERM exams recorded after the previous revision's `releasedAt` (empty for revision 1), and `supersedesRevisionId`.
+4. Set `TermResult.releasedAt` (first time) and `currentRevisionId`.
 
-1. Resolve the frozen context: `classId`/`className`/`form` from `TermResult.classId` → `Class`; class teacher name as of now (release time); attendance days from the `AcademicTerm`-aware summary; grading scale via the **current head** `AcademicPolicyRevision(GRADING_SCALE)` (created on demand if none, so legacy installs are covered).
-2. Build the canonical frozen content, `contentHash = sha256(canonicalJson)`.
-3. If `(termResultId, contentHash)` exists → no-op. Else insert `revisionNo = max+1` (reason required for N>1).
-4. Write `TermResult.releasedAt`, `currentRevisionId`; emit `results.released` (rev 1) or `results.revised` (rev N).
+**Self-repair.** The seal step runs for **every** released END_TERM class in the call, not only classes released now, so pressing Release again re-seals a class whose seal failed. A class that fails to seal is reported in the response (`notSealed`) exactly like the existing `notComputed` list. IC-15 reports any residual gap.
 
-**Reopen (`unlockMarks`, l.≈706).** Allowed as today, but: emit `results.reopened` (reason required: OQ-06), mark the student's CURRENT documents for that term `STALE`, create a `DOCUMENTS_STALE` follow-up for the registrar/headteacher role. Nothing is deleted.
+**Reopen (`unlockMarks`).** Behaviour for visibility is unchanged (Student 360 hides the term everywhere because publication is derived from exam status). HC changes only: (a) the update, draft flip and audit entry happen in **one transaction**; (b) a `reason` is **required** when the exam is `RESULTS_RELEASED` and is stored in the audit metadata. The approvals "send back" adapter (`approvals/academicAdapters.ts`) already keeps a reason in the hub entry; it passes it through (HV-02 confirms the hub hands the adapter the reason).
 
-**Corrections in review (`correctMarksInReview`, l.≈1289).** Before release there is no published fact to protect; unchanged. After release a change can only happen through reopen → recompute → re-release, which is what produces the revision.
+**Recompute guard (`computeTermResults`).** After release the live `TermResult` must not drift away from the sealed revision unnoticed. A manual recompute for a class whose END_TERM exams are all `RESULTS_RELEASED` responds 409 "reopen first"; the release flow passes `{ allowReleased: true }` for its own call. (HV-02 lists every caller first.)
 
-**Recompute (`computeTermResults`, l.≈897).** Unchanged in v1 except that it must not touch a `TermResult` whose latest revision is sealed unless the exam state was reopened (guard + test). It still loops current ACTIVE students; students who left mid-term are a known existing limitation, recorded as X-xx in the log, not fixed here.
+**Comments after release.** `teacherComment` and `headComment` are part of the sealed content. If the existing comment-edit path allows edits after release, it calls `sealTermResult(termResultId, reason: 'COMMENT_EDITED')` for that one row (idempotent by hash). HV-11 verifies where comments are written.
 
-**Legacy terms (already released before this feature).** One-off `sealLegacyReleasedTerms` job (C2): for each `TermResult` that was released (derive from `ExamStatus = RESULTS_RELEASED` / the audit release entry), create revision 1 with `confidence = DERIVED` metadata (class resolved from `TermResult.classId`; teacher/scale "as of seal date"; documented honestly as "sealed on <date> from the then-current values"). Dry-run first, owner approves the report, then apply.
+**Corrections in review (`correctMarksInReview`).** Before release there is no published fact to protect; unchanged. After release a change can only come through reopen, recompute, re-release.
 
-## 5. Report card and transcript generation
+## 5. Report cards, transcripts and the document registry (HC-2.3, HC-2.4)
 
-- **`getReportCardData` (l.≈253).** For a released term, read everything frozen from the revision (class, form, teacher, subject results, attendance, scale used). Current-form logic for the **MANEB branch** and "next class" is replaced by the enrollment episode that was open at the term date (fallback: `AnnualResult.nextClassId`). Issue date = the document's `issuedAt`, not `now()`.
-- **MANEB terms** (no `TermResult` row): keep the existing MANEB path but source class/form from the enrollment episode for that year and label the document `templateVersion` accordingly.
-- **`getTranscriptData` (l.≈141).** Already resolves class via `TermResult.classId`; additions: use revisions for released terms, add `ManebRecord` results and annual outcomes (`StudentYearOutcome`), use the scale stamped on each revision, and compute attendance via `AcademicTerm`.
-- **Generate = register.** `generateSingleReportCard` (l.≈1149) and the transcript upload (l.≈427) go through `documentService.issue({ studentId, kind, term, inputs })`:
-  1. compute `inputHash` (revision ids + outcome ids + template version);
-  2. if a CURRENT document with the same `(student, kind, year, term, templateVersion, inputHash)` exists → return it (this ends regenerate-on-every-click and orphaned PDFs);
-  3. otherwise render, upload to a **new** R2 key (never overwrite), insert `StudentDocument(CURRENT)`, mark the previous CURRENT as `SUPERSEDED`, emit `document.issued`/`document.superseded`;
-  4. keep `TermResult.reportCardKey` / `Student.transcriptKey` pointing at the CURRENT document's key.
-- `uploadReportCard` (l.≈988) and `uploadTranscript` become thin wrappers over `issue`.
-- The student "mine" route serves the CURRENT stored document; it no longer regenerates per request.
+**Builders.** New pure functions in `history/reportCardFromRevision.ts` and `history/transcriptFromRevisions.ts`; the existing `getReportCardData` and `getTranscriptData` get **one early dispatch** each (`HC-SEAM:reportcard`, `HC-SEAM:transcript`) after Student 360's publication guard:
 
-## 6. Attendance correction hook
+- *Report card, released term:* class, form, teacher, subject results, comments, positions, attendance and scale all come from the revision. Issue date is the document's `issuedAt`. "Next class/outcome" comes from the year outcome row if one exists, otherwise the line is omitted (the old "compute from current form" logic is not used for released terms).
+- *MANEB terms* (no `TermResult` row): keep the existing MANEB path; class and form come from the **placement port** (Part 7 C4): `classForPeriod`, default `TermResult/AnnualResult` classes.
+- *Transcript:* every released term from its **current revision**, plus `ManebRecord` results and annual outcomes (`StudentYearOutcome`); the scale and attendance are the frozen ones.
+- An unreleased term keeps today's live preview, labelled "Provisional".
+- A released term with **no** revision yet returns 409 "Results are being finalised" (strict; there is no legacy data).
 
-In `markAttendance` (l.≈52): read the existing row for `(studentId, classId, date)` in the same transaction; if it exists **and** `status` differs, insert `AttendanceCorrection` (previous status/marker, new status, corrector, reason) and emit `attendance.corrected`; always set `updatedAt` (new column). First-time marking and no-op re-saves write nothing extra. The aggregate class-count audit stays. Reason rules: OQ-07.
+**`documentService.issue({ studentId, kind, scopeKey, actor })`** (`HC-SEAM:doc-serve` is the call site in the "mine" routes):
 
-`getAttendanceSummaryForTerm` (l.≈189) reads `AcademicTerm` for the date range (fallback to `ACADEMIC_TERMS`).
+1. Resolve the source revision ids, compute `inputHash` (revision ids + MANEB/outcome ids + `templateVersion`).
+2. If a CURRENT document with the same `(studentId, kind, scopeKey, templateVersion, inputHash)` exists, return it.
+3. Otherwise render, upload to a **new** R2 key (never overwrite; follows `docs/storage` conventions, HV-09), insert `StudentDocument(CURRENT)`, mark the previous CURRENT for that scope `SUPERSEDED` (`supersededById`, `supersededAt`), and point `TermResult.reportCardKey` / `Student.transcriptKey` at the new key.
+4. Crash safety: upload happens before the insert, so a crash can leave an unreferenced object but never a row without a file; the unique key makes a retry return the existing row.
+- `uploadReportCard` and `uploadTranscript` become thin wrappers over `issue`.
+- The student and parent "mine" routes serve the CURRENT document (issuing lazily on first request) **after** Student 360's publication guard; they no longer regenerate per request.
+- `GET /students/:id/documents?kind=&scope=` lists documents with an `outdated` flag (derived, §Part 2 §7).
+- **Re-issue** is offered only when `outdated` (a newer sealed revision exists) or the template version changed.
 
-## 7. Policy revisions
+## 6. Version history and compare (HC-2.2)
 
-`gradeService.updateGradeScale` (l.≈276) and `resetToDefaults` (l.≈289): inside one transaction, apply the change, compute the canonical payload hash of the whole scale set, insert an `AcademicPolicyRevision` only if the hash differs from the latest of that kind, and write the **first audit entry** these operations ever had. Promotion rules / CA configuration: included as the same `kind` mechanism if (and only if) they are stored in settings (V-08 verifies where they live; otherwise they are out of v1).
+`GET /students/:id/results/:year/:term/revisions` (list: version, releasedAt, releasedBy, reasons) and `GET .../revisions/compare?from=&to=` (differences: per-subject marks and grades, class, scale revision, positions, comments). Hosted by `ResultVersionHistory` (mounted in `StudentResultsView` at `HC-SEAM:ui-versions`; mounted in the Student 360 Academics tab at INT-4). Permission: the existing "view any student performance" key used by the results views (HV-12).
 
-## 8. Support needs
+## 7. Identity revisions (HC-1.4)
 
-`addSupportNeed` (l.≈2122): emit `support_need.opened` (RESTRICTED). `updateSupportNeed` (l.≈2145): unchanged audit (field names only). `deleteSupportNeed` (l.≈2166): replaced by "end" (`endedAt`, `endedReason`, `endedByUid`), emit `support_need.ended`. Every read of support needs filters `endedAt IS NULL` (V-xx lists the reads). Welfare content never enters events or audit.
+`studentService.update` (`HC-SEAM:identity`): wrap the identity-field update in one `$transaction`: (1) read the full set of editable identity fields before the update (the widened select), (2) update, (3) `identityHistory.captureInTx(tx, { studentId, before, after, actor })` which computes the diff over **identity fields only** and inserts a `StudentIdentityRevision` when non-empty (`nrbChanged = true`, never the number), (4) the existing audit entry written with the same `tx`. If the call changes only `classId`/`status`/exit fields, no revision is written (those are Student 360's ledger). Reads: `GET /students/:id/identity-revisions` (`student.edit`). Hosted by `IdentityEditHistory` mounted in `StudentIdentity` (`HC-SEAM:ui-identity`).
 
-## 9. Finance: read-only projector
+**Seam-first rule.** Whoever reaches `update()` first adds the seam in the version of the function on `main` at that time; the second lane preserves it (the seam test enforces this). Student 360's SIS-2.5 owns the status/classId parts of the same function; on a text conflict its lines win and the seam is re-applied.
 
-`financeProjector.run({ limit })` (own route, §12) reads `FinancialTransaction` rows where `partyType = STUDENT` and `status IN (POSTED, REVERSED)` and maps a **whitelist** of `FinancialTransactionType` values to student-story events. Rows still `PENDING_POSTING` or `POSTING_FAILED` are not real yet and are skipped; they appear once posted.
+## 8. Policy revisions (HC-1.3)
 
-| `FinancialTransactionType` | Event | Note |
+`gradeService.updateGradeScale` and `resetToDefaults`: in one transaction apply the change, compute `contentHash` of the whole canonical scale set, insert an `AcademicPolicyRevision(GRADING_SCALE, reason)` only if the hash differs from the latest, and write the **first audit entries** these operations ever had (HX-01). `GET /grading/policy-revisions?kind=` lists them; the UI is a "Policy history" drawer in `ExamGradingSettings` plus an optional "reason for change" field on save. `PROMOTION_RULES` and `CA_CONFIG` kinds are added **only if** HV-05 finds them stored as settings.
+
+## 9. Support needs (HC-1.5) and pending-action audit (HC-1.6)
+
+`addSupportNeed`: unchanged (welfare audit remains field-names-only). `updateSupportNeed`: unchanged. `deleteSupportNeed` is replaced by **`endSupportNeed(id, { endedReason }, actor)`**, route `POST /students/:id/support-needs/:needId/end` (the old DELETE route is removed in the same task, and its caller in `WelfareCard` is replaced). Every reader filters `endedAt: null` through `activeSupportNeedWhere` (contract C5); `listSupportNeeds(studentId, { includeEnded })` serves the "Past needs" list. Permissions: write `student.editWelfare`, read `student.viewWelfare`.
+
+`pendingActionService` rejection/cancel audit entries switch from `logAsync` to the synchronous `log` (HX-09), a property of an existing capability with no new screen (Part 6 §1 exception).
+
+## 10. Staff, user and asset history (HC-3)
+
+Shared pieces (HC-3.1): `auditService.queryByEntityPage(entityType, entityId, { before?, limit })` (new function, keyset on `(createdAt desc, id desc)`, limit ≤ 100; `queryByEntity` is untouched), `entityHistoryService.list(subject, viewer, cursor)` applying a **per-subject projection whitelist** (allowed actions and allowed metadata keys, so older audit rows holding pay fields can never leak), and the `EntityHistoryList` component.
+
+| Subject | Capture (hook inside the existing service) | Read route / tab | Permission |
+|---|---|---|---|
+| User | `userManagementService`: create, role update, disable/enable, claims change each write an audit row with before/after (`role`, `disabled`, claims keys) **after** the identity-provider call succeeds and before returning; if the audit write fails the endpoint reports an error so the operator retries (the provider calls are idempotent). Closes HX-03. | `GET /users/:uid/history`; History tab on `user-management` | admin |
+| Staff | `hrService` staff update: replace field-names-only entries with before/after for the **HR fields** (job title, department, role, employment status, contract expiry; exact names verified in HV-07); written inside the update's transaction where the code uses one. Salary, allowances, loans, bank and national-ID fields are never copied and live under other entity types. | `GET /staff/:id/history`; History tab on `hr/[id]` | the HR module's existing read permission |
+| Asset | `assetService`: `update`, `markCondition`, `dispose` (and status/location changes) add `before` alongside `after` for condition, status and location; allocation episodes (`AssetAssignment`) are untouched. | `GET /assets/:id/history`; History tab on the asset detail | the asset module's existing read permission |
+
+## 11. As-at student statement (HC-4.1)
+
+The student statement builder is pure; extend it to accept `asAt` (date): include `FinancialTransaction` rows with `occurredAt <= asAt` for the student party and compute the position at that date. The "Other adjustments" reconciliation row is untouched (it is a guard by design). The class and status line comes from the placement port and is **omitted** when the port cannot answer. Endpoint: existing statement route with `?asAt=`; UI: a date picker in the statement/fee view (moved into the Student 360 Accounts tab at INT-4). No finance schema change and no finance write.
+
+## 12. What is deliberately not here
+
+No event table, no emit helper, no finance projector (Student 360's Accounts chapter reads the ledger directly), no enrollment service or amend operation, no follow-ups, no findings table, no redaction tool, no retention report, no scheduler dependency (V-02 of Revision 2 disappears). Corrections of mistakes made through HC captures:
+
+| Mistake | Correction | Who |
 |---|---|---|
-| `STUDENT_INVOICE_RECOGNITION` | `invoice.issued` | |
-| `INVOICE_ADJUSTMENT`, `INVOICE_VOID` | `invoice.adjusted`, `invoice.voided` | |
-| `LATE_PENALTY` | `penalty.applied` | |
-| `STUDENT_PAYMENT` | `payment.received` | |
-| `STUDENT_PAYMENT_REVERSAL` | `payment.reversed` | `supersedesEventId` = the original payment's event |
-| `CREDIT_APPLICATION` | `credit.applied` | |
-| `STUDENT_REFUND` | `refund.paid` | |
-| `LIBRARY_FINE_ASSESSMENT/PAYMENT/WAIVER/CANCEL/PAYMENT_REVERSAL` | `fine.*` | only when the party is the student |
-| everything else (`DEFERRED_INCOME_RELEASE`, payroll, expense, loan, transfer...) | *(ignored)* | accounting internals, not part of a student's story |
-
-Scholarship/waiver ledger types are added to the table only if V-10 finds them as distinct types.
-
-Properties:
-
-- **Idempotent and resumable.** Watermark on `postedAt` stored in `JobRun` via the existing `runJobOnce`, re-reading a small overlap window each run; `eventKey = "FinancialTransaction:<id>:<eventType>"` makes the overlap harmless. A row that posts late is still caught because the watermark is `postedAt`, not `recordedAt`.
-- **Lag-tolerant.** A lagging projector delays the timeline only; it cannot affect finance or user requests.
-- **`occurredAt` = the transaction's `occurredAt`**, `recordedAt` = the transaction's `recordedAt`; no new clocks.
-- **Reversals.** A reversal row links to its original through `reversalOfId`; the projector emits `payment.reversed` with `supersedesEventId`.
-- **Never writes to finance tables.** Never reads `FinancialAuditLog` hash fields. When P9 repairs history (for example the five payments that have no ledger entry), the next run picks the new rows up automatically.
-- Event `summaryParams` carry reference numbers; **amounts are resolved at render time** from the ledger by `sourceEntityId`, so a P9 correction shows through and no stale copy is frozen.
-
-## 10. Redaction and retention services
-
-`historyRedactionService.redactStudent(studentId, scope, reason, actor)`:
-
-- Scope `ROUTINE` (default for rectification/erasure requests): null `summaryParams` on events, `before/after` on identity revisions, `exitNote`, `reason`/`outcomeNote` text on corrections/follow-ups; set `redactedAt`.
-- Scope `FULL` is owner-only and still keeps the *shape* (type, time, actor) and never touches finance, results, enrollment dates or transcripts (these are the school's academic record; stance in OQ-03/OQ-05).
-- Writes one `AuditLog` row per redaction (who, when, scope) and one `StudentEvent`-free record, because the event stream itself is what is being redacted.
-- `retentionReport()` (dry-run only in v1): counts rows by table older than N years after exit, for owner review.
-
-## 11. Backfill (only if production holds real history: OQ-01)
-
-Never touches finance (P9 owns that) and never invents events. Two jobs, both **dry-run → report → owner approval → apply**, both idempotent:
-
-1. **`backfillEnrollments`** builds episodes per student from evidence, best first:
-   1. `PromotionRun.log` / `AnnualResult.classId/nextClassId` → year transitions (`EXACT` for dates = run date, `DERIVED` for class).
-   2. `TermResult.classId` per term → class per year (`DERIVED`).
-   3. `Attendance.classId` first/last date per class → date range (`DERIVED`).
-   4. AuditLog `student.edit` before/after `classId` → exact move dates (`EXACT`).
-   5. Class year only → `ESTIMATED`, start = academic-year start (`AcademicTerm` or constant).
-   Below rung 5 (no evidence) → no episode; a `DataQualityFinding` is filed instead.
-   Adds: open episode for each current ACTIVE student = `Student.classId`; dates from the best evidence. Overlap or gap → finding, **not** an automatic fix. The `EXCLUDE` constraint is added only when the report shows zero overlaps.
-2. **`sealLegacyReleasedTerms`** (§4).
-
-Output of each dry run is a CSV/markdown report in R2 plus counts by confidence; applying requires the report id.
-
-## 12. Integrity rules (HINV-xx) and where they run
-
-Same pattern as the finance integrity monitor: a rule returns violations; the runner upserts `DataQualityFinding` by `(ruleCode, fingerprint)` and auto-resolves findings that no longer fire.
-
-| Rule | Checks |
-|---|---|
-| HINV-01 | Open enrollment ⇔ status ∈ {ACTIVE, AWAITING_MANEB_RESULTS}; open episode `classId == Student.classId`. |
-| HINV-02 | No overlapping episodes per student (before the `EXCLUDE` constraint exists; afterwards a safety net). |
-| HINV-03 | Every `TermResult` with `releasedAt` has a `currentRevisionId`; revision numbers are gap-free. |
-| HINV-04 | A CURRENT `StudentDocument` exists for each pointer key (`reportCardKey`, `transcriptKey`) and is not STALE; STALE documents older than N days are listed. |
-| HINV-05 | Every `StudentEvent` with a `sourceEntityId` points at an existing source row (catches dangling events after manual SQL). |
-| HINV-06 | Each `AttendanceCorrection` has a matching `Attendance` row and a status that equals the latest `newStatus`. |
-| HINV-07 | Open `FollowUp` older than its due date + grace, by owner role (a nudge list, not an alarm). |
-
-**Where it runs.** Not inside the existing 13-task `daily-tasks` cron (60 s ceiling, already crowded). A dedicated route `app/api/cron/history-integrity/route.ts` guarded by `guardCron`, like `risk-detection`. The repository's `vercel.json` has a single daily cron; the planning notes assumed an external GitHub Actions scheduler for frequent jobs, but no `.github` directory is visible in the shallow clone, so **V-02 confirms the scheduler before C3 ships**. Fallback: add the route to `vercel.json` `crons` (daily cadence is what Hobby allows; V-02 re-checks the current plan limits) or trigger it from an admin button. Because the finance projector is also run **per student on read** (§14), a once-a-day schedule is enough for the integrity rules and the timeline stays fresh regardless.
-
-## 13. Follow-ups
-
-Allowed triggers (v1; kept to five so the module cannot grow into a task manager):
-
-| Trigger | Created by | Closed by |
-|---|---|---|
-| `DOCUMENTS_STALE` | `unlockMarks` | re-issue of the document (auto) or manual |
-| `EXIT_CLEARANCE` | `enrollmentService.exit` | manual (outstanding fees/library/assets listed as reason codes; amounts shown live, not stored) |
-| `ATTENDANCE_CONCERN` | **staff action** on the existing risk list ("create follow-up") | manual with outcome note |
-| `SUPPORT_REVIEW` | staff action | manual |
-| `OTHER` | staff | manual |
-
-- Reason codes are **domains only** (`ATTENDANCE`, `FEES`, …). No score, no welfare detail, no automatic creation from `riskService` (R5 kept; D-15).
-- Guardian "contact changed, re-verify" is **not** a new trigger: it already exists as `GuardianLink.reverifyRequired`; the Journey tab links to it.
-
-## 14. Timeline API
-
-*(Available from C1 with non-finance events; finance items arrive with the projector in C4. Every endpoint listed here and in Part 6 has a UI caller in the same task.)*
-
-`GET /students/:id/journey?cursor=&limit=&domains=&from=&to=&chapter=`
-
-- Keyset pagination on `(occurredAt desc, id desc)` (index in Part 2 §4); `limit` max 100, default 30. No offset.
-- Authorisation: reuse existing permission keys mapped per domain (Part 4 §2). The query adds `WHERE domain IN (:allowed)` and drops `RESTRICTED` rows unless `viewWelfare` is held. A user with no domain permission gets an empty page, not a 403 with hints.
-- Response item: `{ id, occurredAt, recordedAt, domain, eventType, summaryKey, summaryParams, actor: { name, role }, sensitivity, sourceLink }`. Finance amounts are resolved at response time from the ledger by `sourceEntityId` (batched, one query per page).
-- Every read of RESTRICTED rows writes a **view audit** entry (who looked, which student) using the existing audit service.
-- **Read-time catch-up for one student.** Before building a page for a student, run the projector for that student only (`partyId = :id`, bounded to a small `limit`, idempotent by `eventKey`). This keeps the finance part of the Journey fresh without depending on a scheduler, and the global job only has to sweep the rest.
-- `chapter` = an enrollment episode id; returns that episode's events (the UI's "chapters" are enrollment episodes, Part 4).
-- Also: `GET /students/:id/enrollments` (episodes) and `GET /students/:id/documents` (registry).
-
-## 15. As-at student statement (C5)
-
-Extend the pure statement builder to accept `asAt`: include `FinancialTransaction` rows with `occurredAt <= asAt` (and optionally `recordedAt <= asAt` for "what did we know then"), plus the open episode and class at that date. The "Other adjustments" reconciliation row stays untouched (it is a guard by design). No finance schema change.
-
-## 16. Settings and rollout flags
-
-Reuse the existing settings mechanism (`settingsService`) for: `history.read.reportCardFromRevision`, `history.read.transcriptFromRevision`, `history.ui.journeyEnabled`, `history.retention.routineYears` (null = report only). **Writes are always on** (additive tables), **reads are flagged**, so rollout can be reversed without a migration (Part 5 §4).
+| Wrong attendance mark | mark again; creates a correction with a reason | attendance editors |
+| Wrong released results | reopen (reason) → recompute → re-release; creates revision N+1 | exam officer / high_rank |
+| Wrong identity field | edit again; creates another revision | `student.edit` |
+| Wrong class dates / status | Student 360's CORRECTION operation (not HC) | Student 360 |
+| Wrong term dates | edit the term row (audited) | admin / high_rank |
+| Wrong grading scale | change it again; creates another revision | existing roles |

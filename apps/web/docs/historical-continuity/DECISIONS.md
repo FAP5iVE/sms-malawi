@@ -1,147 +1,121 @@
-# Decisions, open questions and re-verify checks
+# Decisions, settled questions and re-verify checks
 
-[CHANGE TYPE]: NEW FILE. Source of truth for the historical-continuity plan's **D-xx** (decisions), **OQ-xx** (owner questions, each with a default so you can answer "approve defaults") and **V-xx** (checks to re-run against the code before each phase). Update the Status column when answered and add a line to an `IMPLEMENTATION-LOG.md` (created when C1 starts).
+[CHANGE TYPE]: MODIFY (Revision 3, 22 Dec 2026). Source of truth for this plan's decisions (**HD-xx**), settled owner questions (**HQ-xx**), re-verify checks (**HV-xx**) and corrections to the pasted audit (**HK-xx**). The prefixes differ from Student 360's `D-xx`/`OQ-xx`/`V-xx`/`C-xx` on purpose, so the two documents can be quoted together without ambiguity. Add a line to `IMPLEMENTATION-LOG.md` (created by HC-0.3) when a check is run or a question answered.
 
-Every decision below was debated against alternatives and checked against the code or a source. "Would change my mind" says what evidence would reverse it.
+**Revision 3 summary:** Student 360 is accepted and in progress, so this plan became its **complement** and was redesigned to be built **in parallel** with it (Part 7). Revision 2's decisions D-02, D-04..D-07, D-19, D-20, D-22, D-23, D-25..D-27, D-29, D-32, D-34..D-37 are superseded or absorbed as shown in the "was" column below.
 
 ---
 
 ## 1. Decisions
 
-### Architecture
+| New ID | Decision | Was |
+|---|---|---|
+| HD-01 | Capture what would otherwise be lost; derive or read what is already kept | D-01 |
+| HD-02 | **Complement, not parallel build of the same thing.** Student 360 owns the enrollment ledger, lifecycle, derived timeline, tabs, cases, Data checks and retention; HC keeps only the captures it does not cover | new (supersedes D-02, D-06, D-07, D-19, D-27, D-32, D-35) |
+| HD-03 | No event table; the story is derived at read time from durable rows plus transactional audit (adopts SIS D-10); HC supplies extra timeline sources | supersedes D-02, D-03, D-04, D-05, D-25, D-26 |
+| HD-04 | Seal at publication; publication visibility stays derived from exam status (SIS D-13); reopen needs a reason; "outdated document" is derived | D-08 refined |
+| HD-05 | Time model: record time everywhere; ranges only for terms and support needs | D-09 |
+| HD-06 | No global hash chain for student data; no change to the finance chain; no finance projector | D-10 (+ D-03 dropped) |
+| HD-07 | No automatic deletion, ever; retention periods and the anonymise/redact runbook belong to Student 360 (SIS D-22, SIS-7); HC tables follow them | D-11 + D-37 + D-34 absorbed |
+| HD-08 | `AcademicTerm` table instead of constants and a mutable "current" setting | D-12 |
+| HD-09 | One generic `AcademicPolicyRevision` (grading scale now; other kinds only if stored as settings) with hash dedupe | D-13 |
+| HD-10 | Document registry with `inputHash` dedupe and a non-null `scopeKey`; never overwrite R2 keys | D-14 |
+| HD-11 | No persisted risk-score history; human-reviewed cases are Student 360's | D-15 |
+| HD-12 | Assignment resubmission revisions deferred | D-16 |
+| HD-13 | Reuse existing permission keys; staff-only; no new keys | D-17 |
+| HD-14 | Atomic audit only for history-bearing writes; no rewrite of `logAsync` | D-21 |
+| HD-15 | `logAsync` Redis loss window downgraded from P0 to P2 (three non-critical callers) | D-24 |
+| HD-16 | Staff, user and asset history: complete atomic audit entries read back by entity with a per-subject whitelist; no event table; pay data never shown | D-22 + D-36 amended |
+| HD-17 | Attendance correction reason: one tap, required only when the **register date is before today** (Africa/Blantyre) | D-33 refined |
+| HD-18 | Ordinary non-Hills work, same conventions as finance hardening and Student 360 | D-31 |
+| HD-19 | Greenfield: no backfill, no legacy sealing, no flags, constraints from the first migration | D-30 |
+| HD-20 | UI ↔ backend parity per task, in HC's own manifest; joint rows closed by INT tasks | D-28 |
+| HD-21 | **Parallel delivery:** disjoint tables and files, region ownership for shared functions, seam markers with a test, five narrow contracts, integration tasks executed by the second finisher | new |
+| HD-22 | Identity revisions copy changed identity fields only; NRB never; class/status/exit are the ledger's, not duplicated here | new |
+| HD-23 | Support needs are ended, not deleted; every reader filters `endedAt: null` through one helper, enforced by a grep test | D-14 area, new rule |
+| HD-24 | HC migrations `*_hc_*`, order-independent of `*_sis_*`; models in a delimited block | new |
+| HD-25 | As-at statement is a pure-builder parameter; class line comes from the placement port and is omitted when unknown | new |
 
-**D-01 Principle: capture what would otherwise be lost; project what is already kept.**
-Options: (a) event-source everything; (b) copy every audit row into a timeline; (c) capture only lossy facts and project durable ones. Chosen **(c)**. Why: finance, assets, staff promotions already keep durable rows; duplicating them adds drift risk. Would change my mind: a source table that is routinely edited in place and cannot be projected faithfully.
+### Details of the decisions that were debated
 
-**D-02 A curated, generic, append-only event table (`history_events`) written in the same transaction as the change.**
-Options: (a) pure projection from audit; (b) curated write-time events; (c) full event sourcing. Chosen **(b)**. Why: `AuditLog` is entity-centric with indexes `[entityType, entityId]`, `[actorUid]`; a student's story spans entities keyed by their own ids; projecting would need heavy joins and would inherit audit's gaps (H-04, H-11). (c) would rewrite the whole system. Would change my mind: if emission slows transactions beyond the budget (C1-00/C3-02 measure this) the fallback is the catch-up projector pattern already used for finance.
+**HD-02 Complement.** Options: (a) keep both designs and let the lanes collide; (b) HC as Student 360's later phase; (c) subtract the overlap and run both lanes in parallel. Evidence: both plans defined `StudentEnrollment`, a timeline, follow-ups/cases, an integrity page and retention rules; the owner accepted Student 360 and has begun it; the owner asked for no conflict, no overlap and concurrent implementation. Chosen **(c)**. Would change my mind: Student 360 drops a chapter or table HC relies on (the contracts in Part 7 §6 isolate HC from that).
 
-**D-03 Finance reaches the timeline by an idempotent catch-up projector over `FinancialTransaction`; finance write paths are not modified.**
-Options: modify finance services to emit events; project. Chosen **project**. Why: finance hardening is just finished (P1-P8), P9 repair is pending, and the register already carries `occurredAt/recordedAt`, `partyType/partyId`, `reversalOfId`. Touching it adds risk for no new information. Would change my mind: a finance fact that exists only in `FinancialAuditLog` and not the register.
+**HD-03 No event table.** Options: write-time curated events (Revisions 1-2), pure projection from audit, derived read from durable rows (Student 360). Evidence: SIS D-10 rejects the event table because every writer must emit and drift between table and truth is the class of bug being removed; HC's new tables are all durable rows that can be read directly (corrections, revisions, documents, ended needs). Chosen **derived** with HC sources. Cost accepted: each Story page performs a few more indexed reads (per-source limits, SIS V-10 indexes). Would change my mind: measured timeline latency over budget (then add a cache, not an event store).
 
-**D-04 Drop `EventOutbox`.**
-Options: keep as in the audit; drop. Chosen **drop**. Why: single Postgres, same-transaction insert is already atomic. An outbox helps external delivery (Algolia/notifications), which is a separate reliability carry-over, not a history problem. Would change my mind: a requirement to push events to an external system.
+**HD-04 Seal at publication.** Options: version `TermResult` on every compute; seal at release; require a manual term close. Chosen **seal at release**, per class, self-repairing (Part 3 §4). Student 360 hides a term by exam status, so reopening needs no data change in its model; HC adds the reason and the version so the *restated* result is visible next to the original. Would change my mind: a school needs to prove a draft mark set shown to teachers.
 
-**D-05 Drop `StudentEventLink`; use `correlationId`, `causationId`, `supersedesEventId` columns.** A link table is a graph database in disguise; three columns cover the real cases (one promotion run, one correction). Would change my mind: many-to-many causation that columns cannot express.
+**HD-10 `scopeKey`.** A unique index over `(studentId, kind, academicYear, term, ...)` with NULL year/term would not dedupe transcripts (Postgres treats NULLs as distinct). A non-null `scopeKey` ("TERM:2025/2026:1" or "TRANSCRIPT") fixes it.
 
-**D-06 Drop `StudentLifecycleEvent` and `StudentPeriodSnapshot`.** Lifecycle is covered by enrollment episodes plus events; period snapshots are covered by sealed `TermResultRevision`, `AttendanceCorrection` as-at and the as-at statement. Would change my mind: a report that needs a full-student snapshot at a past date and cannot be assembled from those.
+**HD-16 Staff/user/asset via audit.** Options: event table subjects (Revisions 1-2), new per-subject revision tables, complete audit read by entity. Evidence: `AuditLog` already has the `[entityType, entityId]` index; asset and HR services already write entries (new value only / field names only); only users have none. Chosen **complete audit**. Why: three new tables for low-volume admin facts is over-building; the audit service already takes a `tx`. Risk: older audit rows may hold pay fields, so reads use a whitelist projection. Would change my mind: a need to query these histories by field across subjects.
 
-**D-07 Enrollment episodes with exit details on the episode; one-open-per-student enforced by a partial unique index now, overlap exclusion constraint after backfill is clean.**
-Options: (a) derive class history forever; (b) episodes; (c) bitemporal student row. Chosen **(b)**. Why: class path is derivable *today* from several sources, but each is partial and none holds start/end dates or exit notes; episodes make it a fact with duration (Fowler: temporal properties for facts with duration). Database: `btree_gist` is available on Neon (versions 1.6-1.8), so `EXCLUDE USING gist (student_id WITH =, daterange(start_date, end_date, '[)') WITH &&)` works; PostgreSQL 18's `WITHOUT OVERLAPS` is unnecessary. The constraint waits for backfill because legacy data may overlap. Would change my mind: backfill shows most students lack usable evidence (then episodes start fresh from go-live and old history is a documented gap).
+**HD-17 Reason rule.** Revision 2 said "same calendar day"; ambiguous (day of marking vs day of register). The rule is now exact: reason required when the register date is before today in Blantyre; free for same-day hygiene.
 
-**D-08 Seal at publication: `TermResultRevision` is created automatically at release; no new "term close" ritual.**
-Options: (a) version `TermResult` on every compute; (b) seal at release; (c) require a manual term-close. Chosen **(b)**. Why: unreleased compute churn is not a fact anyone relied on; a manual ritual would be skipped. Identical content is a no-op through `contentHash`. Would change my mind: a school needs to prove a *draft* mark set that was shown to teachers.
-
-**D-09 Time model: `occurredAt`/`recordedAt` everywhere; effective ranges only where facts have duration (enrollment, support needs, terms).**
-Why: full bitemporal modelling of every attribute is the classic over-build; Fowler's guidance is to know which dimension you have and leave the other to the audit log. Would change my mind: a legal need to answer "what did we believe on date X about attribute Y" for arbitrary attributes.
-
-**D-10 No global hash chain for student data; no change to the finance chain.**
-Why: the finance chain is serialised by a school-wide advisory lock and cannot coexist with redaction/erasure of children's data. Tamper-evidence here = append-only + unique `eventKey` + HINV rules. Would change my mind: a regulator or auditor requiring cryptographic proof for student records.
-
-### Data and privacy
-
-**D-11 Every history row is redactable; retention is a setting; v1 ships a dry-run retention report only.**
-Why: the Malawi Data Protection Act 2024 (read for this plan; not legal advice) treats under-18s as children needing guardian consent, requires minimisation, accuracy, storage limitation with a public-interest archiving allowance, a 14-day rectification window and an erasure right, and sets **no fixed retention period**, so a hard-coded number would be invented. Would change my mind: legal advice fixing a period or restricting academic-record retention.
-
-**D-12 `AcademicTerm` table instead of constants and mutable "current" settings.** Today attendance summaries use hard-coded term month/day constants (`ACADEMIC_TERMS`) and settings only hold the current term. Seeded from settings; constants remain as fallback.
-
-**D-13 One generic `AcademicPolicyRevision` (grading scale; promotion rules and CA configuration only if stored as settings) with hash dedupe.** Why: `GradingScale` is one mutable row per examType+grade; an edit re-grades every historical report. A generic table keeps one pattern. Would change my mind: policies prove to be too structurally different (then separate tables).
-
-**D-14 Document registry with `inputHash` dedupe; stop regenerate-on-every-click; never overwrite R2 keys.** Today the student "mine" route regenerates every request and old PDFs are orphaned. Pointers (`reportCardKey`, `transcriptKey`) stay for compatibility.
-
-**D-15 No persisted risk-score history; human-reviewed `FollowUp` instead.** R5 deliberately removed `Student.riskLevel`; welfare is never a risk input. Persisting scores would reintroduce labelling children. Attendance-concern follow-ups are **staff-initiated**. Would change my mind: the owner explicitly asks for risk trends and accepts the labelling policy change.
-
-**D-16 Assignment resubmission revisions deferred.** Marks are session marks and never feed exam results (P3), so the loss is low value. Revisit on request.
-
-**D-17 Reuse existing permission keys; staff-only timeline in v1; `RESTRICTED` sensitivity with view-audit for welfare.** No new keys means no role-matrix migration. Would change my mind: a role needs timeline access that none of the existing keys express.
-
-**D-18 Integrity (HINV-xx) runs in its own `guardCron` route, not in the 13-task daily cron.** The daily route has a 60 s ceiling and is crowded. Scheduler availability is checked in V-02; the finance projector also runs per student on read so the story never depends on it.
-
-**D-19 `DataQualityFinding` table (same idea as `PostingException`).** Backfill ambiguities and integrity violations need a place to live that a human can acknowledge.
-
-**D-20 Backfill never invents events and never touches finance.** Evidence ranking: `PromotionRun.log`/`AnnualResult` > `TermResult.classId` > attendance first/last date per class > audit `student.edit` for exact dates > class year only (`ESTIMATED`). No evidence → finding, not a guess. P9 owns finance repair.
-
-**D-21 Atomic audit only for history-bearing writes.** The audit service already accepts a `tx`; moving *those* writes inside the transaction (student update/status, promotion, release) is cheap. Rewriting `logAsync` or the whole audit layer is not needed: it has three callers (generic activity middleware, pending-action rejection/cancel, signature service). The pending-action entries move to sync `log`. Would change my mind: more `logAsync` callers appear.
-
-**D-22 Generic spine now, student-first emitters; staff/user/asset adapters in C6.** Why: the owner asked for assets, data and users, but the verified losses are overwhelmingly on the student side. Assets and staff promotions already keep episodes; the remaining gaps (user role changes unaudited, asset condition/location overwritten, staff fields overwritten) are small and fit the same table. The user-role audit gap is fixed early (C1-06) because it is a security hygiene gap, not only a history one.
-
-**D-23 Writes always on, reads flagged.** Additive writes are safe; the flag guards the user-visible switch (report cards and transcripts from revisions, the Journey tab), so rollback needs no migration.
-
-**D-24 `logAsync` Redis loss window is downgraded from P0 to P2.** Only three non-critical callers use it. Would change my mind: a history-bearing path starts using `logAsync`.
-
-**D-25 No new `subjectType/subjectId` columns on `AuditLog`.** Options: add nullable columns and backfill; leave `AuditLog` alone. Chosen **leave**. Why: `StudentEvent` is the per-student index; touching the hottest audit table adds migration and backfill risk for a second index that nobody would query once the spine exists. Would change my mind: C6 reconcile shows audit-only facts that the spine cannot cover.
-
-**D-26 Stable event keys, not timestamps, define idempotency.** `eventKey = <sourceType>:<sourceId>:<eventType>[:version]`; makes projector overlap, retries and re-runs harmless.
-
-**D-27 Follow-ups limited to five triggers.** `DOCUMENTS_STALE`, `EXIT_CLEARANCE`, `ATTENDANCE_CONCERN` (staff-initiated), `SUPPORT_REVIEW` (staff), `OTHER`. Guardian re-verify already exists as `GuardianLink.reverifyRequired`. Prevents drift into a task manager.
-
-**D-28 UI ↔ backend parity.** Every backend capability has a reachable screen or ops surface and every screen control names its endpoint; each task ships both halves, the permission check and a test touching both (Part 6). Options: (a) backend first, UI later; (b) parity per task. Chosen **(b)** at the owner's instruction. Consequence: Journey v0 ships in C1, and headless jobs are visible and triggerable on one admin page (Settings → Data history). Would change my mind: nothing; this is an owner rule.
+**HD-21 Parallel delivery.** Options: (a) strict sequence (Student 360 first); (b) parallel with a shared coordination file; (c) parallel with disjoint ownership, seams and end-integration. Chosen **(c)**: (a) wastes the owner's time and Student 360 has begun anyway; (b) creates a hot file both lanes edit. Part 7 holds the full design. Would change my mind: the seam test fires repeatedly (then merge the offending function ownership into one lane).
 
 ---
 
-## 2. Open questions for the owner
+## 2. Owner questions: all settled
 
-Each has a **default**; unanswered questions proceed on the default, which is written to be safe to reverse.
-
-| ID | Question | Default if unanswered | Status |
-|---|---|---|---|
-| OQ-01 | Is the production database still demo/seed data that may be reset, or does it now hold real school history? | Treat as **real** for design (backfill jobs are dry-run only); if it is demo, C2-06 and C3-06 are skipped and episodes simply start at go-live. | Open |
-| OQ-02 | First-release scope: student-first generic spine with staff/user/asset adapters later (C6), all domains at once, or student only? | **Student-first generic spine; adapters in C6.** | Open |
-| OQ-03 | Retention stance: results, enrollment and transcripts kept for life; routine records (attendance corrections, follow-ups, welfare reviews) eligible N years after exit. What is N, if any? | **No automatic deletion in v1.** Dry-run report only; N stays unset. | Open |
-| OQ-04 | Who may see the Journey? | Staff only, per existing domain permissions (Part 4 §2). Guardian/student views later. | Open |
-| OQ-05 | Does the school want its lawyer to confirm the Data Protection Act 2024 approach (redaction scope, archiving of academic records, parental-consent handling) before C6-04? | **Yes, before C6-04.** The plan is not legal advice. | Open |
-| OQ-06 | May results be reopened after release? | **Yes, with a mandatory reason**; a revision is created on re-release and documents are marked stale. | Open |
-| OQ-07 | Attendance corrections: is a reason required? | Required when the corrected day is **before today**; optional for same-day fixes. | Open |
-| OQ-08 | Who may read `exitNote`? | Holders of `student.viewWelfare` only. | Open |
-| OQ-09 | Do C1/C2 land inside the current Hills phase (declared logic changes) or after it ends? | **After** the active Hills phase unless you say otherwise (avoids allowlist churn). | Open |
-| OQ-10 | Keep superseded PDFs forever? | **Yes** (cheap in R2; supports the "then and now" view). | Open |
-| OQ-11 | Term dates: who maintains `AcademicTerm`? | Admin in Settings; seeded from current settings and constants. | Open |
-| OQ-12 | Where does the admin "Data history" page live? | A new section in the existing Settings page, admin-only (not a new top-level nav item, not under Monitoring which is developer-oriented). | Open |
+| ID | Question | Settled answer | Source | Reversal cost |
+|---|---|---|---|---|
+| HQ-01 | Is production data real? | **No.** Demo data; DB reset to empty on 21 Dec; greenfield | Owner | n/a |
+| HQ-02 | Automatic deletion | **None, ever** | Owner | n/a |
+| HQ-03 | Reconcile with Student 360; implement both in parallel with no conflict | **Done (Revision 3, Part 7)** | Owner, 22 Dec | n/a |
+| HQ-04 | Staff, user, asset capture before go-live | Yes (HC-3), via audit not an event table | Planner | Low |
+| HQ-05 | Who sees history | Staff only, by existing permissions; guardian/student views later (the document registry already lets the parent portal show issued report cards) | Planner | Low |
+| HQ-06 | Reopen results after release | Yes, with a required reason, behind `exam.unlockMarks` | Planner | Low |
+| HQ-07 | Attendance correction reason | HD-17 | Planner | Low |
+| HQ-08 | Keep superseded PDFs | Yes, forever | Planner | Low |
+| HQ-09 | Who maintains terms | Settings → Academic policy roles (admin, high_rank) | Planner | Low |
+| HQ-10 | Hills placement | Ordinary non-Hills work | Planner | n/a |
+| HQ-11 | Chapter 9 "Records" in the Story tab for identity edits | Yes (reversible in INT-1) | Planner | Low |
+| HQ-12 | Retention periods | Student 360 D-22 (owner-approved); HC adds none | Owner | n/a |
 
 ---
 
-## 3. Re-verify checks (V-xx)
+## 3. Re-verify checks (HV-xx)
 
-Run (read-only) before the named phase; any failure means the plan text must be corrected **before** coding.
+Run (read-only) before the named task; a failure means correct the plan text **before** coding. Because Student 360 is in flight, **HV-01 runs before every task.**
 
 | ID | Before | Check |
 |---|---|---|
-| V-01 | every phase | `main` HEAD still `973ae20` or later; list commits since and re-read touched services. |
-| V-02 | C3 | Which scheduler runs frequent jobs? `vercel.json` has one daily cron (`/api/cron/daily-tasks`, `0 4 * * *`); the planning notes assumed a GitHub Actions scheduler but no `.github` directory exists in the shallow clone. Confirm, and re-check Vercel Hobby cron limits. |
-| V-03 | C3 | Grep all writers of `Student.classId` and `status` (`studentService`, `promotionService`, any import/seed/admin scripts) and list them in the C3 task. |
-| V-04 | C1 | `AuditLog` entity indexes unchanged; `auditService.log` still accepts `tx`; `logAsync` callers still exactly three. |
-| V-05 | C4 | Exact permission key for basic student read (`student.view`) and class-teacher row scoping in `studentService`/routes. |
-| V-06 | C2 | `releaseTermEndResults`, `unlockMarks`, `computeTermResults` signatures and the `ExamStatus` states (`RESULTS_APPROVED`, `RESULTS_RELEASED`). |
-| V-07 | C2 | All readers of `reportCardKey`/`transcriptKey` (UI, parent portal, student "mine" route) so pointers stay valid. |
-| V-08 | C1 | Where promotion rules and CA configuration are stored (settings vs code). Decides if `PROMOTION_RULES`/`CA_CONFIG` are in v1. |
-| V-09 | C1 | All readers of `StudentSupportNeed` (to add the `endedAt IS NULL` filter) and any cascade/deletion paths. |
-| V-10 | C4 | `FinancialTransactionType` values for scholarships/waivers; extend the whitelist only if they exist as distinct types. |
-| V-11 | C3 | `ExitReason` enum and `exitReason/exitDate/exitNote` writers (`changeStatus`) still as documented (`TRANSFERRED_OUT, DROPPED_OUT, DISMISSED, DECEASED, WITHDRAWN, OTHER`). |
-| V-12 | C1 | Root script names for typecheck/lint/test/hills (`apps/web/package.json` has `typecheck`, `lint`, `test:unit`, `test:integration`, `hills:logic-diff`, `hills:test`); correct the PowerShell block in Part 5 §5 if the root differs. |
-| V-13 | C1 | Prisma version (6.19.x) interactive transaction defaults (maxWait 2 s, timeout 5 s) and any custom values in the client setup; `createMany` with `skipDuplicates` support for the target connector. |
-| V-14 | C2 | R2 key conventions in `docs/storage` so new, never-overwritten keys follow them. |
-| V-15 | C3 | Latest migration is still `20270111000000_period_close_guards` or later; new migrations sort after it. |
-| V-16 | every phase | Parity grep: each new route/service/job has a client caller or registration; each new control names its API (Part 6 §6). |
-| V-17 | C1 | Router mount conventions and the settings-section switch in `app/(auth)/settings/page.tsx`, so Part 6's logical routes get correct paths. |
-| V-18 | C1 | Where the risk list and the student-page tab structure live, before placing "Create follow-up" and the Journey tab. |
+| HV-01 | every task | `main` HEAD and open Student 360 branches: which SIS tasks have merged; re-read the functions in Part 7 §5.2 that the task touches; confirm every `HC-SEAM` marker still exists |
+| HV-02 | HC-2.1 | Signatures and callers of `releaseTermEndResults`, `unlockMarks`, `computeTermResults`, `correctMarksInReview`; whether the approvals hub hands `approvals/academicAdapters.ts` the "send back" reason; every caller of `computeTermResults` (for the released-class guard) |
+| HV-03 | HC-2.3 | Every reader of `reportCardKey` / `transcriptKey` (UI, parent portal, student "mine" routes) |
+| HV-04 | HC-1.5 | Every reader and writer of `StudentSupportNeed` (including cascade paths) so each gets `activeSupportNeedWhere` |
+| HV-05 | HC-1.3 | Where promotion rules and CA configuration are stored (settings vs code); decides whether `PROMOTION_RULES`/`CA_CONFIG` kinds exist in v1 |
+| HV-06 | HC-3.1 | `auditService.log` still accepts `tx`; `queryByEntity` unchanged; `logAsync` callers still exactly three; entity type names used for staff (`StaffProfile`), assets (`Asset`) and users |
+| HV-07 | HC-3.2..3.4 | Every writer of user role/claims/disable (services and admin scripts); the exact HR field names on `StaffProfile`; where asset condition/status/location are written; confirm no pay field can enter a `StaffProfile`/`Asset` audit entry |
+| HV-08 | HC-2.1 | Transaction size and time for sealing a class (~60 rows) on the target database; set the interactive timeout from the measurement |
+| HV-09 | HC-2.3 | R2 key conventions in `docs/storage` |
+| HV-10 | every UI task | Router mount conventions, settings-section switch, attendance page, student page tab structure (Student 360 may have changed it), so Part 6's logical routes get correct paths |
+| HV-11 | HC-2.1 | Where `teacherComment`/`headComment` (and `TeacherComment`) are written; whether edits after release are possible |
+| HV-12 | HC-1.5, 2.x | Permission keys: `student.editWelfare`, `student.viewWelfare`, `report.viewAnyStudentPerformance`, `exam.generateReportCard`, `exam.authorizeRelease`, `exam.unlockMarks`, HR and asset read permissions |
+| HV-13 | HC-1.1, 1.2 | Re-read `markAttendance` and `getAttendanceSummaryForTerm` after SIS-1.5/1.6/2.9 (region boundaries still as Part 7 §5.2) |
+| HV-14 | HC-2.4 | Re-read `getReportCardData`/`getTranscriptData` after SIS-1.9 (publication guard location) and where the parent portal calls them |
+| HV-15 | each migration | Latest migration name/timestamp; new `*_hc_*` sorts after it; replay on an empty database succeeds |
+| HV-16 | every PR | Parity and orphan greps (Part 6 §6) |
+| HV-17 | HC-0.3 | Root script names for typecheck/lint/test/hills in `apps/web/package.json`; correct Part 5 §6 if they differ |
+| HV-18 | HC-4.1 | Where the student statement builder and its fee-view screen live |
+| HV-19 | INT tasks | The actual signatures SIS shipped for its timeline source list, chapter map, integrity check list, retention report and `classForPeriod`; adapt the HC contracts to them (adapters, not rewrites) |
 
 ---
 
-## 4. Corrections to the pasted audit (C-xx)
+## 4. Corrections to the pasted audit (HK-xx)
 
 | ID | Audit statement | Correction |
 |---|---|---|
-| C-01 | Audit writes are unreliable because of Redis async | Only three non-critical callers use it; the real issue is audit written *after* the transaction on history-bearing paths. |
-| C-02 | Student fee statements cannot be as-at | Ledger statements already are; only the student-level statement needs an `asAt` parameter. |
-| C-03 | Risk history should be persisted | Deliberately removed by design (R5); replaced by follow-ups. |
-| C-04 | Need event outbox and event-link tables | Not needed in a single-Postgres system. |
-| C-05 | Exit data is lost on readmission | Partly: reason/date are in the `student.archive` audit; only `exitNote` is truly lost. |
+| HK-01 | Audit writes are unreliable because of Redis async | Only three non-critical callers use it; the real issue is audit written *after* the transaction on history-bearing paths |
+| HK-02 | Student fee statements cannot be as-at | Ledger statements already are; only the student-level statement needs `asAt` |
+| HK-03 | Risk history should be persisted | Deliberately removed (R5) |
+| HK-04 | Need event outbox and event-link tables | Not needed in a single-Postgres system |
+| HK-05 | Exit data is lost on readmission | Partly: reason/date are in the `student.archive` audit; only `exitNote` is lost (Student 360 keeps it on the closing ledger row) |
+| HK-06 | (Revision 2 error) `academicYear` is an integer | It is a `String` ("2025/2026") everywhere; corrected in Part 2 |
 
-## 5. Sources used in the research
+## 5. Sources
 
-- Martin Fowler, *Temporal Patterns* (additive-only change, actual vs record time, "know which you have in your model and which you leave to the audit log"): https://martinfowler.com/eaaDev/timeNarrative.html
-- Malawi Data Protection Act, 2024 (child definition s.2/s.17, consent s.17(2), minimisation s.10, accuracy s.11, storage limitation s.12, rectification s.21, erasure s.22): copy at cdh-malawi.com (PDF). Summarised in this plan; not legal advice.
-- Neon documentation, supported PostgreSQL extensions (`btree_gist` v1.6-1.8): https://neon.com/docs/extensions/pg-extensions
-- PostgreSQL documentation, exclusion constraints and range types: https://www.postgresql.org/docs/current/rangetypes.html#RANGETYPES-CONSTRAINT
-- Prisma documentation, transactions (interactive transaction defaults: `maxWait` 2000 ms, `timeout` 5000 ms): https://www.prisma.io/docs/orm/prisma-client/queries/transactions
-- Repository documents: `docs/finance-hardening/*` (conventions and carry-over rules), `docs/hills/RULEBOOK.md`, `tools/hills/logic-allowlist.json`.
+- Martin Fowler, *Temporal Patterns* (actual vs record time; "know which you have in your model and which you leave to the audit log"): https://martinfowler.com/eaaDev/timeNarrative.html
+- Malawi Data Protection Act, 2024 (child, consent, minimisation, accuracy, storage limitation, rectification, erasure): copy at cdh-malawi.com (PDF); summarised by Student 360 D-20. Not legal advice.
+- Prisma documentation, transactions (interactive transaction defaults `maxWait` 2000 ms, `timeout` 5000 ms): https://www.prisma.io/docs/orm/prisma-client/queries/transactions
+- PostgreSQL documentation: a unique index treats NULLs as distinct (reason for HD-10's `scopeKey`).
+- Repository documents: `docs/student-360/*` (the companion plan, read-only reference), `docs/finance-hardening/*` (conventions and carry-over rules), `docs/hills/RULEBOOK.md`.
