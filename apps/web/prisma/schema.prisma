@@ -5563,3 +5563,5 @@ enum CashCountStatus {
   REJECTED
   CANCELLED
 }
+
+// ===== HC: historical continuity =====
