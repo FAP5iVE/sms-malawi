@@ -383,15 +383,10 @@ export async function approveSupplierInvoice(
 
     const order = await tx.purchaseOrder.findUniqueOrThrow({
       where: { id: invoice.purchaseOrderId },
-      include: { lines: { select: { classification: true } }, purchaseRequisition: { select: { budgetId: true, purpose: true } } },
+      include: { purchaseRequisition: { select: { budgetId: true, purpose: true } } },
     })
-    // Costing of fixed assets and inventory is not decided (OQ-14, OQ-15): nothing is posted for them.
-    if (order.lines.some((l) => l.classification === 'FIXED_ASSET' || l.classification === 'INVENTORY')) {
-      throw new FinancialError(
-        'NOT_CONFIGURED', 409,
-        'This order includes fixed assets or inventory. Their accounting policy has not been decided yet, so the invoice cannot be turned into an expense.',
-      )
-    }
+    // [P8-05/06] Assets and valued stock on this invoice are capitalised, or cleared from goods received not invoiced, when its
+    // expense is approved (procurementPostingService). The earlier refusal (I-239) is gone.
     const supplier = await tx.supplier.findUniqueOrThrow({ where: { id: invoice.supplierId }, select: { name: true } })
     const evidence = invoice.evidenceId
       ? await tx.financialEvidence.findUnique({ where: { id: invoice.evidenceId }, select: { fileKey: true } })

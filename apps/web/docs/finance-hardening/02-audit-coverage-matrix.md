@@ -18,7 +18,7 @@
 | A1-M-04 | `Expense` can be approved paid-immediately or unpaid then mark-paid | V+ | IN | Default `paidImmediately=true` credits cash with no evidence (X-27) → approval ≠ payment (D-17) | P4-02, P4-03 |
 | A1-M-05 | Payroll has no disbursement record | V | IN | `PayrollDisbursement`/`PayslipPayment` | P5-04; D#3 §10.1 |
 | A1-M-06 | `StaffLoan` has no repayment model | V | IN | `StaffLoanRepayment`, `StaffLoanDisbursement` | P5-06; D#3 §10.2 |
-| A1-M-07 | `Asset.acquisitionCost` not in GL; depreciation out of scope | V | DEF | Needs accountant policy (OQ-14); fully designed, gated | D-21; P8-05; D#4 §10.3 |
+| A1-M-07 | `Asset.acquisitionCost` not in GL; depreciation out of scope | V | DEF | Built in P8-05 with a labelled default policy; the accountant still has to confirm it | D-21; P8-05; D#4 §10.3 |
 | A1-M-08 | `consumeCommitment()` has no caller | V (C-03) | IN | Plus `releaseCommitment` has no caller; bridge built | P4-04, P4-06, P4-07 |
 | A1-M-09 | Available = allocated − committed − spent double-counts if commitment stays COMMITTED | V | IN | Partial consumption rows; INV-05 | P4-04; D#3 §9.2 |
 | A1-M-10 | No DB uniqueness for active commitments | V (C-06) | IN | Partial unique indexes UQ-11/12 | P4-04; D#3 §15 |

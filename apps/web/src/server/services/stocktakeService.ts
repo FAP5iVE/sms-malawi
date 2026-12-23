@@ -23,6 +23,8 @@ import { Prisma } from '@prisma/client'
 import { prisma } from '@/lib/prisma'
 import * as auditService from '@/server/services/auditService'
 import * as inventoryService from '@/server/services/inventoryService'
+import { balanceFromTransactions } from '@/server/services/inventoryBalance'
+import { valueWriteOff } from '@/server/services/inventoryValuationService'
 import { nextSequenceNumber, isUniqueConstraintError, SEQUENCE_MAX_ATTEMPTS } from '@/server/lib/sequenceNumbers'
 import type { UserRole } from '@shared/types/roles'
 
@@ -220,6 +222,28 @@ export async function resolveVariance(
       where: { id: varianceId },
       data: { status: input.resolution, resolvedByUid: actorUid, resolvedAt: new Date(), resolutionNote: input.resolutionNote },
     })
+    // [P8-06] Writing off a shortage takes it out of stock (a LOSS movement) and, where the item is valued, out of the books at cost.
+    if (input.resolution === 'WRITTEN_OFF' && Number(variance.varianceQuantity) < 0) {
+      const line = await tx.stocktakeLine.findUnique({ where: { id: variance.stocktakeLineId }, select: { inventoryItemId: true } })
+      if (line?.inventoryItemId) {
+        const movements = await tx.inventoryTransaction.findMany({
+          where: { inventoryItemId: line.inventoryItemId }, select: { transactionType: true, quantity: true, sourceRoomId: true, destinationRoomId: true },
+        })
+        const onHand = balanceFromTransactions(movements).total
+        const quantity = Math.min(Math.abs(Number(variance.varianceQuantity)), onHand)
+        if (quantity > 0) {
+          const loss = await tx.inventoryTransaction.create({
+            data: {
+              inventoryItemId: line.inventoryItemId, transactionType: 'LOSS', quantity, performedByUid: actorUid,
+              reason: input.resolutionNote?.trim() || 'Stocktake shortage written off', referenceType: 'InventoryVariance', referenceId: varianceId,
+            },
+          })
+          await valueWriteOff(tx, {
+            itemId: line.inventoryItemId, quantity, inventoryTransactionId: loss.id, actorUid, actorRole, reason: 'Stocktake shortage written off',
+          })
+        }
+      }
+    }
 
     const remainingOpen = await tx.inventoryVariance.count({ where: { stocktakeId, status: { in: ['OPEN', 'INVESTIGATING'] } } })
     if (remainingOpen === 0) {

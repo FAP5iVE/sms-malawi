@@ -17,6 +17,7 @@
 import 'server-only'
 import { prisma } from '@/lib/prisma'
 import * as auditService from '@/server/services/auditService'
+import { valueIssue, valueWriteOff } from '@/server/services/inventoryValuationService'
 import type { UserRole } from '@shared/types/roles'
 import { balanceFromTransactions } from './inventoryBalance'
 
@@ -129,16 +130,21 @@ export async function issueStock(
     }
   }
 
-  const transaction = await prisma.inventoryTransaction.create({
-    data: {
-      inventoryItemId: input.inventoryItemId,
-      transactionType: 'ISSUE',
-      quantity: input.quantity,
-      sourceRoomId: input.sourceRoomId,
-      departmentId: input.departmentId,
-      reason: input.reason,
-      performedByUid: actorUid,
-    },
+  // [P8-06] The movement and its cost are written together or not at all.
+  const transaction = await prisma.$transaction(async (tx) => {
+    const created = await tx.inventoryTransaction.create({
+      data: {
+        inventoryItemId: input.inventoryItemId,
+        transactionType: 'ISSUE',
+        quantity: input.quantity,
+        sourceRoomId: input.sourceRoomId,
+        departmentId: input.departmentId,
+        reason: input.reason,
+        performedByUid: actorUid,
+      },
+    })
+    await valueIssue(tx, { itemId: input.inventoryItemId, quantity: input.quantity, inventoryTransactionId: created.id, actorUid, actorRole, reason: input.reason })
+    return created
   })
   await auditService.log({ action: 'inventory.issue', entityType: 'InventoryTransaction', entityId: transaction.id, actorUid, actorRole, metadata: { context: { inventoryItemId: input.inventoryItemId, quantity: input.quantity } } })
   return transaction
@@ -189,8 +195,15 @@ export async function adjustStock(
     if (input.quantity > balance.total) throw Object.assign(new Error(`Cannot reduce by ${input.quantity} — only ${balance.total} in stock.`), { status: 409 })
   }
 
-  const transaction = await prisma.inventoryTransaction.create({
-    data: { inventoryItemId: input.inventoryItemId, transactionType, quantity: input.quantity, reason: input.reason, performedByUid: actorUid },
+  const transaction = await prisma.$transaction(async (tx) => {
+    const created = await tx.inventoryTransaction.create({
+      data: { inventoryItemId: input.inventoryItemId, transactionType, quantity: input.quantity, reason: input.reason, performedByUid: actorUid },
+    })
+    // [P8-06] A decrease is a loss: taken out of the valued stock at cost.
+    if (input.direction === 'DECREASE') {
+      await valueWriteOff(tx, { itemId: input.inventoryItemId, quantity: input.quantity, inventoryTransactionId: created.id, actorUid, actorRole, reason: input.reason })
+    }
+    return created
   })
   await auditService.log({ action: 'inventory.adjust', entityType: 'InventoryTransaction', entityId: transaction.id, actorUid, actorRole, metadata: { context: { direction: input.direction, quantity: input.quantity, reason: input.reason } } })
   return transaction

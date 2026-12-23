@@ -283,8 +283,8 @@ Order rationale: stop the bleeding first (P1), then give the money a place to la
 **P8-02 Re-point operational reports (D-26, X-31)** — `financeAnalytics`, `forecastService`, `reportExportService`, dashboards read ledger/register or reconciled sub-ledgers; payroll included in expenses; parallel calculations removed.
 **P8-03 Period close (A2-MC-09)** — checklist, snapshots, soft/hard close, reopen with approval; **T-13** (posting blocked, direct SQL blocked).
 **P8-04 Control Centre and monitor v2 (A2-MC-11, §9)** — all INV checks, alerts, retry UI, Admin technical view; routes `routes/financeControl.ts` **(new)**.
-**P8-05 Fixed assets (gated, D-21, A1-§10E)** — only after OQ-14; capitalisation, depreciation, disposal.
-**P8-06 Inventory valuation/variance (gated, D-20)** — only after OQ-15.
+**P8-05 Fixed assets (D-21, A1-§10E)** — BUILT 2026-12-23 (was gated by OQ-14; the owner lifted the gate on 2026-12-22). Capitalisation, depreciation, disposal. Policy defaults await an accountant (DECISIONS-P9.md I-715).
+**P8-06 Inventory valuation/variance (D-20)** — BUILT 2026-12-23 (was gated by OQ-15; lifted 2026-12-22). Costing default weighted average (DECISIONS-P9.md I-733).
 
 ### Phase P9 — Historical repair and go-live (see §5)
 
