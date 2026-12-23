@@ -307,6 +307,12 @@ export type Permission =
   | 'finance.viewReports'                  // View and export finance reports
   | 'finance.runHistoricalRepair'          // Scan and dry-run historical repairs
   | 'finance.approveHistoricalRepair'      // Approve historical repairs
+  | 'finance.viewFixedAssets'              // [P8-05] See the fixed-asset register, depreciation runs and the policy
+  | 'finance.manageFixedAssets'            // [P8-05] Propose a policy, request a capitalisation or disposal, post depreciation
+  | 'finance.approveFixedAssets'           // [P8-05] Approve a policy, a capitalisation or a disposal; reverse a depreciation run
+  | 'finance.viewInventoryValuation'       // [P8-06] See stock value, the costing policy and goods received not invoiced
+  | 'finance.manageInventoryValuation'     // [P8-06] Propose a costing policy, post an opening valuation, write stock off
+  | 'finance.approveInventoryValuation'    // [P8-06] Approve a costing policy
 
   // ── LIBRARY ──────────────────────────────────────────
   | 'library.viewCatalog'            // Search / browse the physical book catalog
@@ -578,6 +584,8 @@ export const ROLE_PERMISSIONS: Readonly<Record<UserRole, ReadonlySet<Permission>
     'finance.viewSystemLogs',
     'finance.viewAuditTrail',        // [P1-10] read-only
     'finance.viewControlCentre',     // [P1-10] technical health only: cannot resolve, approve, post or pay
+    'finance.viewFixedAssets',       // [P8-05] view only
+    'finance.viewInventoryValuation', // [P8-06] view only
 
     // Library — storage management only (no business logic)
     'library.manageStorage',
@@ -793,6 +801,10 @@ export const ROLE_PERMISSIONS: Readonly<Record<UserRole, ReadonlySet<Permission>
     'finance.closePeriod',
     'finance.reopenPeriod',
     'finance.viewControlCentre',
+    'finance.viewFixedAssets',
+    'finance.approveFixedAssets',
+    'finance.viewInventoryValuation',
+    'finance.approveInventoryValuation',
     'finance.resolveExceptions',
     'finance.viewAuditTrail',
     'finance.reversePayment',
@@ -994,6 +1006,10 @@ export const ROLE_PERMISSIONS: Readonly<Record<UserRole, ReadonlySet<Permission>
     'finance.postManualJournal',
     'finance.prepareOpeningBalance',
     'finance.viewControlCentre',
+    'finance.viewFixedAssets',
+    'finance.manageFixedAssets',
+    'finance.viewInventoryValuation',
+    'finance.manageInventoryValuation',
     'finance.resolveExceptions',
     'finance.viewAuditTrail',
     'finance.reversePayment',
@@ -1819,6 +1835,14 @@ export const FINANCE_GATES = {
   // [P9-01] Historical repair. Finance scans (dry run only) and High Rank approves later; both may read the reports. Admin has no part.
   'repair.view':           { permissions: ['finance.runHistoricalRepair', 'finance.approveHistoricalRepair'], before: roles('high_rank', 'finance') },
   'repair.scan':           { permissions: ['finance.runHistoricalRepair'], before: roles('finance') },
+  // [P8-05] Fixed assets: Finance proposes and requests, High Rank approves; Admin may look.
+  'fixedAsset.view':       { permissions: ['finance.viewFixedAssets'], before: roles('admin', 'high_rank', 'finance') },
+  'fixedAsset.manage':     { permissions: ['finance.manageFixedAssets'], before: roles('finance') },
+  'fixedAsset.approve':    { permissions: ['finance.approveFixedAssets'], before: roles('high_rank') },
+  // [P8-06] Inventory valuation, the same split.
+  'stockValue.view':       { permissions: ['finance.viewInventoryValuation'], before: roles('admin', 'high_rank', 'finance') },
+  'stockValue.manage':     { permissions: ['finance.manageInventoryValuation'], before: roles('finance') },
+  'stockValue.approve':    { permissions: ['finance.approveInventoryValuation'], before: roles('high_rank') },
   // [P8-04] The financial audit trail (Admin may look, High Rank may look; nobody edits it).
   'auditTrail.view':       { permissions: ['finance.viewAuditTrail'], before: roles('admin', 'high_rank') },
   // [P8-03] Closing a month, and reopening it. Only High Rank holds these (Part 4 §12.2; SM-19).

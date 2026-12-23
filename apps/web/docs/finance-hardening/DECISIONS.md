@@ -49,7 +49,7 @@ Last reviewed: 2026-12-06 (P2-07 code done; OQ-01 to OQ-18 answered; I-07 to I-0
 ## 2. Open questions (OQ-xx)
 
 All 18 were answered by the owner on 2026-12-06 (Status column). Every answer kept the default except OQ-04 (September, not January).
-OQ-14 and OQ-15 are answered "no policy yet" and stay open for an accountant's policy. The question wording is unchanged.
+OQ-14 and OQ-15 were answered "no policy yet" (2026-12-06). On 2026-12-22 the owner asked for P8-05 and P8-06 to be built and not gated: they are built with the policy as editable data and labelled implementer defaults (DECISIONS-P9.md, I-715 to I-741). The question wording is unchanged and an accountant should still answer it.
 
 | ID | Question | Needed before | Default if unanswered | Status |
 |---|---|---|---|---|

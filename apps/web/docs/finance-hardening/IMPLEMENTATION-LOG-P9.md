@@ -2,7 +2,7 @@
 
 Branch `finance-hardening/p9-historical-repair`, from `main` at `973ae20` (P8 merged). Decisions: `DECISIONS-P9.md` (I-700 onward). Merge notes: `runbooks/backup-and-freeze.md` §2i. Freeze rules: same file, §4.
 
-Status: P9-01 done. P9-02 to P9-06 not started.
+Status: P9-01 done. P9-02 to P9-06 not started. P8-05 and P8-06 built (see the last section; they were gated, and the owner asked on 2026-12-22 for them to be built).
 
 ## P9-01 Scan engine and Repair console (dry run only)
 
@@ -15,8 +15,25 @@ Status: P9-01 done. P9-02 to P9-06 not started.
 - Type-check clean across the app. In this environment the Prisma client was generated with placeholder engine files, which is enough for types and for the mocked unit tests but cannot query a database.
 - Two tests in `routeContract.test.ts` fail the same way on `main` (`PATCH /api/students/me/registration` and a `PUT` verb on the gateway). They are not caused by P9-01 and are left alone.
 
+## P8-05 Fixed assets and P8-06 Inventory valuation (branch `finance-hardening/p8-05-06-assets-inventory`, stacked on the P9-01 commit)
+
+Decisions I-715 to I-741 in this folder's `DECISIONS-P9.md`. Merge notes: `runbooks/backup-and-freeze.md` §2j. **Merge P9-01 first.**
+
+- Migrations (three, in order, each additive): `20270113000000_financial_source_assets_inventory` (three new source types, alone in its own migration because an enum value must exist before code uses it), `20270113010000_fixed_assets` (accounts 1400, 1410, 4950, 4960, 5500, 5510; mapping keys; policy, register, disposal, run and line tables; delete guard), `20270113020000_inventory_valuation` (accounts 1210, 2400, 5310, 5930; mapping keys; policy, valuation entry and accrual tables; append-only guard).
+- Fixed assets: policy as data with a labelled default, register, capitalisation by hand, disposal, monthly depreciation with preview, post and reverse. Assets the school buys are capitalised when their supplier invoice is approved (`procurementPostingService`), which replaces the refusal of I-239.
+- Inventory valuation: receipts, issues, write-offs and stock-take losses are valued at cost inside the same transaction as the movement; goods received not invoiced is cleared by the supplier invoice; an opening valuation for stock that has none; the stock report is compared with account 1210. Runs only while `finance.v2.expenses` is ON.
+- API: `/finance-assets` (17 routes) and `/finance-stock-value` (9 routes), gates `fixedAsset.*` and `stockValue.*`. Screens: Accounting, Fixed assets (register, waiting for approval, depreciation, policy) and Accounting, Stock value.
+- Behaviour changes to existing code: supplier-invoice approval now splits the debit side (I-723 to I-727); `issueStock`, `adjustStock` and goods receipt value their movement (I-737); a stock-take write-off now reduces stock (I-738); the control-account report has four more ties (I-739).
+- Tests, all passing: `depreciationMath` (18), `inventoryCosting`, `fixedAssetService` (17), `depreciationService` (16), `procurementPostingService` (12), `inventoryValuationService` (14), `financeAssetsRoutes` (35), `FixedAssetsTab` and `StockValueTab` (20). `fixedAssetsAndStock.itest.ts` is written and **not run** (needs the Prisma engine, as above).
+- Type-check clean; ESLint clean on every file added or changed. `endpoint-inventory.md` and `role-resource-matrix.md` regenerated.
+- Not changed: the same two `routeContract` failures and seven services-suite failures that fail identically on `main`.
+- The screens have not been looked at in a browser.
+
+**What the school must still decide (nothing here is an accountant's ruling):** the capitalisation threshold (MWK 100,000), the life and residual of each category, straight line against reducing balance, and weighted average against first in, first out. All are rows the school edits on screen; the screen says they are unconfirmed until revision 2 replaces them.
+
 ## Left for the owner
 
+0. For P8-05 and P8-06: run `fixedAssetsAndStock.itest.ts` on a Neon branch, do the rolled-back migration trial for all three new migrations, and have the accountant confirm the policy defaults (runbook §2j).
 1. Run `repairScan.itest.ts` on a Neon branch (command in the file header). Expect every rule to run; if one is reported failed, its error names the column to fix.
 2. Do the rolled-back trial of the migration (runbook §2) before merging.
 3. After the merge, Finance runs a first scan on a copy of production data and reads it with High Rank. Nothing is changed by that.

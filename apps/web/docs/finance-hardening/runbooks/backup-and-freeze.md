@@ -268,6 +268,24 @@ Because a kept report cannot be deleted, a scan run by mistake stays on the list
 
 After the merge: `_prisma_migrations` shows it with `finished_at` set; `SELECT count(*) FROM repair_scan_reports` is 0 until the first scan.
 
+## 2j. Merging P8-05 and P8-06 (three migrations: `20270113000000`, `20270113010000`, `20270113020000`)
+
+Merge P9-01 (§2i) first: this branch is built on top of it. All three are additive and safe to run twice. They add accounts 1400, 1410, 4950, 4960, 5500, 5510, 1210, 2400, 5310 and 5930 and their mapping keys, new tables for the fixed-asset policy, register, disposals, depreciation runs, the inventory costing policy, valuation entries and goods-received-not-invoiced lines, a delete guard on the fixed-asset tables and an append-only guard on valuation entries. The first migration adds three values to `FinancialSourceType` and is deliberately alone; do not combine it with the others. No existing row is changed.
+
+Before the merge: the rolled-back trial (§2) on a Neon branch for **all three**, and `fixedAssetsAndStock.itest.ts` passed on the test branch (written, never run). Then `SELECT revision, label, status FROM fixed_asset_policies` and the same for `inventory_policies` must each show one ACTIVE default row.
+
+Switching on: there is no new switch. Fixed assets work as soon as the code is live. **Stock valuation only runs while `finance.v2.expenses` is ON** and does nothing while it is off.
+
+Before relying on either:
+1. **The accountant confirms the defaults** (Fixed assets, Policy; Stock value, Costing policy). Finance proposes a revision; High Rank approves it. Until then both screens say the figures are not confirmed.
+2. **Existing assets** are put on the register by Finance (Fixed assets, Register, "Put an asset the school already has on the register"), approved by High Rank. Depreciation does not start for an asset until it is approved.
+3. **Opening stock** is valued by High Rank (Stock value, Opening valuation). Take a Neon branch named `pre-P8-06-<date>` first (§4); this posts to equity.
+4. **First depreciation run:** preview the month, read it with the accountant, then post. Months are posted in order.
+
+Because the supplier-invoice approval now splits its debit side, check the first few invoices after the merge: an invoice for an asset above the threshold should show Dr 1400 on its journal entry, and an invoice for received stock should show Dr 2400.
+
+After the merge: `_prisma_migrations` shows all three with `finished_at` set; `SELECT count(*) FROM fixed_asset_records` and `... FROM inventory_valuation_entries` are 0 until the first approval.
+
 ## 3. Rolling a migration back
 
 Because migrations are additive, the first response to a problem is **to switch the module's flag off**

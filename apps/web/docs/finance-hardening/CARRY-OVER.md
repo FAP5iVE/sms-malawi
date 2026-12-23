@@ -227,7 +227,7 @@ Possible. Part 6 §2: P3 depends on P2, and P4 depends on P2 only. Conditions:
 
 ## 12. What P8 leaves for later
 
-- P8-05 fixed assets and P8-06 inventory valuation wait for the owner's answers to OQ-14 and OQ-15.
+- P8-05 fixed assets and P8-06 inventory valuation were gated here. They are now built (see §14) on the owner's instruction of 2026-12-22.
 - The High Rank override for a soft-closed month is built into `postEntry`, but no caller passes it. It needs the manual journal approval and reversal service, which does not exist yet.
 - The close checklist names the screen to go to but is not a link.
 - Not written: integrity rules INV-04, 13, 15, 16, 17, 18, 21, 22, 23, 25 and 30 (see I-615).
@@ -239,3 +239,13 @@ Possible. Part 6 §2: P3 depends on P2, and P4 depends on P2 only. Conditions:
 
 - P9-02 to P9-06 are not started: Class A backfills, Class B adjusting entries, the accrual cutover, the legacy `1000` reclassification, and the final verification and flag flips. Read `DECISIONS-P9.md` (I-711) for what the scan deliberately does not prove yet.
 - `repairScan.itest.ts` has not run, and the Repair screen has not been looked at in a browser.
+
+## 14. What P8-05 and P8-06 leave for later
+
+- The policy defaults (MWK 100,000 threshold, the lives, 10% kept for vehicles, straight line, weighted average) are the builders' starting values. An accountant has to confirm or replace them (runbook §2j).
+- A goods-received accrual for **fixed assets** (A1-GL-13) is still not built: an asset is capitalised when its supplier invoice is approved, not when it is delivered.
+- Tax and freight are not added to the cost of an asset or of stock; price differences stay in expense (I-724, I-726). VAT is not modelled.
+- Stock that was on the shelves before valuation began has no value until High Rank posts an opening valuation. Until then the stock report says its total is understated.
+- A stock-take write-off now reduces stock (I-738). Anyone who relied on the old behaviour (it did not) should be told.
+- `fixedAssetsAndStock.itest.ts` has not run, and neither new screen has been looked at in a browser.
+- No scheduled depreciation: a person posts each month.

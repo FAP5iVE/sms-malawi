@@ -85,8 +85,9 @@ export function isRegistryCode(code: string): boolean {
 
 // ─────────────────────────────────────────────────────────
 //  THE CHART  (Part 3 §5.1)
-//  Existing accounts keep the name they already have. Codes for features the plan gates (1400, 1410, 5500, 5930: fixed
-//  assets, inventory valuation) are not seeded until their phase.
+//  Existing accounts keep the name they already have. The codes the plan held back (1400, 1410, 5500, 5930: fixed assets,
+//  inventory valuation) are seeded by P8-05 (migration 20270113010000) and P8-06 (migration 20270113020000), which come
+//  last in this list in the same order as in those migrations.
 // ─────────────────────────────────────────────────────────
 
 export interface ChartAccountSeed {
@@ -153,6 +154,18 @@ export const CHART_OF_ACCOUNTS_V2: readonly ChartAccountSeed[] = [
   { code: '5910', name: 'Bad Debts & Write-offs', type: 'EXPENSE', category: 'Operating Expense', statementSection: 'OPERATING_EXPENSE', isSystem: true },
   { code: '5920', name: 'Asset Advance Write-offs', type: 'EXPENSE', category: 'Operating Expense', statementSection: 'OPERATING_EXPENSE', isSystem: true },
   { code: '5990', name: 'Reconciliation Differences', type: 'EXPENSE', category: 'Other Expense', statementSection: 'OTHER_EXPENSE', isSystem: true },
+  // [P8-05] Fixed assets (migration 20270113010000)
+  { code: '1400', name: 'Fixed Assets at Cost', type: 'ASSET', category: 'Non-Current Assets', statementSection: 'NON_CURRENT_ASSET', isSystem: true },
+  { code: '1410', name: 'Accumulated Depreciation', type: 'ASSET', category: 'Non-Current Assets', statementSection: 'NON_CURRENT_ASSET', isSystem: true },
+  { code: '4950', name: 'Gain on Disposal of Assets', type: 'REVENUE', category: 'Other Revenue', statementSection: 'OTHER_REVENUE', isSystem: true },
+  { code: '4960', name: 'Donated Assets', type: 'REVENUE', category: 'Other Revenue', statementSection: 'OTHER_REVENUE', isSystem: true },
+  { code: '5500', name: 'Depreciation Expense', type: 'EXPENSE', category: 'Operating Expense', statementSection: 'OPERATING_EXPENSE', isSystem: true },
+  { code: '5510', name: 'Loss on Disposal of Assets', type: 'EXPENSE', category: 'Other Expense', statementSection: 'OTHER_EXPENSE', isSystem: true },
+  // [P8-06] Inventory valuation (migration 20270113020000)
+  { code: '1210', name: 'Stores Inventory', type: 'ASSET', category: 'Current Assets', statementSection: 'CURRENT_ASSET', isSystem: true },
+  { code: '2400', name: 'Goods Received Not Invoiced', type: 'LIABILITY', category: 'Current Liabilities', statementSection: 'CURRENT_LIABILITY', isSystem: true },
+  { code: '5310', name: 'Inventory Consumed', type: 'EXPENSE', category: 'Operating Expense', statementSection: 'OPERATING_EXPENSE', isSystem: true },
+  { code: '5930', name: 'Inventory Losses', type: 'EXPENSE', category: 'Operating Expense', statementSection: 'OPERATING_EXPENSE', isSystem: true },
 ]
 
 // ─────────────────────────────────────────────────────────
@@ -230,6 +243,18 @@ export const ACCOUNT_MAPPING_RULES = {
   'EXPENSE.CATEGORY.LIBRARY':       { label: 'Library expense',       type: 'EXPENSE', defaultCode: '5900' },
   'EXPENSE.CATEGORY.TRANSPORT':     { label: 'Transport expense',     type: 'EXPENSE', defaultCode: '5900' },
   'EXPENSE.CATEGORY.MISCELLANEOUS': { label: 'Miscellaneous expense', type: 'EXPENSE', defaultCode: '5900' },
+  // [P8-05] Fixed assets
+  'ASSET.FIXED_COST':             { label: 'Fixed assets at cost',          type: 'ASSET', defaultCode: '1400' },
+  'ASSET.ACCUM_DEPRECIATION':     { label: 'Accumulated depreciation',      type: 'ASSET', defaultCode: '1410' },
+  'REVENUE.ASSET_DISPOSAL_GAIN':  { label: 'Gain on disposal of assets',    type: 'REVENUE', sections: REVENUE_SECTIONS, defaultCode: '4950' },
+  'REVENUE.DONATED_ASSETS':       { label: 'Donated assets',                type: 'REVENUE', sections: REVENUE_SECTIONS, defaultCode: '4960' },
+  'EXPENSE.DEPRECIATION':         { label: 'Depreciation expense',          type: 'EXPENSE', defaultCode: '5500' },
+  'EXPENSE.ASSET_DISPOSAL_LOSS':  { label: 'Loss on disposal of assets',    type: 'EXPENSE', defaultCode: '5510' },
+  // [P8-06] Inventory valuation
+  'ASSET.INVENTORY':              { label: 'Stores inventory',              type: 'ASSET', defaultCode: '1210' },
+  'LIAB.GRNI':                    { label: 'Goods received not invoiced',   type: 'LIABILITY', defaultCode: '2400' },
+  'EXPENSE.INVENTORY_CONSUMED':   { label: 'Inventory consumed',            type: 'EXPENSE', defaultCode: '5310' },
+  'EXPENSE.INVENTORY_LOSS':       { label: 'Inventory losses and write-offs', type: 'EXPENSE', defaultCode: '5930' },
 } as const satisfies Record<string, MappingRule>
 
 export type AccountMappingKey = keyof typeof ACCOUNT_MAPPING_RULES

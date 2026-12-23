@@ -66,3 +66,7 @@ pnpm --filter web test:integration periodClose
 6. **Before the first close:** read the "Before the first close" list in the runbook §2h. The five payments with no ledger entry are repaired in P9; until then they may keep the earliest month from closing.
 
 Known and not from P8: 32 unit tests fail the same way on `main` (baseline); `hills:ratchets` fails as on `main`.
+
+## Update, 2026-12-23: P8-05 and P8-06 built
+
+The two gated steps were built after the owner lifted the gate on 2026-12-22. See `IMPLEMENTATION-LOG-P9.md` (last section) and `DECISIONS-P9.md` (I-715 to I-741). They supersede I-620 here and I-239 in P4.

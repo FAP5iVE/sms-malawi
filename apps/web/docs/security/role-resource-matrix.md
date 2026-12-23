@@ -20,7 +20,7 @@ Derived from `ROLE_PERMISSIONS` in `packages/shared/types/permissions.ts` — th
 | calendar | ● | ● | 3/6 | 3/6 | 3/6 | 3/6 | 4/6 | 1/6 | 1/6 |
 | class | 6/17 | 11/17 | 1/17 | 1/17 | 7/17 | 8/17 | 1/17 | 4/17 | 3/17 |
 | exam | 8/24 | 19/24 | · | · | 2/24 | 10/24 | · | 20/24 | 3/24 |
-| finance | 4/85 | 45/85 | 60/85 | 1/85 | · | · | 4/85 | · | 1/85 |
+| finance | 6/91 | 49/91 | 64/91 | 1/91 | · | · | 4/91 | · | 1/91 |
 | guardian | ● | ● | · | · | 3/8 | · | · | · | · |
 | hr | 8/27 | ● | 9/27 | 8/27 | 8/27 | 9/27 | ● | 9/27 | · |
 | inventory | 1/7 | 1/7 | ● | · | · | 1/7 | · | · | · |
@@ -214,10 +214,10 @@ Derived from `ROLE_PERMISSIONS` in `packages/shared/types/permissions.ts` — th
 | Operation | AD | HR | FI | LI | LR | AC | HM | EO | ST | Permissions |
 |---|:-:|:-:|:-:|:-:|:-:|:-:|:-:|:-:|:-:|---|
 | Read own | · | · | · | · | · | · | ● | · | ● | `viewOwnStatement` |
-| Read all | ◐ 4/18 | ◐ 17/18 | ◐ 17/18 | ◐ 1/18 | · | · | ◐ 1/18 | · | · | `viewAuditTrail`, `viewBudget`, `viewControlCentre`, `viewExpenses`, `viewFeeStructures`, `viewFinancialAccountDetails`, `viewFinancialAccounts`, `viewForecast`, `viewInstallmentPlans`, `viewInvoices`, `viewLedger`, `viewLibraryFines`, `viewPayments`, `viewPayrollRuns`, `viewReports`, `viewScholarships`, `viewSummary`, `viewSystemLogs` |
+| Read all | ◐ 6/20 | ◐ 19/20 | ◐ 19/20 | ◐ 1/20 | · | · | ◐ 1/20 | · | · | `viewAuditTrail`, `viewBudget`, `viewControlCentre`, `viewExpenses`, `viewFeeStructures`, `viewFinancialAccountDetails`, `viewFinancialAccounts`, `viewFixedAssets`, `viewForecast`, `viewInstallmentPlans`, `viewInventoryValuation`, `viewInvoices`, `viewLedger`, `viewLibraryFines`, `viewPayments`, `viewPayrollRuns`, `viewReports`, `viewScholarships`, `viewSummary`, `viewSystemLogs` |
 | Create | · | · | ● | · | · | · | ◐ 1/11 | · | · | `addInvoiceNote`, `applyCredit`, `bulkGenerateInvoices`, `createExpense`, `generateInvoice`, `generateReceipt`, `linkLoanToPayroll`, `receiveLibraryFine`, `recordExpensePayment`, `recordLoanRepayment`, `recordPayment` |
-| Update | · | ◐ 7/28 | ◐ 24/28 | · | · | · | ◐ 1/28 | · | · | `closePeriod`, `confirmDisbursement`, `disbursePayroll`, `editInvoice`, `importStatements`, `manageAccountMappings`, `manageBudget`, `manageBudgetCommitments`, `manageBudgetWindows`, `manageChartOfAccounts`, `manageFeeStructures`, `manageFinancialAccounts`, `manageInstallmentPlans`, `manageRefunds`, `manageSalaryStructure`, `manageScholarships`, `manageSponsors`, `manageStatutory`, `manageSupplierInvoices`, `manageTransfers`, `payRefund`, `postManualJournal`, `prepareOpeningBalance`, `reconcile`, `reopenPeriod`, `reverseJournal`, `reversePayment`, `writeOffLoan` |
-| Approve / release | · | ◐ 20/24 | ◐ 5/24 | · | · | · | · | · | · | `approveAccountMappings`, `approveAdvanceWriteOff`, `approveBudget`, `approveExpense`, `approveExpensePayment`, `approveFinancialAccounts`, `approveFineWaiver`, `approveHistoricalRepair`, `approveManualJournal`, `approveOpeningBalance`, `approvePayroll`, `approveReconciliation`, `approveRefund`, `approveReversal`, `approveRollback`, `approveScholarship`, `approveSupplierInvoices`, `approveTransfers`, `disburseLoan`, `lockPayroll`, `rejectExpense`, `resolveExceptions`, `runHistoricalRepair`, `runPayroll` |
+| Update | · | ◐ 7/30 | ◐ 26/30 | · | · | · | ◐ 1/30 | · | · | `closePeriod`, `confirmDisbursement`, `disbursePayroll`, `editInvoice`, `importStatements`, `manageAccountMappings`, `manageBudget`, `manageBudgetCommitments`, `manageBudgetWindows`, `manageChartOfAccounts`, `manageFeeStructures`, `manageFinancialAccounts`, `manageFixedAssets`, `manageInstallmentPlans`, `manageInventoryValuation`, `manageRefunds`, `manageSalaryStructure`, `manageScholarships`, `manageSponsors`, `manageStatutory`, `manageSupplierInvoices`, `manageTransfers`, `payRefund`, `postManualJournal`, `prepareOpeningBalance`, `reconcile`, `reopenPeriod`, `reverseJournal`, `reversePayment`, `writeOffLoan` |
+| Approve / release | · | ◐ 22/26 | ◐ 5/26 | · | · | · | · | · | · | `approveAccountMappings`, `approveAdvanceWriteOff`, `approveBudget`, `approveExpense`, `approveExpensePayment`, `approveFinancialAccounts`, `approveFineWaiver`, `approveFixedAssets`, `approveHistoricalRepair`, `approveInventoryValuation`, `approveManualJournal`, `approveOpeningBalance`, `approvePayroll`, `approveReconciliation`, `approveRefund`, `approveReversal`, `approveRollback`, `approveScholarship`, `approveSupplierInvoices`, `approveTransfers`, `disburseLoan`, `lockPayroll`, `rejectExpense`, `resolveExceptions`, `runHistoricalRepair`, `runPayroll` |
 | Delete / void | · | ◐ 1/3 | ● | · | · | · | · | · | · | `clearLibraryFine`, `rollbackPayroll`, `voidInvoice` |
 
 <details><summary>Who holds each permission</summary>
@@ -233,7 +233,9 @@ Derived from `ROLE_PERMISSIONS` in `packages/shared/types/permissions.ts` — th
 | `finance.approveExpensePayment` | Approve / release | `high_rank` |
 | `finance.approveFinancialAccounts` | Approve / release | `high_rank` |
 | `finance.approveFineWaiver` | Approve / release | `high_rank` |
+| `finance.approveFixedAssets` | Approve / release | `high_rank` |
 | `finance.approveHistoricalRepair` | Approve / release | `high_rank` |
+| `finance.approveInventoryValuation` | Approve / release | `high_rank` |
 | `finance.approveManualJournal` | Approve / release | `high_rank` |
 | `finance.approveOpeningBalance` | Approve / release | `high_rank` |
 | `finance.approvePayroll` | Approve / release | `high_rank` |
@@ -264,7 +266,9 @@ Derived from `ROLE_PERMISSIONS` in `packages/shared/types/permissions.ts` — th
 | `finance.manageChartOfAccounts` | Update | `finance` |
 | `finance.manageFeeStructures` | Update | `finance` |
 | `finance.manageFinancialAccounts` | Update | `finance` |
+| `finance.manageFixedAssets` | Update | `finance` |
 | `finance.manageInstallmentPlans` | Update | `finance` |
+| `finance.manageInventoryValuation` | Update | `finance` |
 | `finance.manageRefunds` | Update | `finance` |
 | `finance.manageSalaryStructure` | Update | `finance`, `hr` |
 | `finance.manageScholarships` | Update | `finance` |
@@ -295,8 +299,10 @@ Derived from `ROLE_PERMISSIONS` in `packages/shared/types/permissions.ts` — th
 | `finance.viewFeeStructures` | Read all | `high_rank`, `finance` |
 | `finance.viewFinancialAccountDetails` | Read all | `high_rank`, `finance` |
 | `finance.viewFinancialAccounts` | Read all | `high_rank`, `finance` |
+| `finance.viewFixedAssets` | Read all | `admin`, `high_rank`, `finance` |
 | `finance.viewForecast` | Read all | `high_rank`, `finance` |
 | `finance.viewInstallmentPlans` | Read all | `high_rank`, `finance` |
+| `finance.viewInventoryValuation` | Read all | `admin`, `high_rank`, `finance` |
 | `finance.viewInvoices` | Read all | `high_rank`, `finance` |
 | `finance.viewLedger` | Read all | `high_rank`, `finance` |
 | `finance.viewLibraryFines` | Read all | `high_rank`, `finance`, `library` |
