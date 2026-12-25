@@ -27,9 +27,9 @@ WHERE NOT EXISTS (SELECT 1 FROM "chart_of_accounts" c WHERE c."code" = v.code);
 
 -- ── 2. Posting-map keys (an ACTIVE mapping is never replaced here) ──────────────────────────────
 
-INSERT INTO "account_mappings" ("id", "key", "accountId", "status", "proposedByUid", "proposalReason", "decidedByUid", "decidedAt")
+INSERT INTO "account_mappings" ("id", "key", "accountId", "status", "proposedByUid", "proposalReason", "decidedByUid", "decidedAt", "updatedAt")
 SELECT 'map_' || replace(gen_random_uuid()::text, '-', ''), m.key, c."id", 'ACTIVE'::"AccountMappingStatus", 'system',
-       'Initial mapping: the account this posting always uses', 'system', CURRENT_TIMESTAMP
+       'Initial mapping: the account this posting always uses', 'system', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP
 FROM (VALUES
   ('ASSET.FIXED_COST', '1400'),
   ('ASSET.ACCUM_DEPRECIATION', '1410'),
