@@ -24,6 +24,7 @@ import { prisma } from '@/lib/prisma'
 import * as budgetService from '@/server/services/budgetService'
 import * as budgetWindowService from '@/server/services/budgetWindowService'
 import type { BudgetChargeResult, ExpenseAllocationInput } from '@/server/services/budgetService'
+import { planInvoiceSplit } from '@/server/services/procurementPostingService'
 import * as financialRegister from '@/server/services/financialRegisterService'
 import * as auditService from '@/server/services/auditService'
 import { assertNotSelfReview } from '@/server/lib/selfReview'
@@ -167,6 +168,8 @@ export async function approveExpense(
       if (gt(approved.amount, ZERO)) {
         const amount = toNumber(approved.amount)
         const accounts = createMappingResolver(tx)
+        const expenseCode = await accounts.code(expenseKeyForCategory(approved.category))
+        const split = await planInvoiceSplit(tx, approved, expenseCode, now)
         const registered = await financialRegister.recordAndPost(
           tx,
           {
@@ -188,11 +191,8 @@ export async function approveExpense(
             reference: `EXP-${id.slice(-8).toUpperCase()}`,
             description: `Expense approved — ${approved.description} (${approved.category})`,
             lines: [
-              {
-                accountCode: await accounts.code(expenseKeyForCategory(approved.category)),
-                debit: amount,
-                description: approved.description,
-              },
+              // [P8-05/06] A supplier invoice for assets or valued stock splits its debit side; nothing else changes.
+              ...(split ? split.debits : [{ accountCode: expenseCode, debit: amount, description: approved.description }]),
               paidNow
                 ? { accountCode: await accounts.code('ASSET.LEGACY_CASH'), credit: amount, description: 'Cash paid for expense' }
                 : { accountCode: await accounts.code('LIAB.AP'), credit: amount, description: `Owed — ${approved.description}` },
@@ -200,6 +200,7 @@ export async function approveExpense(
           },
         )
         registerId = registered.transactionId
+        if (split) await split.commit(registered.transactionId, actorUid)
       }
 
       // The override is the reason this approval was allowed: it is recorded with the approval or not at all.

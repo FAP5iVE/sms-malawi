@@ -40,6 +40,7 @@
  */
 import 'server-only'
 import { prisma } from '@/lib/prisma'
+import * as inventoryValuationService from '@/server/services/inventoryValuationService'
 import * as auditService from '@/server/services/auditService'
 import * as budgetWindowService from '@/server/services/budgetWindowService'
 import { isFinanceV2 } from '@/server/services/settingsService'
@@ -1200,7 +1201,7 @@ export async function createGoodsReceipt(
               create: { itemCode, name: poLine.description, unitOfMeasure: poLine.unitOfMeasure },
               update: {},
             })
-            await tx.inventoryTransaction.create({
+            const stockMovement = await tx.inventoryTransaction.create({
               data: {
                 inventoryItemId: item.id,
                 transactionType: 'RECEIPT',
@@ -1210,6 +1211,13 @@ export async function createGoodsReceipt(
                 referenceId: grLine.id,
                 performedByUid: actorUid,
               },
+            })
+            // [P8-06] Valued stock: Dr stores inventory / Cr goods received not invoiced, in the same transaction as the receipt.
+            // Does nothing while finance.v2.expenses is off or the item is outside the costing policy.
+            await inventoryValuationService.valueReceipt(tx, {
+              itemId: item.id, quantity: grLine.quantityAccepted, unitPrice: poLine.unitPrice,
+              inventoryTransactionId: stockMovement.id, goodsReceiptLineId: grLine.id,
+              actorUid, actorRole, occurredAt: created.receivedAt,
             })
           }
           // SERVICE / DIRECT_EXPENSE: no physical effect.

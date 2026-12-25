@@ -158,7 +158,9 @@ describe('controlAccountReport', () => {
 
   it('covers every control account the specification lists for INV-09 that has stored fields', () => {
     expect(CONTROL_TIES.map((t) => t.code)).toEqual(
-      ['1100', '1110', '1120', '1150', '1160', '2000', '2100', '2110', '2120', '2121', '2130', '2200', '2210', '2250'])
+      ['1100', '1110', '1120', '1150', '1160', '2000', '2100', '2110', '2120', '2121', '2130', '2200', '2210', '2250',
+        // P8-05 and P8-06: fixed assets (cost, accumulated depreciation), stock, goods received not invoiced
+        '1400', '1410', '1210', '2400'])
     expect(CONTROL_TIES.filter((t) => t.key === null).map((t) => t.code)).toEqual(['1150', '2100', '2210'])
   })
 })

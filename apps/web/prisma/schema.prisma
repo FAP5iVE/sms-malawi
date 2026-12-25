@@ -1588,6 +1588,7 @@ model FinancialPeriod {
 
   entries        JournalEntry[]
   balances       AccountPeriodBalance[]
+  depreciationRuns DepreciationRun[]
 
   @@index([fiscalYear])
   @@map("financial_periods")
@@ -1639,6 +1640,9 @@ enum FinancialSourceType {
   ACCOUNT_TRANSFER // [P7-01]
   RECONCILIATION   // [P7-02]
   CASH_COUNT // [P7-04]
+  FIXED_ASSET // [P8-05]
+  DEPRECIATION_RUN // [P8-05]
+  STOCK_MOVEMENT // [P8-06]
 }
 
 enum PartyType {
@@ -1935,6 +1939,209 @@ model PostingException {
   @@index([status, severity])
   @@index([sourceType, sourceId])
   @@map("posting_exceptions")
+}
+
+/// [P9-01] The report of one historical-repair scan (plan Part 6 §5.4). Written once; the database refuses any change or
+/// delete (migration 20270112000000, trigger repair_scan_reports_guard). `reportHash` is SHA-256 of the report with its
+/// keys in sorted order, so a reader can show the report has not been altered.
+model RepairScanReport {
+  id           String   @id @default(cuid())
+  scanNumber   Int      @unique @default(autoincrement())
+  rulesVersion Int
+  createdByUid String
+  createdAt    DateTime @default(now())
+  totals       Json
+  report       Json
+  reportHash   String
+
+  @@index([createdAt])
+  @@map("repair_scan_reports")
+}
+
+// ─────────────────────────────────────────────────────────────────────────────────────────────────
+// [P8-05] Fixed assets (migration 20270113010000). The policy is data: Finance proposes, High Rank approves.
+// Statuses are text with CHECK constraints in the database; the allowed values are in packages/shared/types/finance-assets.ts.
+// ─────────────────────────────────────────────────────────────────────────────────────────────────
+
+model FixedAssetPolicy {
+  id                      String    @id @default(cuid())
+  revision                Int       @unique @default(autoincrement())
+  label                   String
+  status                  String
+  capitalisationThreshold Decimal   @db.Decimal(14, 2)
+  rules                   Json
+  reason                  String?
+  proposedByUid           String
+  proposedAt              DateTime  @default(now())
+  decidedByUid            String?
+  decidedAt               DateTime?
+  decisionNote            String?
+
+  records FixedAssetRecord[]
+
+  @@map("fixed_asset_policies")
+}
+
+model FixedAssetRecord {
+  id                      String    @id @default(cuid())
+  assetId                 String    @unique
+  policyId                String
+  policyRevision          Int
+  category                String
+  method                  String
+  usefulLifeMonths        Int
+  annualRatePercent       Decimal?  @db.Decimal(7, 4)
+  cost                    Decimal   @db.Decimal(14, 2)
+  residualValue           Decimal   @default(0) @db.Decimal(14, 2)
+  openingAccumulated      Decimal   @default(0) @db.Decimal(14, 2)
+  accumulatedDepreciation Decimal   @default(0) @db.Decimal(14, 2)
+  capitalisedAt           DateTime  @db.Date
+  depreciateFrom          DateTime  @db.Date
+  status                  String
+  kind                    String
+  supplierInvoiceId       String?
+  financialTransactionId  String?
+  requestedByUid          String
+  requestedAt             DateTime  @default(now())
+  decidedByUid            String?
+  decidedAt               DateTime?
+  decisionNote            String?
+  createdAt               DateTime  @default(now())
+  updatedAt               DateTime  @default(now()) @updatedAt
+
+  asset     Asset                  @relation(fields: [assetId], references: [id])
+  policy    FixedAssetPolicy       @relation(fields: [policyId], references: [id])
+  disposals FixedAssetDisposal[]
+  lines     DepreciationLine[]
+
+  @@index([status])
+  @@index([supplierInvoiceId])
+  @@map("fixed_asset_records")
+}
+
+model FixedAssetDisposal {
+  id                     String    @id @default(cuid())
+  recordId               String
+  kind                   String
+  disposalDate           DateTime  @db.Date
+  proceeds               Decimal   @default(0) @db.Decimal(14, 2)
+  financialAccountId     String?
+  reason                 String
+  status                 String
+  carryingAmount         Decimal?  @db.Decimal(14, 2)
+  gainLoss               Decimal?  @db.Decimal(14, 2)
+  financialTransactionId String?
+  requestedByUid         String
+  requestedAt            DateTime  @default(now())
+  decidedByUid           String?
+  decidedAt              DateTime?
+  decisionNote           String?
+
+  record FixedAssetRecord @relation(fields: [recordId], references: [id])
+
+  @@index([status])
+  @@map("fixed_asset_disposals")
+}
+
+model DepreciationRun {
+  id                     String    @id @default(cuid())
+  runNumber              Int       @unique @default(autoincrement())
+  periodId               String
+  periodEnd              DateTime  @db.Date
+  status                 String
+  assetCount             Int
+  totalAmount            Decimal   @db.Decimal(14, 2)
+  policyRevision         Int
+  financialTransactionId String?
+  postedByUid            String
+  postedAt               DateTime  @default(now())
+  reversedByUid          String?
+  reversedAt             DateTime?
+  reversalReason         String?
+  reversalTransactionId  String?
+
+  period FinancialPeriod     @relation(fields: [periodId], references: [id])
+  lines  DepreciationLine[]
+
+  @@map("depreciation_runs")
+}
+
+model DepreciationLine {
+  id                 String  @id @default(cuid())
+  runId              String
+  recordId           String
+  amount             Decimal @db.Decimal(14, 2)
+  openingAccumulated Decimal @db.Decimal(14, 2)
+  closingAccumulated Decimal @db.Decimal(14, 2)
+
+  run    DepreciationRun  @relation(fields: [runId], references: [id])
+  record FixedAssetRecord @relation(fields: [recordId], references: [id])
+
+  @@unique([runId, recordId])
+  @@index([recordId])
+  @@map("depreciation_lines")
+}
+
+// ─────────────────────────────────────────────────────────────────────────────────────────────────
+// [P8-06] Inventory valuation (migration 20270113020000). Quantities stay derived from InventoryTransaction;
+// the valuation entries are a second, append-only record of what each movement was worth.
+// ─────────────────────────────────────────────────────────────────────────────────────────────────
+
+model InventoryPolicy {
+  id            String    @id @default(cuid())
+  revision      Int       @unique @default(autoincrement())
+  label         String
+  status        String
+  method        String
+  scope         String
+  categories    Json      @default("[]")
+  reason        String?
+  proposedByUid String
+  proposedAt    DateTime  @default(now())
+  decidedByUid  String?
+  decidedAt     DateTime?
+  decisionNote  String?
+
+  @@map("inventory_policies")
+}
+
+model InventoryValuationEntry {
+  id                     String   @id @default(cuid())
+  seq                    Int      @unique @default(autoincrement())
+  itemId                 String
+  kind                   String
+  quantity               Decimal  @db.Decimal(12, 2)
+  valueChange            Decimal  @db.Decimal(14, 2)
+  unitCost               Decimal  @db.Decimal(14, 4)
+  method                 String
+  policyRevision         Int
+  inventoryTransactionId String?
+  goodsReceiptLineId     String?
+  financialTransactionId String?
+  note                   String?
+  createdByUid           String
+  occurredAt             DateTime @default(now())
+
+  item      InventoryItem       @relation(fields: [itemId], references: [id])
+  grniLines InventoryGrniLine[]
+
+  @@index([itemId, seq])
+  @@map("inventory_valuation_entries")
+}
+
+model InventoryGrniLine {
+  id                 String    @id @default(cuid())
+  goodsReceiptLineId String    @unique
+  valuationEntryId   String
+  accruedAmount      Decimal   @db.Decimal(14, 2)
+  clearedAmount      Decimal   @default(0) @db.Decimal(14, 2)
+  supplierInvoiceId  String?
+  clearedAt          DateTime?
+  createdAt          DateTime  @default(now())
+
+  entry InventoryValuationEntry @relation(fields: [valuationEntryId], references: [id])
+
+  @@map("inventory_grni_lines")
 }
 
 /// Finance Hardening Plan P1-11: append-only, hash-chained record of every change to money (TRG-05).
@@ -3244,6 +3451,7 @@ model Asset {
   purchaseOrder    PurchaseOrder?       @relation(fields: [purchaseOrderId], references: [id])
   goodsReceiptLine GoodsReceiptLine?    @relation(fields: [goodsReceiptLineId], references: [id])
   stocktakeLines   StocktakeLine[]
+  fixedAssetRecord FixedAssetRecord?
 
   @@index([category])
   @@index([status])
@@ -3978,6 +4186,7 @@ model InventoryItem {
 
   transactions   InventoryTransaction[]
   stocktakeLines StocktakeLine[]
+  valuationEntries InventoryValuationEntry[]
 
   @@map("inventory_items")
 }

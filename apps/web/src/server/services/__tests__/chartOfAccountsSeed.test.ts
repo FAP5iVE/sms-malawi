@@ -44,9 +44,13 @@ describe('the chart as data', () => {
   })
 })
 
+// P8-05 and P8-06 add accounts and keys in their own migrations, appended after the originals in the same order as the constants.
+const CHART_ROW = /^\s+\('(\d{4})', '((?:[^']|'')*)', '(\w+)', '([^']*)', '(\w+)', (true|false)\),?$/gm
+const ADDED_MIGRATIONS = ['20270113010000_fixed_assets', '20270113020000_inventory_valuation'] as const
+
 describe('the chart in the migration', () => {
   const sql = read('20261202090000_chart_of_accounts_v2')
-  const rows = [...sql.matchAll(/^\s+\('(\d{4})', '((?:[^']|'')*)', '(\w+)', '([^']*)', '(\w+)', (true|false)\),?$/gm)].map((m) => ({
+  const rows = [sql, ...ADDED_MIGRATIONS.map(read)].flatMap((text) => [...text.matchAll(CHART_ROW)]).map((m) => ({
     code: m[1]!, name: m[2]!.replace(/''/g, "'"), type: m[3]!, category: m[4]!, statementSection: m[5]!, isSystem: m[6] === 'true',
   }))
 
@@ -100,7 +104,8 @@ describe('the posting map as data', () => {
 
 describe('the posting map in the migration', () => {
   const sql = read('20261202100000_account_mappings')
-  const rows = [...sql.matchAll(/^\s+\('([A-Z_.]+)', '(\d{4})'\),?$/gm)].map((m) => ({ key: m[1]!, code: m[2]! }))
+  const MAPPING_ROW = /^\s+\('([A-Z_.]+)', '(\d{4})'\),?$/gm
+  const rows = [sql, ...ADDED_MIGRATIONS.map(read)].flatMap((text) => [...text.matchAll(MAPPING_ROW)]).map((m) => ({ key: m[1]!, code: m[2]! }))
 
   it('lists exactly the keys of the shared constant, each pointing at the same default account', () => {
     expect(rows).toEqual(ACCOUNT_MAPPING_KEYS.map((key) => ({ key, code: ACCOUNT_MAPPING_RULES[key].defaultCode })))

@@ -317,10 +317,10 @@ describe('approving an invoice creates the expense (C-03)', () => {
     expect(h.audit.mock.calls[0]![1]).toMatchObject({ reason: 'Supplier agreed a credit note' })
   })
 
-  it.each(['FIXED_ASSET', 'INVENTORY'])('an order with a %s line is refused: no costing policy yet (OQ-14, OQ-15)', async (classification) => {
+  it.each(['FIXED_ASSET', 'INVENTORY'])('an order with a %s line is approved like any other: the split happens when the expense is approved (P8-05/06)', async (classification) => {
     h.prisma.purchaseOrder.findUniqueOrThrow.mockResolvedValue({ id: 'po1', lines: [{ classification: 'CONSUMABLE' }, { classification }], purchaseRequisition: { budgetId: 'b1' } })
-    await expect(approveSupplierInvoice('i1', undefined, 'boss', 'high_rank')).rejects.toMatchObject({ code: 'NOT_CONFIGURED' })
-    expect(h.prisma.expense.create).not.toHaveBeenCalled()
+    await expect(approveSupplierInvoice('i1', undefined, 'boss', 'high_rank')).resolves.toMatchObject({ expenseId: 'e1' })
+    expect(h.prisma.expense.create).toHaveBeenCalledTimes(1)
   })
 
   it('only a MATCHED or DISPUTED invoice, and a lost claim creates nothing', async () => {
