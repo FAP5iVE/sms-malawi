@@ -18,12 +18,14 @@
 'use client'
 
 import { useState } from 'react'
+import Link from 'next/link'
 import { Activity, AlertTriangle, ScrollText, Bell, Video, GitBranch, MessageSquareWarning, Cloud } from 'lucide-react'
 import { RoleGuard } from '@/components/shared/RoleGuard'
 import { ModuleSurface } from '@/components/shared/ModuleSurface'
 import { ModuleTabs } from '@/components/shared/ModuleTabs'
 import type { TabItem } from '@/components/shared/ModuleTabs'
 import { usePermissions } from '@/hooks/usePermissions'
+import { useAuthStore } from '@/store/authStore'
 import { useMonitoringSummary } from '@/hooks/useMonitoring'
 import { MonitoringKpiStrip } from '@/components/monitoring/MonitoringKpiStrip'
 import { ErrorsOutagesPanel } from '@/components/monitoring/ErrorsOutagesPanel'
@@ -38,6 +40,8 @@ type Tab = 'errors' | 'logs' | 'alerts' | 'replays' | 'releases' | 'feedback' | 
 
 export default function MonitoringPage() {
   const { can } = usePermissions()
+  // Data checks are admin only (the same rule as the report it reads).
+  const isAdmin = useAuthStore((s) => s.role === 'admin' || s.superUser === true)
   const [tab, setTab] = useState<Tab>('errors')
   const { data: summary, isLoading: summaryLoading } = useMonitoringSummary()
 
@@ -70,6 +74,11 @@ export default function MonitoringPage() {
             <h1 className="font-heading text-2xl font-bold text-brand-navy">Monitoring</h1>
           </div>
           <p className="text-sm text-muted mt-0.5">Live system health, errors, and outages</p>
+          {isAdmin && (
+            <Link href="/monitoring/data-checks" className="app-action inline-flex min-h-11 items-center text-sm">
+              Open data checks
+            </Link>
+          )}
         </div>
 
         <ModuleSurface>

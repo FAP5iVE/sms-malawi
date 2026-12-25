@@ -323,6 +323,9 @@ export async function updateClass(
     await assertNotAlreadyClassTeacher(data.teacherId, data.academicYear ?? before.academicYear, id)
   }
 
+  // The edit form and an approved class.edit can archive too, so the same guard applies.
+  if (data.status === 'ARCHIVED' && before.status !== 'ARCHIVED') await assertNoPlacedStudents(id)
+
   const cls = await prisma.class.update({
     where: { id },
     data: {
@@ -359,8 +362,25 @@ export async function updateClass(
   return cls
 }
 
+/** SIS-1.3: archiving a class must not strand the students placed in it. */
+async function assertNoPlacedStudents(classId: string) {
+  const placed = await prisma.student.count({
+    where: { classId, status: { in: ['ACTIVE', 'AWAITING_MANEB_RESULTS'] } },
+  })
+  if (placed > 0) {
+    throw Object.assign(
+      new Error(
+        `${placed} ${placed === 1 ? 'student is' : 'students are'} still placed in this class. Move them to another class first.`,
+      ),
+      { status: 409 },
+    )
+  }
+}
+
 export async function archiveClass(id: string, actorUid: string, actorRole: UserRole) {
   const before = await prisma.class.findUniqueOrThrow({ where: { id }, select: { status: true } })
+
+  await assertNoPlacedStudents(id)
 
   const cls = await prisma.class.update({
     where: { id },

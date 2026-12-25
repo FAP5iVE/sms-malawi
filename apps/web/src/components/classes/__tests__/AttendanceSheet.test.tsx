@@ -21,16 +21,16 @@ import type { ReactNode } from 'react'
 // A PLAIN function stands in for apiFetch (not vi.fn): vitest's call-result
 // tracking re-reports a vi.fn()'s rejected promises as unhandled errors at test
 // teardown, which would fail these tests for reasons unrelated to the app.
-let fetchImpl: () => Promise<unknown> = () => Promise.resolve([])
+let fetchImpl: (path: string, init?: RequestInit) => Promise<unknown> = () => Promise.resolve([])
 let fetchCalls = 0
 
 vi.mock('@/lib/api-client', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@/lib/api-client')>()
   return {
     ...actual,
-    apiFetch: () => {
+    apiFetch: (path: string, init?: RequestInit) => {
       fetchCalls += 1
-      return fetchImpl()
+      return fetchImpl(path, init)
     },
   }
 })
@@ -94,3 +94,47 @@ describe('AttendanceSheet — read-only view', () => {
     expect(await screen.findByText(/no teacher assigned yet/i)).toBeInTheDocument()
   })
 })
+
+// Student 360 SIS-1.5 (parity rows 6A-12 and 6B-13).
+describe('AttendanceSheet — the class list changed while marking', () => {
+  it('keeps the refused marks, reloads the list, then saves them', async () => {
+    const posts: unknown[] = []
+    let refuse = true
+    fetchImpl = (_path, init) => {
+      if (init?.method !== 'POST') return Promise.resolve([])
+      posts.push(JSON.parse(String(init.body)))
+      return refuse ? Promise.reject(new ApiError('The class list changed. Reload to continue.', 409)) : Promise.resolve({})
+    }
+    wrap(<AttendanceSheet classId="c1" students={STUDENTS} />)
+
+    fireEvent.click(await screen.findByRole('button', { name: /mark all present/i }))
+    expect(await screen.findByRole('alert')).toHaveTextContent('The class list changed. Reload to continue.')
+
+    fireEvent.click(screen.getByRole('button', { name: 'Reload class list' }))
+    expect(await screen.findByText('2 marks are not saved yet.')).toBeInTheDocument()
+
+    refuse = false
+    fireEvent.click(screen.getByRole('button', { name: 'Save marks' }))
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'Save marks' })).not.toBeInTheDocument())
+    expect(posts).toHaveLength(2)
+    expect(posts[1]).toEqual(posts[0])
+  })
+
+  it('saving one student does not drop the other refused marks', async () => {
+    let refuse = true
+    fetchImpl = (_path, init) => {
+      if (init?.method !== 'POST') return Promise.resolve([])
+      return refuse ? Promise.reject(new ApiError('The class list changed. Reload to continue.', 409)) : Promise.resolve({})
+    }
+    wrap(<AttendanceSheet classId="c1" students={STUDENTS} />)
+
+    fireEvent.click(await screen.findByRole('button', { name: /mark all present/i }))
+    await screen.findByRole('button', { name: 'Reload class list' })
+    refuse = false
+    fireEvent.click(screen.getByRole('button', { name: 'Mark Chikondi Banda as Late' }))
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Reload class list' }))
+    expect(await screen.findByText('1 mark is not saved yet.')).toBeInTheDocument()
+  })
+})
+

@@ -39,6 +39,7 @@
 
 import { useState } from 'react'
 import { useExamAnalytics, useStudentClassStanding } from '@/hooks/useExams'
+import { isNotPublished } from '@/lib/resultPublication'
 import { useClasses } from '@/hooks/useClasses'
 import { Chart } from '@/components/shared/chart'
 import type { ChartDataPoint } from '@/components/shared/chart'
@@ -410,6 +411,7 @@ export function StudentAnalyticsPanel({ studentId, academicYear, term }: Student
   if (error) {
     const msg = (error as Error).message
     const isFeeGate = msg.includes('fee') || msg.includes('Outstanding')
+    const notPublished = isNotPublished(error)
     return (
       <div className="rounded-xl p-5 app-tint flex items-start gap-3">
         <AlertTriangle className={`w-5 h-5 mt-0.5 shrink-0 ${isFeeGate ? 'text-tone-coral' : 'text-muted'}`} aria-hidden />
@@ -420,7 +422,9 @@ export function StudentAnalyticsPanel({ studentId, academicYear, term }: Student
           <p className="text-sm text-muted mt-1">
             {isFeeGate
               ? 'Like your results, class analytics open once this term\'s fees are paid in full. Please visit the Finance office.'
-              : 'Please check back later.'}
+              : notPublished
+                ? 'Results for this term have not been published yet.'
+                : 'Please check back later.'}
           </p>
         </div>
       </div>

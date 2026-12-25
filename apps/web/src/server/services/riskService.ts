@@ -702,9 +702,11 @@ export function riskViewerFor(role: UserRole | undefined, superUser = false): Ri
   }
 }
 
+const isHiddenDomain = (d: RiskDomain, vis: RiskVisibility): boolean =>
+  (d === 'FEES' && !vis.fees) || (d === 'LIBRARY' && !vis.library) || (d === 'ATTENDANCE' && !vis.attendance)
+
 export function redactAssessment(a: RiskAssessment, vis: RiskVisibility): RiskAssessment {
-  const hidden = (d: RiskDomain) =>
-    (d === 'FEES' && !vis.fees) || (d === 'LIBRARY' && !vis.library) || (d === 'ATTENDANCE' && !vis.attendance)
+  const hidden = (d: RiskDomain) => isHiddenDomain(d, vis)
   if (vis.fees && vis.library && vis.attendance) return a   // nothing to hide
   return {
     ...a,
@@ -752,6 +754,8 @@ export interface HighRiskStudentSummary {
   riskLevel: RiskLevel
   riskScore: number
   topFactor: string | null
+  /** Which area `topFactor` describes, so it can be withheld from a viewer. */
+  topFactorDomain?: RiskDomain | null
   domains:   RiskDomain[]
 }
 
@@ -793,6 +797,7 @@ async function getOverview(period: RiskPeriod): Promise<Overview> {
         className: s.class?.name ?? null,
         riskLevel: a.riskLevel, riskScore: a.riskScore,
         topFactor: a.factors[0]?.detail ?? null,
+        topFactorDomain: a.factors[0]?.domain ?? null,
         domains: a.domains,
       })
     }
@@ -815,8 +820,14 @@ export async function getHighRiskStudents(
   limit = 6,
   /** Restrict to these classes (a teacher sees only classes they teach). Undefined = whole school. */
   classIds?: string[],
+  /** What the viewer may read; the factor text of a hidden area is replaced. */
+  visibility: RiskVisibility = FULL_RISK_VIEWER.visibility,
 ): Promise<HighRiskStudentSummary[]> {
   const { ranked } = await getOverview({ academicYear, term: academicTerm })
   const scoped = classIds ? ranked.filter((s) => s.classId && classIds.includes(s.classId)) : ranked
-  return scoped.slice(0, limit)
+  return scoped.slice(0, limit).map((s) => (
+    s.topFactorDomain && isHiddenDomain(s.topFactorDomain, visibility)
+      ? { ...s, topFactor: REDACTED_DETAIL[s.topFactorDomain] }
+      : s
+  ))
 }

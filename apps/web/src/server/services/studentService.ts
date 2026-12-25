@@ -242,8 +242,10 @@ export interface ApiStudentSummary {
   /** 0-100 composite from the unified engine (0 when not visible / not active). */
   riskScore:       number
   riskFactors:     riskService.RiskFactor[]
-  feeBalance:      number
-  currentBorrowings: number
+  /** Left out for a viewer without student.viewFeeStatus (SIS-1.2). */
+  feeBalance?:     number
+  /** Left out for a viewer without student.viewLibraryStatus (SIS-1.2). */
+  currentBorrowings?: number
   createdAt:       string
 }
 
@@ -760,6 +762,15 @@ export async function getById(
     createdAt:       row.createdAt.toISOString(),
     updatedAt:       row.updatedAt.toISOString(),
   }
+}
+
+/** "REG/2026/001 Chikondi Banda", for descriptions a person reads. Null when there is no such student. */
+export async function describeStudent(studentId: string): Promise<string | null> {
+  const row = await prisma.student.findUnique({
+    where:  { id: studentId },
+    select: { registrationNo: true, firstName: true, lastName: true },
+  })
+  return row ? `${row.registrationNo} ${row.firstName} ${row.lastName}` : null
 }
 
 /**
@@ -1525,7 +1536,7 @@ export async function createFromApplication(
   // The admit dialog only offers those, but the check lives here so no caller can place a
   // Form 1 applicant in a Form 3 stream or in an archived class.
   if (classId) {
-    const target = await prisma.class.findUnique({ where: { id: classId }, select: { form: true, status: true, name: true } })
+    const target = await prisma.class.findUnique({ where: { id: classId }, select: { form: true, status: true, name: true, academicYear: true } })
     if (!target) {
       throw Object.assign(new Error('That class does not exist.'), { status: 400 })
     }
@@ -1538,24 +1549,32 @@ export async function createFromApplication(
         { status: 400 },
       )
     }
+    // SIS-1.8: classes are per year; the student joins the year they applied for.
+    const applicationYear = app.academicYear ?? (await settingsService.get(SETTING_KEYS.CURRENT_ACADEMIC_YEAR))
+    if (target.academicYear !== applicationYear) {
+      throw Object.assign(
+        new Error(`${target.name} belongs to ${target.academicYear}, but this application is for ${applicationYear}.`),
+        { status: 400 },
+      )
+    }
   }
 
   // ── 2b. Data that rides along from the application.
-  // NRB number is unique on the student. It was typed by the applicant and no screen
-  // edits an application, so a clash must not block the admission: the student is
-  // created without it (staff can add the right one on the student record) and the
-  // audit entry says so.
-  let nrbNumber: string | null = blankToNull(app.nrbNumber)
-  let nrbSkipped = false
+  // SIS-1.8: an NRB number identifies one person. A match blocks the admission
+  // until someone has checked the record it already belongs to.
+  const nrbNumber = blankToNull(app.nrbNumber)
   if (nrbNumber) {
-    const clash = await prisma.student.findFirst({ where: { nrbNumber }, select: { registrationNo: true } })
+    const clash = await prisma.student.findFirst({
+      where:  { nrbNumber },
+      select: { registrationNo: true, firstName: true, lastName: true },
+    })
     if (clash) {
-      logger.warn(
-        { event: 'studentService.application_nrb_clash', applicationId, clashesWith: clash.registrationNo },
-        '[studentService] Application NRB number already belongs to another student - admitting without it'
+      throw Object.assign(
+        new Error(
+          `This NRB number already belongs to ${clash.registrationNo} ${clash.firstName} ${clash.lastName}. Check that student record before admitting this applicant.`,
+        ),
+        { status: 409 },
       )
-      nrbNumber  = null
-      nrbSkipped = true
     }
   }
   const supportNeedRows = parseApplicationSupportNeeds(app.supportNeeds)
@@ -1759,7 +1778,6 @@ export async function createFromApplication(
         firebaseCreated:Boolean(createLoginAccount),
         // Which application fields were carried across (values are never logged).
         nrbRecorded:         Boolean(nrbNumber),
-        nrbSkippedAsClash:   nrbSkipped,
         welfareCarriedOver:  hasWelfare,
         supportNeedsCarried: supportNeedRows.length,
       },

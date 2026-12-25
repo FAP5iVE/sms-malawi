@@ -47,6 +47,7 @@ import { type NextRequest, NextResponse } from 'next/server'
 import { getIdTokenFromRequest } from '@/lib/verifyAuth'
 import { canReadFile, streamFile } from '@/lib/storage'
 import { prisma } from '@/lib/prisma'
+import { isTermPublished } from '@/server/services/termPublication'
 import { canAccessAssignmentFile } from '@/server/services/assignmentService'
 import { isSuperUserClaim } from '@shared/constants/superUser'
 import { isInlineSafeMime } from '@shared/utils/assignment'
@@ -100,7 +101,7 @@ export async function GET(
       // two steps rather than a nested include.
       const tr = await prisma.termResult.findFirst({
         where: { reportCardKey: fileId },
-        select: { studentId: true },
+        select: { studentId: true, classId: true, academicYear: true, term: true },
       })
       if (tr) {
         const student = await prisma.student.findUnique({
@@ -108,6 +109,10 @@ export async function GET(
           select: { firebaseUid: true },
         })
         ownerUid = student?.firebaseUid ?? undefined
+        // SIS-1.9: a card generated earlier must not outlive the release for the learner.
+        if (role === 'student' && !(await isTermPublished(prisma, tr.classId, tr.academicYear, tr.term))) {
+          return NextResponse.json({ error: 'Results for this term have not been published yet.' }, { status: 403 })
+        }
       }
     } else if (fileId.startsWith('receipt_')) {
       // Payment -> Invoice -> Student. Receipts used to have no ownership

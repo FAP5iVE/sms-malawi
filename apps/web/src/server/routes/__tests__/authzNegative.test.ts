@@ -102,12 +102,14 @@ describe('GET /exams/results/:studentId — object-level + permission', () => {
 
   it.each(['admin', 'high_rank', 'exam_officer'])('allows %s (holds exam.viewAllResults)', async (role) => {
     expect((await call('GET', url, as(role))).status).toBe(200)
-    expect(m.examService.getStudentResults).toHaveBeenCalledWith('stu-1', '2026/2027', 1)
+    expect(m.examService.getStudentResults).toHaveBeenCalledWith('stu-1', '2026/2027', 1, { publishedOnly: false })
   })
 
   it('allows a student their OWN record', async () => {
     m.prisma.student.findUnique.mockResolvedValue({ id: 'stu-1' })
     expect((await call('GET', url, as('student', 'fb-uid-1'))).status).toBe(200)
+    // Student 360 SIS-1.9: a learner's read is limited to published terms.
+    expect(m.examService.getStudentResults).toHaveBeenLastCalledWith('stu-1', '2026/2027', 1, { publishedOnly: true })
   })
 
   it('denies a student a DIFFERENT student id (forged id swap)', async () => {

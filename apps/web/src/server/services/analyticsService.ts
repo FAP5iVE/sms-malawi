@@ -57,6 +57,7 @@ import { findUniversity, institutionKey } from '@shared/constants/universities'
 import type { ApiPayrollBreakdownPoint } from '@shared/types/api'
 import { loadBudgetPosition } from '@/server/services/analytics/financeAnalytics'
 import { logger } from '@/lib/logger'
+import { publicationKey, publishedTermKeys } from '@/server/services/termPublication'
 import { loadTermWindow, loadYearWindow, registerTotals } from '@/server/services/registerReportingService'
 import { incomeStatement } from '@/server/services/ledgerStatementService'
 import { isFinanceV2 } from '@/server/services/settingsService'
@@ -1416,6 +1417,17 @@ export async function getAcademicMarksDistribution(
  * LATE counts toward attendance (the student was present), matching
  * getAttendanceSummaryForTerm()'s own PRESENT/ABSENT/LATE decomposition.
  */
+/** `academicYear|term` of the student's results whose term is published (SIS-1.9). */
+export async function getPublishedResultPeriods(studentId: string): Promise<Set<string>> {
+  const rows = await prisma.termResult.findMany({
+    where: { studentId }, select: { classId: true, academicYear: true, term: true },
+  })
+  const published = await publishedTermKeys(prisma, rows)
+  return new Set(rows
+    .filter((r) => published.has(publicationKey(r.classId, r.academicYear, r.term)))
+    .map((r) => `${r.academicYear}|${r.term}`))
+}
+
 export async function getStudentPerformanceTrend(
   studentId: string,
 ): Promise<StudentPerformancePoint[]> {

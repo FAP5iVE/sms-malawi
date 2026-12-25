@@ -53,4 +53,19 @@ describe('AdmitStudentDialog', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Admit student' }))
     expect(none).toHaveBeenCalledWith(undefined)
   })
+
+  // Student 360 SIS-1.8 (parity row 6A-15).
+  it('offers the classes of the year applied for, and shows why admission was refused', () => {
+    classes.mockReturnValue({ isLoading: false, data: [
+      cls('c1', 'Form 1 A', 1, 40), cls('c6', 'Form 1 N', 1, 0, 'ACTIVE', '2027/2028'),
+    ] })
+    const refusal = 'This NRB number already belongs to SMS-2025-0007 Tadala Banda. Check that student record before admitting this applicant.'
+    render(
+      <AdmitStudentDialog application={{ ...(app as object), academicYear: '2027/2028' } as never}
+        busy={false} error={refusal} onClose={() => {}} onConfirm={() => {}} />,
+    )
+    expect(screen.getByText(/the only Form 1 class/)).toBeTruthy()
+    expect(screen.getByText('Form 1 N')).toBeTruthy()
+    expect(screen.getByRole('alert').textContent).toBe(refusal)
+  })
 })

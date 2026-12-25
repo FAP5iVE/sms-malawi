@@ -37,10 +37,12 @@ import {
   UpdateSupportNeedSchema,
   StudentExitSchema,
   StudentSelfRegistrationSchema,
+  STUDENT_STATUS_LABELS,
 } from '@shared/schemas/student'
 import type { StudentStatus, Sex }     from '@prisma/client'
 import { sendError } from '@/server/lib/sendError'
 import { parsePageParams } from '@/lib/requestLimits'
+import * as studentIntegrityService from '@/server/services/studentIntegrityService'
 import { z } from 'zod'
 
 const StudentListQuerySchema = z.object({
@@ -49,6 +51,7 @@ const StudentListQuerySchema = z.object({
   form:   z.coerce.number().int().min(1).max(6).optional(),
 })
 import { createDirectUploadTicket, FILE_PREFIX } from '@/lib/storage'
+import { hasPermission } from '@shared/types/permissions'
 
 export const studentsRouter = Router()
 
@@ -74,6 +77,22 @@ function periodFromQuery(req: Request): { academicYear?: string; term?: number }
 /** What this caller may see of the risk engine's output (see riskService.riskViewerFor). */
 function riskViewerOf(req: Request): riskService.RiskViewer {
   return riskService.riskViewerFor(req.user?.role, req.user?.superUser === true)
+}
+
+/**
+ * SIS-1.2: the fee balance and the number of books on loan are left out, not
+ * zeroed, for a viewer without the matching permission. `/me` is not masked:
+ * it is the student's own record.
+ */
+function maskFigures<T extends { feeBalance?: number; currentBorrowings?: number }>(
+  user: { role: Parameters<typeof hasPermission>[0]; superUser?: boolean | undefined },
+  row: T,
+): T {
+  const superUser = user.superUser === true
+  const masked = { ...row }
+  if (!hasPermission(user.role, 'student.viewFeeStatus', superUser)) delete masked.feeBalance
+  if (!hasPermission(user.role, 'student.viewLibraryStatus', superUser)) delete masked.currentBorrowings
+  return masked
 }
 
 // ─────────────────────────────────────────────────────────
@@ -131,7 +150,11 @@ studentsRouter.get(
       ...periodFromQuery(req),
     }, riskViewerOf(req))
 
-    res.json({ ...result, capabilities: req.can })
+    res.json({
+      ...result,
+      students: result.students.map((row) => maskFigures(req.user!, row)),
+      capabilities: req.can,
+    })
   }
 )
 
@@ -158,7 +181,9 @@ studentsRouter.get(
       classIds = await classService.listClassIdsTaughtBy(user.uid, period.academicYear)
     }
 
-    const students = await riskService.getHighRiskStudents(period.term, period.academicYear, limit, classIds)
+    // SIS-1.2: the factor line can quote money owed or books out.
+    const { visibility } = riskService.riskViewerFor(user?.role, user?.superUser === true)
+    const students = await riskService.getHighRiskStudents(period.term, period.academicYear, limit, classIds, visibility)
     res.json({
       students: students.map((s) => ({
         id: s.id, firstName: s.firstName, lastName: s.lastName, className: s.className,
@@ -195,6 +220,24 @@ studentsRouter.get(
   requirePermission('student.viewWelfare'),
   async (_req: Request, res: Response) => {
     res.json(await studentService.getWelfareSummary())
+  }
+)
+
+// ─────────────────────────────────────────────────────────
+//  GET /students/integrity-report
+//  Read-only checks on student records (counts and up to 20 ids each). Admin
+//  only. Registered before the '/:id' routes so it is not read as an id.
+// ─────────────────────────────────────────────────────────
+studentsRouter.get(
+  '/integrity-report',
+  requirePermission('student.view'),
+  requireRole(['admin']),
+  async (_req: Request, res: Response) => {
+    try {
+      res.json(await studentIntegrityService.runIntegrityReport())
+    } catch (err) {
+      return sendError(res, err, { tags: { module: 'students', route: 'integrity-report' } })
+    }
   }
 )
 
@@ -290,7 +333,7 @@ studentsRouter.get(
       return
     }
 
-    res.json(detail)
+    res.json(maskFigures(req.user!, detail))
   }
 )
 
@@ -538,7 +581,7 @@ studentsRouter.delete(
 // ─────────────────────────────────────────────────────────
 //  PATCH /students/:id/status
 //  Change student lifecycle status (ACTIVE, AWAITING_MANEB, GRADUATED).
-//  Admin and high_rank only.
+//  Admin and high_rank: direct. lower_rank: pending action.
 // ─────────────────────────────────────────────────────────
 
 studentsRouter.patch(
@@ -573,6 +616,31 @@ studentsRouter.patch(
       }
       exit = parsedExit.data
     }
+
+    // lower_rank → pending action, the same as PATCH /:id and DELETE /:id (SIS-1.1).
+    // The pending-action executor applies it through changeStatus on approval.
+    if (user.role === 'lower_rank') {
+      const label = await studentService.describeStudent(id)
+      if (!label) {
+        res.status(404).json({ error: 'Student not found.' })
+        return
+      }
+      const pendingAction = await pendingActionService.create({
+        entityType:      'Student',
+        entityId:        id,
+        action:          'student.statusChange',
+        description:     `Change the status of ${label} to ${STUDENT_STATUS_LABELS[status]}`,
+        requestedByUid:  user.uid,
+        requestedByRole: user.role,
+        targetState:     { status, ...(exit ?? {}) },
+      })
+      res.status(202).json({
+        message:         'Status change submitted for approval.',
+        pendingActionId: pendingAction.id,
+      })
+      return
+    }
+
     const student = await studentService.changeStatus(id, status, user.uid, user.role, exit)
     res.json(student)
   }

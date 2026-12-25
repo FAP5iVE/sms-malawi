@@ -92,6 +92,7 @@
  */
 
 import 'server-only'
+import type { ApiPromotionDrift } from '@shared/types/api'
 import { prisma }              from '@/lib/prisma'
 import { logger }              from '@/lib/logger'
 import * as settingsService    from '@/server/services/settingsService'
@@ -508,6 +509,45 @@ export async function runPromotion(
   return preview_
 }
 
+/** Students changed after the preview was run. Nothing was written. */
+export class PromotionDriftError extends Error {
+  readonly status = 409
+  constructor(readonly drift: ApiPromotionDrift[]) {
+    super(
+      `${drift.length} ${drift.length === 1 ? 'student has' : 'students have'} changed since this preview was run. Nothing was committed. Run the preview again.`,
+    )
+    this.name = 'PromotionDriftError'
+  }
+}
+
+/** Every previewed student whose status or class is no longer what the preview saw. */
+async function findPromotionDrift(log: StudentPromotionResult[]): Promise<ApiPromotionDrift[]> {
+  const rows = await prisma.student.findMany({
+    where:  { id: { in: log.map((e) => e.studentId) } },
+    select: { id: true, status: true, classId: true, class: { select: { name: true } } },
+  })
+  const current = new Map(rows.map((r) => [r.id, r]))
+
+  return log.flatMap((entry) => {
+    const expected = {
+      status:    entry.outcome === 'ALREADY_AWAITING' ? 'AWAITING_MANEB_RESULTS' : 'ACTIVE',
+      classId:   entry.currentClassId || null,
+      className: entry.currentClass || null,
+    }
+    const row = current.get(entry.studentId)
+    if (row && row.status === expected.status && (row.classId ?? null) === expected.classId) return []
+    return [{
+      studentId:      entry.studentId,
+      registrationNo: entry.registrationNo,
+      fullName:       entry.fullName,
+      expected,
+      actual: row
+        ? { status: row.status, classId: row.classId ?? null, className: row.class?.name ?? null }
+        : null,
+    }]
+  })
+}
+
 // ─────────────────────────────────────────────────────────────────────────────
 // COMMIT PROMOTION
 // Applies all student status/class changes and upserts AnnualResult from
@@ -529,6 +569,10 @@ export async function commitPromotion(
   if (run.status === 'COMMITTED') throw new Error(`Promotion for ${academicYear} is already committed.`)
 
   const log = run.log as unknown as StudentPromotionResult[]
+
+  // SIS-1.7: the preview is applied only to the students it was drawn from.
+  const drift = await findPromotionDrift(log)
+  if (drift.length > 0) throw new PromotionDriftError(drift)
 
   const mutations = log.flatMap((entry) => {
     if (entry.outcome === 'SKIPPED_NO_RESULT' || !entry.currentClassId) return []

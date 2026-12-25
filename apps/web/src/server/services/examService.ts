@@ -101,6 +101,7 @@ import 'server-only'
 import { prisma }           from '@/lib/prisma'
 import { logger }           from '@/lib/logger'
 import { checkBalanceGate } from '@/server/services/feeService'
+import { isTermPublished }  from '@/server/services/termPublication'
 import { calcGrade, computeManebAggregate, computeInternalTermOutcome } from '@/server/services/gradeService'
 import { getManebExamType } from '@shared/constants/malawi'
 import {
@@ -717,8 +718,20 @@ export async function unlockMarks(examId: string, actor: ExamActor) {
   logger.info({ event: 'marks.unlocked', examId, fromStatus: before.status, actorUid: actor.uid })
 }
 
+/** What a learner is told when the term is not out yet (SIS-1.9). */
+function resultsNotPublishedError() {
+  return Object.assign(new Error('Results for this term have not been published yet.'), {
+    status: 403, code: 'RESULTS_NOT_PUBLISHED',
+  })
+}
+
+/** `publishedOnly` is set for a learner's own read; staff see computed results before release. */
+export interface ResultReadOptions { publishedOnly?: boolean }
+
 // ─── GET STUDENT RESULTS — FEE GATE ENFORCED ─────────────
-export async function getStudentResults(studentId: string, academicYear: string, term: number) {
+export async function getStudentResults(
+  studentId: string, academicYear: string, term: number, options: ResultReadOptions = {},
+) {
   // CRITICAL: Never bypass this check. 403 means fees unpaid.
   const gateOpen = await checkBalanceGate(studentId, term, academicYear)
   if (!gateOpen) {
@@ -728,6 +741,9 @@ export async function getStudentResults(studentId: string, academicYear: string,
   }
   const termResult = await prisma.termResult.findFirst({ where: { studentId, academicYear, term } })
   if (!termResult) return null
+  if (options.publishedOnly && !(await isTermPublished(prisma, termResult.classId, academicYear, term))) {
+    throw resultsNotPublishedError()
+  }
 
   // SR-2: class benchmark (no other students' names) — the class average and
   // size for this student's own class + term, so the results view can show
@@ -782,8 +798,8 @@ export async function getStudentResults(studentId: string, academicYear: string,
 // Deliberately NOT returned: any bottom-ten list, or any name/id attached to
 // the lowest figures. "Lowest" is a bare number so a student can see the range
 // they sit in without anyone being singled out. Same fee gate as
-// getStudentResults(); there is no results row until the term is released and
-// computed, so an unreleased term returns null.
+// getStudentResults(). A results row can exist before release, so a learner's
+// read also passes publishedOnly (SIS-1.9).
 export interface StudentClassStanding {
   classId:      string
   className:    string
@@ -796,7 +812,7 @@ export interface StudentClassStanding {
 }
 
 export async function getStudentClassStanding(
-  studentId: string, academicYear: string, term: number,
+  studentId: string, academicYear: string, term: number, options: ResultReadOptions = {},
 ): Promise<StudentClassStanding | null> {
   const gateOpen = await checkBalanceGate(studentId, term, academicYear)
   if (!gateOpen) {
@@ -806,6 +822,9 @@ export async function getStudentClassStanding(
     where: { studentId, academicYear, term }, select: { classId: true },
   })
   if (!mine) return null
+  if (options.publishedOnly && !(await isTermPublished(prisma, mine.classId, academicYear, term))) {
+    throw resultsNotPublishedError()
+  }
 
   const [cls, rows] = await Promise.all([
     prisma.class.findUnique({ where: { id: mine.classId }, select: { name: true, form: true } }),
@@ -1806,4 +1825,4 @@ export async function getExamAnalytics(
     total, classAverage, averagePoints, passRate, atRiskCount,
     gradeDistribution, top, bottom, perClass, subjectComparison,
   }
-}
+}

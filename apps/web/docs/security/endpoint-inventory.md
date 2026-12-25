@@ -8,9 +8,9 @@ Every server entry point, extracted from source by `test/security/endpointInvent
 
 | Measure | Count |
 |---|---:|
-| Express endpoints (mounted under `/api`) | 865 |
-| — mutations (non-GET) | 427 |
-| — with a role/permission gate | 775 (396 mutations) |
+| Express endpoints (mounted under `/api`) | 834 |
+| — mutations (non-GET) | 411 |
+| — with a role/permission gate | 744 (380 mutations) |
 | — signed-in only, with a declared policy | 65 |
 | — public (no identity) | 25 |
 | — declared `cron-or-admin` | 1 |
@@ -134,9 +134,6 @@ A student token passes `verifyAuth`; any mutation that is reachable without a ga
 | `fineWaiver.decide` | high_rank | high_rank | `finance.approveFineWaiver` |
 | `fineWaiver.list` | high_rank, library | high_rank, finance, library | `finance.viewLibraryFines` |
 | `fineWaiver.requestForOthers` | library | library | `library.requestFineWaiver` |
-| `fixedAsset.approve` | high_rank | high_rank | `finance.approveFixedAssets` |
-| `fixedAsset.manage` | finance | finance | `finance.manageFixedAssets` |
-| `fixedAsset.view` | admin, high_rank, finance | admin, high_rank, finance | `finance.viewFixedAssets` |
 | `forecast.view` | admin, high_rank, finance | high_rank, finance | `finance.viewForecast` |
 | `installment.manage` | admin, finance | finance | `finance.manageInstallmentPlans` |
 | `installment.view` | admin, finance, student | high_rank, finance, student (own) | `finance.viewInstallmentPlans` |
@@ -200,8 +197,6 @@ A student token passes `verifyAuth`; any mutation that is reachable without a ga
 | `refund.pay` | admin, finance | finance | `finance.payRefund` |
 | `refund.request` | admin, finance | finance | `finance.manageRefunds` |
 | `refund.view` | admin, high_rank, finance | high_rank, finance | `finance.manageRefunds`, `finance.approveRefund`, `finance.payRefund` |
-| `repair.scan` | finance | finance | `finance.runHistoricalRepair` |
-| `repair.view` | high_rank, finance | high_rank, finance | `finance.runHistoricalRepair`, `finance.approveHistoricalRepair` |
 | `salaryStructure.manage` | high_rank, finance, hr | high_rank, finance, hr | `hr.manageSalaryStructure`, `finance.manageSalaryStructure` |
 | `scholarship.approve` | admin, high_rank | high_rank | `finance.approveScholarship` |
 | `scholarship.manage` | admin, finance | finance | `finance.manageScholarships` |
@@ -219,9 +214,6 @@ A student token passes `verifyAuth`; any mutation that is reachable without a ga
 | `statement.view` | admin, high_rank, finance | high_rank, finance | `finance.importStatements`, `finance.reconcile`, `finance.approveReconciliation` |
 | `statutory.pay` | finance | finance | `finance.manageStatutory` |
 | `statutory.view` | high_rank, finance, hr | high_rank, finance, hr | `finance.viewPayrollRuns` |
-| `stockValue.approve` | high_rank | high_rank | `finance.approveInventoryValuation` |
-| `stockValue.manage` | finance | finance | `finance.manageInventoryValuation` |
-| `stockValue.view` | admin, high_rank, finance | admin, high_rank, finance | `finance.viewInventoryValuation` |
 | `summary.view` | admin, high_rank, finance | admin, high_rank, finance | `finance.viewSummary` |
 | `supplierInvoice.view` | admin, high_rank, finance | finance | `finance.manageSupplierInvoices` |
 | `transfer.approve` | admin, high_rank | high_rank | `finance.approveTransfers` |
@@ -518,32 +510,6 @@ Columns: **Client IDs** = path params plus `body` / `query` when the handler rea
 |  | GET | `/api/finances/financial-accounts/providers` | `requireFinancePermission(financialAccount.view)` |  | query |
 |  | GET | `/api/finances/financial-accounts/selectable` | `requireFinancePermission(financialAccount.select)` |  | query |
 
-### financeAssets
-
-| M | Method | Path | Access | Declared policy | Client IDs |
-|:-:|---|---|---|---|---|
-|  | GET | `/api/finance-assets/depreciation/periods` | `requireFinancePermission(fixedAsset.view)` |  | — |
-|  | GET | `/api/finance-assets/depreciation/preview` | `requireFinancePermission(fixedAsset.view)` |  | query |
-|  | GET | `/api/finance-assets/depreciation/runs` | `requireFinancePermission(fixedAsset.view)` |  | — |
-| ● | POST | `/api/finance-assets/depreciation/runs` | `requireFinancePermission(fixedAsset.manage)` |  | body |
-|  | GET | `/api/finance-assets/depreciation/runs/:id` | `requireFinancePermission(fixedAsset.view)` |  | :id |
-| ● | POST | `/api/finance-assets/depreciation/runs/:id/reverse` | `requireFinancePermission(fixedAsset.approve)` |  | :id, body |
-| ● | POST | `/api/finance-assets/disposals` | `requireFinancePermission(fixedAsset.manage)` |  | body |
-| ● | POST | `/api/finance-assets/disposals/:id/approve` | `requireFinancePermission(fixedAsset.approve)` |  | :id, body |
-| ● | POST | `/api/finance-assets/disposals/:id/reject` | `requireFinancePermission(fixedAsset.approve)` |  | :id, body |
-|  | GET | `/api/finance-assets/disposals/open` | `requireFinancePermission(fixedAsset.view)` |  | — |
-|  | GET | `/api/finance-assets/policies` | `requireFinancePermission(fixedAsset.view)` |  | — |
-| ● | POST | `/api/finance-assets/policies` | `requireFinancePermission(fixedAsset.manage)` |  | body |
-| ● | POST | `/api/finance-assets/policies/:id/approve` | `requireFinancePermission(fixedAsset.approve)` |  | :id, body |
-| ● | POST | `/api/finance-assets/policies/:id/reject` | `requireFinancePermission(fixedAsset.approve)` |  | :id, body |
-|  | GET | `/api/finance-assets/records` | `requireFinancePermission(fixedAsset.view)` |  | query |
-| ● | POST | `/api/finance-assets/records` | `requireFinancePermission(fixedAsset.manage)` |  | body |
-| ● | POST | `/api/finance-assets/records/:id/approve` | `requireFinancePermission(fixedAsset.approve)` |  | :id, body |
-| ● | POST | `/api/finance-assets/records/:id/reject` | `requireFinancePermission(fixedAsset.approve)` |  | :id, body |
-|  | GET | `/api/finance-assets/records/capitalisable` | `requireFinancePermission(fixedAsset.manage)` |  | — |
-|  | GET | `/api/finance-assets/records/pending` | `requireFinancePermission(fixedAsset.view)` |  | — |
-|  | GET | `/api/finance-assets/summary` | `requireFinancePermission(fixedAsset.view)` |  | — |
-
 ### financeControl
 
 | M | Method | Path | Access | Declared policy | Client IDs |
@@ -551,19 +517,6 @@ Columns: **Client IDs** = path params plus `body` / `query` when the handler rea
 |  | GET | `/api/finance-control/audit-chain` | `requireFinancePermission(auditTrail.view)` |  | — |
 |  | GET | `/api/finance-control/audit-trail` | `requireFinancePermission(auditTrail.view)` |  | query |
 |  | GET | `/api/finance-control/summary` | `requireFinancePermission(controlCentre.view)` |  | — |
-
-### financeInventoryValue
-
-| M | Method | Path | Access | Declared policy | Client IDs |
-|:-:|---|---|---|---|---|
-|  | GET | `/api/finance-stock-value/grni` | `requireFinancePermission(stockValue.view)` |  | — |
-| ● | POST | `/api/finance-stock-value/opening` | `requireFinancePermission(stockValue.approve)` |  | body |
-|  | GET | `/api/finance-stock-value/policies` | `requireFinancePermission(stockValue.view)` |  | — |
-| ● | POST | `/api/finance-stock-value/policies` | `requireFinancePermission(stockValue.manage)` |  | body |
-| ● | POST | `/api/finance-stock-value/policies/:id/approve` | `requireFinancePermission(stockValue.approve)` |  | :id, body |
-| ● | POST | `/api/finance-stock-value/policies/:id/reject` | `requireFinancePermission(stockValue.approve)` |  | :id, body |
-|  | GET | `/api/finance-stock-value/report` | `requireFinancePermission(stockValue.view)` |  | — |
-|  | GET | `/api/finance-stock-value/unvalued` | `requireFinancePermission(stockValue.view)` |  | — |
 
 ### financeLedger
 
@@ -644,14 +597,6 @@ Columns: **Client IDs** = path params plus `body` / `query` when the handler rea
 | ● | POST | `/api/finances/transfers/:id/reverse` | `requireFinancePermission(transfer.approve)` |  | :id, body |
 | ● | POST | `/api/finances/transfers/:id/send` | `requireFinancePermission(transfer.manage)` |  | :id, body |
 |  | GET | `/api/finances/transfers/options` | `requireFinancePermission(transfer.view)` |  | — |
-
-### financeRepair
-
-| M | Method | Path | Access | Declared policy | Client IDs |
-|:-:|---|---|---|---|---|
-|  | GET | `/api/finance-repair/scans` | `requireFinancePermission(repair.view)` |  | — |
-| ● | POST | `/api/finance-repair/scans` | `requireFinancePermission(repair.scan)` |  | — |
-|  | GET | `/api/finance-repair/scans/:id` | `requireFinancePermission(repair.view)` |  | :id |
 
 ### financeReports
 
@@ -1384,6 +1329,7 @@ Columns: **Client IDs** = path params plus `body` / `query` when the handler rea
 | ● | PATCH | `/api/students/:id/welfare` | `requirePermission(student.editWelfare)` |  | :id, body |
 |  | GET | `/api/students/at-risk` | `requirePermission(student.viewRiskStatus)` |  | query |
 | ● | POST | `/api/students/from-application/:applicationId` | `requirePermission(application.convertToStudent)` |  | :applicationId, body |
+|  | GET | `/api/students/integrity-report` | `requirePermission(student.view)` + `requireRole([admin])` |  | — |
 |  | GET | `/api/students/me` | `requirePermission(student.viewOwn)` |  | — |
 | ● | PATCH | `/api/students/me/registration` | `requirePermission(student.viewOwn)` |  | body |
 |  | GET | `/api/students/risk-summary` | `requirePermission(student.viewRiskStatus)` + `requireRole([admin, high_rank])` |  | — |

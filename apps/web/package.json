@@ -25,6 +25,7 @@
     "test": "vitest run",
     "test:unit": "vitest run --project unit",
     "test:integration": "vitest run --project integration",
+    "students:integrity": "tsx --conditions=react-server tools/student-integrity/run.mts",
     "finance:baseline": "tsx tools/finance-baseline/run.mts",
     "finance:baseline:test": "tsx --test tools/finance-baseline/__tests__/*.test.mts",
     "docs:security": "tsx scripts/generate-security-docs.mts",

@@ -2385,3 +2385,47 @@ export interface ApiInstallmentPlan {
   totalAmount: number | string
   installments: ApiInstallment[]
 }
+
+// [Student 360 SIS-0.1] Student data integrity report (GET /students/integrity-report).
+export type ApiIntegritySeverity = 'high' | 'medium'
+export interface ApiIntegritySample {
+  /** Which kind of record the id belongs to, so the screen can link to it. */
+  entity: 'student' | 'application'
+  id: string
+  /** Name to show in the link: registration number and name, or the applicant's name. */
+  label?: string
+}
+export interface ApiIntegrityCheck {
+  /** Stable check id from the plan, for example IC-01. */
+  code: string
+  severity: ApiIntegritySeverity
+  description: string
+  /** Records that fail the check. */
+  count: number
+  /** At most 20 of them. */
+  samples: ApiIntegritySample[]
+}
+export interface ApiIntegrityReport {
+  generatedAt: string
+  academicYear: string
+  checks: ApiIntegrityCheck[]
+}
+
+// ─── PROMOTION DRIFT (Student 360 SIS-1.7) ────────────────
+
+export interface ApiPromotionPlacementState {
+  status: string
+  classId: string | null
+  className: string | null
+}
+
+/** A student who changed between the preview and the commit. */
+export interface ApiPromotionDrift {
+  studentId: string
+  registrationNo: string
+  fullName: string
+  expected: ApiPromotionPlacementState
+  /** Null when the student record no longer exists. */
+  actual: ApiPromotionPlacementState | null
+}
+

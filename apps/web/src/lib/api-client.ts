@@ -372,6 +372,7 @@ export const queryKeys = {
     // (['students','detail',id]) still match every period's cache entry.
     detail: (id: string, period?: { academicYear?: string; term?: number }) =>
       (period ? ['students', 'detail', id, period] : ['students', 'detail', id]) as readonly unknown[],
+    integrity: () => ['students', 'integrity'] as const,
     /** R15 — student-role self-lookup (GET /students/me, useStudentMe). */
     me: (period?: { academicYear?: string; term?: number }) =>
       (period ? ['students', 'me', period] : ['students', 'me']) as readonly unknown[],

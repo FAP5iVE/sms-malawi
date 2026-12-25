@@ -40,12 +40,14 @@
  */
 'use client'
 
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
+import { useQueryClient } from '@tanstack/react-query'
 import { useClassAttendance, useMarkAttendance } from '@/hooks/useAttendance'
 import { CheckCircle2, XCircle, Clock3, AlertTriangle, ChevronLeft, ChevronRight, CalendarDays, Users, Lock, RefreshCw } from 'lucide-react'
 import { format, addDays, subDays, isToday as isTodayFn } from 'date-fns'
 import type { ApiAttendanceRecord } from '@shared/types/api'
-import { ApiError } from '@/lib/api-client'
+import { ApiError, queryKeys } from '@/lib/api-client'
+import { Button } from '@/components/ui/button'
 
 // Stable fallback for "no data yet". MUST be a module-level constant, never an
 // inline `= []` default: a fresh array each render defeats the reference
@@ -106,10 +108,17 @@ export function AttendanceSheet({ classId, students, readOnly = false, classTeac
 
   const { data, isLoading, isError, error, refetch, isFetching } = useClassAttendance(classId, dateStr)
   const fetched = data ?? NO_RECORDS
-  const { mutate: markAttendance, isPending: saving } = useMarkAttendance()
+  // mutateAsync: every save must report its own outcome. Callbacks passed to
+  // mutate() fire only for the latest call, which would lose refused marks.
+  const { mutateAsync: markAttendance, isPending: saving } = useMarkAttendance()
 
   const [record, setRecord] = useState<AttendanceRecord>({})
   const [saveError, setSaveError] = useState<string | null>(null)
+  // SIS-1.5: marks the server refused because the class list had changed, kept
+  // per date until they are saved again after the list has been reloaded.
+  const [unsaved, setUnsaved] = useState<{ byDate: Record<string, AttendanceRecord>; reloaded: boolean } | null>(null)
+  const [reloading, setReloading] = useState(false)
+  const queryClient = useQueryClient()
 
   // Re-seed local state whenever the server data actually changes (date
   // change, initial load, or a save's invalidation refetch) — React's own
@@ -126,26 +135,84 @@ export function AttendanceSheet({ classId, students, readOnly = false, classTeac
     const seeded: AttendanceRecord = {}
     for (const student of students) {
       const existing = fetched.find((r) => r.studentId === student.id)
-      if (existing) seeded[student.id] = existing.status
+      const kept = unsaved?.byDate[dateStr]?.[student.id]
+      const status = kept ?? existing?.status
+      if (status) seeded[student.id] = status
     }
     setRecord(seeded)
     setSaveError(null)
   }
 
+  const shownDate = useRef(dateStr)
+  useEffect(() => { shownDate.current = dateStr }, [dateStr])
+
+  /** Takes saved marks out of the held set; the rest stay until they are saved too. */
+  function release(date: string, marks: AttendanceRecord) {
+    setUnsaved((held) => {
+      const waiting = held?.byDate[date]
+      if (!held || !waiting) return held
+      const left = Object.fromEntries(Object.entries(waiting).filter(([id]) => !(id in marks)))
+      const byDate = { ...held.byDate, [date]: left }
+      if (Object.keys(left).length === 0) delete byDate[date]
+      return Object.keys(byDate).length === 0 ? null : { ...held, byDate }
+    })
+  }
+
+  /** Saves some marks for a date; `previous` is what the screen showed before them. */
+  function save(marks: AttendanceRecord, previous: AttendanceRecord, date: string = dateStr) {
+    const entries = Object.entries(marks).map(([studentId, status]) => ({ studentId, status }))
+    markAttendance({ classId, date, entries }).then(
+      () => release(date, marks),
+      (err: unknown) => {
+        if (err instanceof ApiError && err.status === 409) {
+          setUnsaved((held) => ({
+            byDate: { ...held?.byDate, [date]: { ...held?.byDate[date], ...marks } },
+            reloaded: false,
+          }))
+          return
+        }
+        setSaveError('Failed to save attendance. Please try again.')
+        if (shownDate.current !== date) return
+        // Put back only what this save changed; other saves stand on their own.
+        setRecord((current) => {
+          const next = { ...current }
+          for (const id of Object.keys(marks)) {
+            const before = previous[id]
+            if (before) next[id] = before
+            else delete next[id]
+          }
+          return next
+        })
+      },
+    )
+  }
+
+  async function reloadClassList() {
+    setReloading(true)
+    try {
+      await queryClient.invalidateQueries({ queryKey: queryKeys.classes.detail(classId) })
+      setUnsaved((held) => (held ? { ...held, reloaded: true } : held))
+    } finally {
+      setReloading(false)
+    }
+  }
+
+  /** The date whose held marks the message is about: the one on screen first. */
+  const heldDate = unsaved?.byDate[dateStr] ? dateStr : Object.keys(unsaved?.byDate ?? {})[0]
+  /** Its held marks for students who are still in the class. */
+  const unsavedStillHere: AttendanceRecord = {}
+  for (const student of students) {
+    const status = heldDate ? unsaved?.byDate[heldDate]?.[student.id] : undefined
+    if (status) unsavedStillHere[student.id] = status
+  }
+  const unsavedCount = Object.keys(unsavedStillHere).length
+  const heldDay = heldDate && heldDate !== dateStr ? ` for ${format(new Date(`${heldDate}T00:00:00`), 'd MMMM')}` : ''
+
   function setStatus(studentId: string, status: Status) {
     if (readOnly) return
     setSaveError(null)
-    const previousRecord = record
     setRecord({ ...record, [studentId]: status })
-    markAttendance(
-      { classId, date: dateStr, entries: [{ studentId, status }] },
-      {
-        onError: () => {
-          setRecord(previousRecord)
-          setSaveError('Failed to save attendance. Please try again.')
-        },
-      },
-    )
+    save({ [studentId]: status }, record)
   }
 
   // [FINDING-09] Bulk mark-all-present — a real, expected feature for a
@@ -154,19 +221,10 @@ export function AttendanceSheet({ classId, students, readOnly = false, classTeac
   function markAllPresent() {
     if (readOnly || students.length === 0) return
     setSaveError(null)
-    const previousRecord = record
-    const next: AttendanceRecord = { ...record }
-    for (const s of students) next[s.id] = 'PRESENT'
-    setRecord(next)
-    markAttendance(
-      { classId, date: dateStr, entries: students.map((s) => ({ studentId: s.id, status: 'PRESENT' as const })) },
-      {
-        onError: () => {
-          setRecord(previousRecord)
-          setSaveError('Failed to save attendance. Please try again.')
-        },
-      },
-    )
+    const marks: AttendanceRecord = {}
+    for (const s of students) marks[s.id] = 'PRESENT'
+    setRecord({ ...record, ...marks })
+    save(marks, record)
   }
 
   const markedCount = Object.keys(record).length
@@ -245,6 +303,32 @@ export function AttendanceSheet({ classId, students, readOnly = false, classTeac
         <div className="mt-3 px-4 py-2 rounded-xl bg-brand-coral/10 flex items-center gap-2">
           <AlertTriangle className="w-3.5 h-3.5 text-tone-coral shrink-0" aria-hidden />
           <p className="text-xs text-tone-coral">{saveError}</p>
+        </div>
+      )}
+
+      {unsaved && (
+        <div className="mt-3 px-4 py-2 rounded-xl bg-brand-amber/10 flex items-center justify-between gap-3 flex-wrap" role="alert">
+          <p className="text-xs text-body flex items-center gap-2">
+            <AlertTriangle className="w-3.5 h-3.5 text-tone-amber shrink-0" aria-hidden />
+            {!unsaved.reloaded
+              ? 'The class list changed. Reload to continue.'
+              : unsavedCount > 0
+                ? `${unsavedCount} ${unsavedCount === 1 ? 'mark' : 'marks'}${heldDay} ${unsavedCount === 1 ? 'is' : 'are'} not saved yet.`
+                : 'The students you marked are no longer in this class.'}
+          </p>
+          {!unsaved.reloaded ? (
+            <Button variant="outline" size="sm" className="min-h-11" loading={reloading} onClick={() => void reloadClassList()}>
+              Reload class list
+            </Button>
+          ) : unsavedCount > 0 ? (
+            <Button variant="outline" size="sm" className="min-h-11" loading={saving} onClick={() => save(unsavedStillHere, record, heldDate)}>
+              Save marks
+            </Button>
+          ) : (
+            <Button variant="outline" size="sm" className="min-h-11" onClick={() => heldDate && release(heldDate, unsaved.byDate[heldDate] ?? {})}>
+              Dismiss message
+            </Button>
+          )}
         </div>
       )}
 

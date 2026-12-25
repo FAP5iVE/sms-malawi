@@ -35,6 +35,9 @@
  *   GET  /promotion/:year          → existing PromotionRun
  */
 
+import { STUDENT_STATUS_LABELS } from '@shared/schemas/student'
+import type { ApiPromotionDrift, ApiPromotionPlacementState } from '@shared/types/api'
+import { Button } from '@/components/ui/button'
 import { useState, useCallback, useEffect } from 'react'
 import { AnimatePresence, motion }     from 'framer-motion'
 import {
@@ -48,7 +51,7 @@ import {
 }                                      from 'lucide-react'
 import { useAuthStore }                from '@/store/authStore'
 import { useMotionEnabled }            from '@/store/motionStore'
-import { apiFetch }                    from '@/lib/api-client'
+import { apiFetch, ApiError }          from '@/lib/api-client'
 import { usePublicSchoolInfo }         from '@/hooks/usePublic'
 import {
   LIST_CONTAINER_VARIANTS,
@@ -157,6 +160,11 @@ function ConfirmDialog({ preview, onConfirm, onCancel, committing }: ConfirmDial
 // PROMOTION ENGINE
 // ─────────────────────────────────────────────────────────────────────────────
 
+function describePlacement(state: ApiPromotionPlacementState): string {
+  const status = STUDENT_STATUS_LABELS[state.status as keyof typeof STUDENT_STATUS_LABELS] ?? 'Unknown status'
+  return `${status}, ${state.className ?? 'no class'}`
+}
+
 export function PromotionEngine() {
   const { role }         = useAuthStore()
   const motionEnabled    = useMotionEnabled()
@@ -170,6 +178,9 @@ export function PromotionEngine() {
   const [error,        setError]        = useState<string | null>(null)
   const [showConfirm,  setShowConfirm]  = useState(false)
   const [eligibility,  setEligibility]  = useState<PromotionEligibility | null>(null)
+  // SIS-1.7: students who changed after the preview. Commit stays unavailable
+  // until a fresh preview has been run.
+  const [drift,        setDrift]        = useState<ApiPromotionDrift[] | null>(null)
   const [filterOutcome, setFilterOutcome] = useState<PromotionOutcome | 'ALL'>('ALL')
   const [search,       setSearch]       = useState('')
 
@@ -197,6 +208,7 @@ export function PromotionEngine() {
     if (!effectiveAcademicYear) return
     setLoading(true)
     setError(null)
+    setDrift(null)
     setPreview(null)
     setCommitted(false)
     try {
@@ -221,6 +233,11 @@ export function PromotionEngine() {
       setShowConfirm(false)
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Unknown error')
+      const changed = e instanceof ApiError ? (e.details as { drift?: ApiPromotionDrift[] } | undefined)?.drift : undefined
+      if (changed?.length) {
+        setDrift(changed)
+        setShowConfirm(false)
+      }
     } finally {
       setCommitting(false)
     }
@@ -279,7 +296,7 @@ export function PromotionEngine() {
             : <><PlayCircle className="w-4 h-4" /> Run Preview</>}
         </button>
 
-        {preview && canCommit && !committed && (eligibility?.eligible ?? true) && (
+        {preview && !drift && canCommit && !committed && (eligibility?.eligible ?? true) && (
           <button
             type="button"
             onClick={() => setShowConfirm(true)}
@@ -310,6 +327,37 @@ export function PromotionEngine() {
       {error && (
         <div className="bg-brand-coral/8 border border-brand-coral/25 rounded-xl px-4 py-3 text-sm text-tone-coral">
           {error}
+        </div>
+      )}
+
+      {drift && (
+        <div className="space-y-2">
+          <div className="flex items-center justify-between gap-3 flex-wrap">
+            <h3 className="font-heading text-sm font-semibold text-body">Students changed since the preview</h3>
+            <Button variant="outline" className="min-h-11" loading={loading} onClick={() => void handlePreview()}>
+              Re-run preview
+            </Button>
+          </div>
+          <div className="overflow-x-auto">
+            <table className="w-full text-sm border-collapse">
+              <thead>
+                <tr className="border-b border-base">
+                  {['Student', 'At preview', 'Now'].map((h) => (
+                    <th key={h} className="py-2 pr-4 text-left text-xs font-heading font-semibold text-muted">{h}</th>
+                  ))}
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-base">
+                {drift.map((d) => (
+                  <tr key={d.studentId}>
+                    <td className="py-2 pr-4">{d.fullName} <span className="text-xs text-muted">{d.registrationNo}</span></td>
+                    <td className="py-2 pr-4">{describePlacement(d.expected)}</td>
+                    <td className="py-2 pr-4">{d.actual ? describePlacement(d.actual) : 'Record removed'}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
         </div>
       )}
 

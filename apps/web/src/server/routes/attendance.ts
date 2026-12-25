@@ -31,6 +31,7 @@ import { hasAnyPermission } from '@shared/types/permissions'
 import { prisma } from '@/lib/prisma'
 import { MarkAttendanceSchema } from '@shared/schemas/student'
 import * as attendanceService from '@/server/services/attendanceService'
+import { sendError } from '@/server/lib/sendError'
 
 export const attendanceRouter = Router()
 attendanceRouter.use(verifyAuth)
@@ -101,13 +102,20 @@ attendanceRouter.post(
     }
 
     const user = req.user!
-    await attendanceService.markAttendance(
-      classId,
-      parsed.data.date,
-      parsed.data.entries,
-      user.uid,
-      user.role
-    )
+    try {
+      await attendanceService.markAttendance(
+        classId,
+        parsed.data.date,
+        parsed.data.entries,
+        user.uid,
+        user.role
+      )
+    } catch (err: unknown) {
+      if (err instanceof attendanceService.RosterChangedError) {
+        return sendError(res, err, { tags: { module: 'attendance' }, extraFields: { offenders: err.offenders } })
+      }
+      throw err
+    }
     res.status(200).json({ message: 'Attendance recorded.' })
   }
 )

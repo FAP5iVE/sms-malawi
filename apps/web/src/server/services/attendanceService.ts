@@ -49,6 +49,15 @@ function toDateOnly(dateStr: string): Date {
 //  rather than erroring on the unique constraint.
 // ─────────────────────────────────────────────────────────
 
+/** The register holds students who are not active members of the class. Nothing was written. */
+export class RosterChangedError extends Error {
+  readonly status = 409
+  constructor(readonly offenders: string[]) {
+    super('The class list changed. Reload to continue.')
+    this.name = 'RosterChangedError'
+  }
+}
+
 export async function markAttendance(
   classId:   string,
   date:      string,
@@ -57,6 +66,17 @@ export async function markAttendance(
   actorRole: UserRole
 ): Promise<void> {
   const day = toDateOnly(date)
+
+  // SIS-1.5: refuse the whole register, before anything is written, when any
+  // submitted student is not an active member of this class.
+  const submitted = [...new Set(entries.map((e) => e.studentId))]
+  const members = await prisma.student.findMany({
+    where:  { id: { in: submitted }, classId, status: 'ACTIVE' },
+    select: { id: true },
+  })
+  const memberIds = new Set(members.map((m) => m.id))
+  const offenders = submitted.filter((id) => !memberIds.has(id))
+  if (offenders.length > 0) throw new RosterChangedError(offenders)
 
   await prisma.$transaction(
     entries.map((entry) =>
@@ -193,15 +213,24 @@ export async function getAttendanceSummaryForTerm(
 ): Promise<TermAttendanceSummary> {
   const { start, end } = getTermDateRange(academicYear, term)
 
-  const grouped = await prisma.attendance.groupBy({
-    by:     ['status'],
+  // SIS-1.6: a day counts once. A class change on the day leaves one row per
+  // class; the strongest evidence of attending wins (present, then late, then
+  // absent).
+  const rows = await prisma.attendance.findMany({
     where:  { studentId, date: { gte: start, lte: end } },
-    _count: { _all: true },
+    select: { date: true, status: true },
   })
-
-  const daysPresent = grouped.find((g) => g.status === 'PRESENT')?._count._all ?? 0
-  const daysAbsent  = grouped.find((g) => g.status === 'ABSENT')?._count._all  ?? 0
-  const daysLate    = grouped.find((g) => g.status === 'LATE')?._count._all    ?? 0
+  const rank = { PRESENT: 3, LATE: 2, ABSENT: 1 } as const
+  const byDay = new Map<number, keyof typeof rank>()
+  for (const row of rows) {
+    const day = row.date.getTime()
+    const seen = byDay.get(day)
+    if (!seen || rank[row.status] > rank[seen]) byDay.set(day, row.status)
+  }
+  const statuses = [...byDay.values()]
+  const daysPresent = statuses.filter((s) => s === 'PRESENT').length
+  const daysAbsent  = statuses.filter((s) => s === 'ABSENT').length
+  const daysLate    = statuses.filter((s) => s === 'LATE').length
 
   return {
     daysPresent,

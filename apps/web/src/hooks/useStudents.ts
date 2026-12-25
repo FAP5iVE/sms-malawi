@@ -46,6 +46,7 @@ import type {
   ApiStudentWelfare,
   ApiSupportNeed,
   ApiWelfareSummary,
+  ApiIntegrityReport,
 } from '@shared/types/api'
 import type { ApiStudentDetail } from '@/server/services/studentService'
 import { apiFetch, queryKeys } from '@/lib/api-client'
@@ -188,6 +189,16 @@ export function useStudentPhotoUrl(studentId: string, hasPhoto: boolean) {
     enabled: !!studentId && hasPhoto,
     staleTime: 50 * 60 * 1000, // 50 minutes
     gcTime: 60 * 60 * 1000, // 60 minutes
+  })
+}
+
+// ─── DATA CHECKS (admin) ─────────────────────────────────────────────────────
+
+export function useStudentIntegrityReport(enabled: boolean) {
+  return useQuery({
+    queryKey: queryKeys.students.integrity(),
+    queryFn: () => apiFetch<ApiIntegrityReport>('/students/integrity-report'),
+    enabled,
   })
 }
 

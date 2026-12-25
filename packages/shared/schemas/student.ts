@@ -42,6 +42,14 @@ export const StudentStatusSchema = z.enum([
   'ARCHIVED',
 ])
 
+/** The words a status is shown with. Raw enum values never reach a screen. */
+export const STUDENT_STATUS_LABELS: Record<z.infer<typeof StudentStatusSchema>, string> = {
+  ACTIVE:                 'Active',
+  AWAITING_MANEB_RESULTS: 'Awaiting MANEB results',
+  GRADUATED:              'Graduated',
+  ARCHIVED:               'Archived',
+}
+
 export const SexSchema = z.enum(['MALE', 'FEMALE'])
 
 // ─── DEMOGRAPHIC FIELDS (shared by student create/update) ─────────────
@@ -454,4 +462,4 @@ export type AssignmentAttachmentInput = z.infer<typeof AssignmentAttachmentInput
 export type SubmitAssignmentInput = z.infer<typeof SubmitAssignmentSchema>
 export type MarkSubmissionInput = z.infer<typeof MarkSubmissionSchema>
 export type MarkAttendanceInput = z.infer<typeof MarkAttendanceSchema>
-export type AttendanceEntryInput = z.infer<typeof AttendanceEntrySchema>
+export type AttendanceEntryInput = z.infer<typeof AttendanceEntrySchema>

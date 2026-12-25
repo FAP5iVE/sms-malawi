@@ -17,6 +17,7 @@ import type {
   ApiStudentProgressTerm,
 } from '@shared/types/reporting-student'
 import { checkBalanceGate } from '@/server/services/feeService'
+import { publicationKey, publishedTermKeys } from '@/server/services/termPublication'
 import { getPassMarkThreshold } from '@/server/services/gradeService'
 import { getTermDateRange } from '@/server/services/attendanceService'
 import { aggregateWeeks, attendanceRate } from './attendanceLogic'
@@ -58,7 +59,7 @@ export async function getStudentProgress(studentId: string, academicYear: string
   const ctx = await loadContext(studentId)
   const passMark = await passMarkFor(ctx.form)
 
-  const results = await prisma.termResult.findMany({
+  const allResults = await prisma.termResult.findMany({
     where: { studentId },
     select: {
       academicYear: true, term: true, classId: true, average: true, grade: true, aggregatePoints: true,
@@ -66,6 +67,11 @@ export async function getStudentProgress(studentId: string, academicYear: string
     },
     orderBy: [{ academicYear: 'asc' }, { term: 'asc' }],
   })
+
+  // SIS-1.9: a computed result is not the learner's to read until its term is published.
+  const published = await publishedTermKeys(prisma, allResults)
+  const results = allResults.filter((r) => published.has(publicationKey(r.classId, r.academicYear, r.term)))
+  const unpublished = allResults.filter((r) => !published.has(publicationKey(r.classId, r.academicYear, r.term)))
 
   const gates = await Promise.all(results.map((r) => checkBalanceGate(studentId, r.term, r.academicYear)))
   const open = results.filter((_, i) => gates[i])
@@ -111,6 +117,7 @@ export async function getStudentProgress(studentId: string, academicYear: string
       ? subjectRows(parseSubjectResults(currentRow.subjectResults), prevRow ? parseSubjectResults(prevRow.subjectResults) : null, passMark)
       : [],
     currentWithheld,
+    currentUnpublished: unpublished.some((r) => r.academicYear === academicYear && r.term === term),
   }
 }
 
@@ -294,12 +301,15 @@ export async function getStudentOverview(studentId: string, academicYear: string
   const held = progress.currentWithheld
   const heldNote = 'Results are released once the term’s fee balance is cleared.'
   const cur = progress.current
+  const noResultNote = progress.currentUnpublished
+    ? 'Results for this term have not been published yet.'
+    : 'No released results yet'
 
   const kpis = [
     thresholdKpi('average', {
       key: 'average', label: 'Term average', value: cur ? cur.average : null, unit: 'percent',
       description: 'Your overall average for the selected term, from released results.',
-      subLabel: held ? heldNote : cur ? `${cur.grade}${progress.classAverage !== null ? ` · class ${progress.classAverage}%` : ''}` : 'No released results yet',
+      subLabel: held ? heldNote : cur ? `${cur.grade}${progress.classAverage !== null ? ` · class ${progress.classAverage}%` : ''}` : noResultNote,
       href: '/reports?tab=progress',
     }),
     kpi({

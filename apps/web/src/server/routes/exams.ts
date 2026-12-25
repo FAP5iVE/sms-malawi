@@ -289,6 +289,18 @@ examsRouter.post('/:id/unlock', verifyAuth, requirePermission('exam.unlockMarks'
   })
 
 // GET /exams/results/:studentId — student views their results (FEE GATE)
+/** SIS-1.9: a learner reads only published terms; staff reads are unchanged. */
+const learnerRead = (req: Request) => ({ publishedOnly: req.user!.role === 'student' })
+
+/** Carries the code that lets the results screens tell "not published yet" from a failure. */
+function sendResultsError(res: Response, err: unknown) {
+  const code = (err as { code?: unknown } | null)?.code
+  return sendError(res, err, {
+    tags: { module: 'exams' },
+    extraFields: code === 'RESULTS_NOT_PUBLISHED' ? { code } : undefined,
+  })
+}
+
 /**
  * [Issue 7] Role/permission gate for the per-student results endpoints.
  *   student → must hold exam.viewOwnResults (ownership is then checked on the id)
@@ -339,10 +351,10 @@ examsRouter.get('/results/:studentId', verifyAuth,
         return res.status(403).json({ error: 'You can only view your own results.' })
     }
     try {
-      const result = await examService.getStudentResults(sid, academicYear, Number(term))
+      const result = await examService.getStudentResults(sid, academicYear, Number(term), learnerRead(req))
       return res.json(result)
     } catch (err: unknown) {
-      return sendError(res, err, { tags: { module: 'exams' } })
+      return sendResultsError(res, err)
     }
   })
 
@@ -365,9 +377,9 @@ examsRouter.get('/results/:studentId/class-standing', verifyAuth,
         return res.status(403).json({ error: 'You can only view your own class standing.' })
     }
     try {
-      return res.json(await examService.getStudentClassStanding(sid, academicYear, Number(term)))
+      return res.json(await examService.getStudentClassStanding(sid, academicYear, Number(term), learnerRead(req)))
     } catch (err: unknown) {
-      return sendError(res, err, { tags: { module: 'exams', route: 'class-standing' } })
+      return sendResultsError(res, err)
     }
   })
 
@@ -462,9 +474,9 @@ examsRouter.get('/report-card/:studentId', verifyAuth,
     }
 
     try {
-      await examService.getStudentResults(sid, academicYear, Number(term)) // fee gate
+      await examService.getStudentResults(sid, academicYear, Number(term), learnerRead(req)) // fee gate + publication
     } catch (err: unknown) {
-      return sendError(res, err, { tags: { module: 'exams' } })
+      return sendResultsError(res, err)
     }
     const result = await prisma.termResult.findFirst({ where: { studentId: sid, academicYear, term: Number(term) } })
     if (!result?.reportCardKey) return res.status(404).json({ error: 'Report card not yet generated.' })
@@ -487,9 +499,9 @@ examsRouter.get('/report-card/:studentId/data', verifyAuth,
     }
 
     try {
-      await examService.getStudentResults(sid, academicYear, Number(term)) // fee gate
+      await examService.getStudentResults(sid, academicYear, Number(term), learnerRead(req)) // fee gate + publication
     } catch (err: unknown) {
-      return sendError(res, err, { tags: { module: 'exams' } })
+      return sendResultsError(res, err)
     }
 
     const termNum = Number(term) as 1 | 2 | 3
@@ -532,9 +544,9 @@ examsRouter.post('/report-card/mine', verifyAuth,
     if (!student) return res.status(404).json({ error: 'No student record is linked to your account.' })
 
     try {
-      await examService.getStudentResults(student.id, academicYear, termNum) // fee gate + release check
+      await examService.getStudentResults(student.id, academicYear, termNum, { publishedOnly: true }) // fee gate + publication
     } catch (err: unknown) {
-      return sendError(res, err, { tags: { module: 'exams' } })
+      return sendResultsError(res, err)
     }
 
     const result = await reportCardService.generateSingleReportCard(student.id, termNum, academicYear, req.user!.uid)

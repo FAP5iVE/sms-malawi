@@ -94,6 +94,8 @@ export const PAGE_ACCESS: Record<string, readonly UserRole[]> = {
   // error/outage data can incidentally reference internal identifiers or
   // stack traces not appropriate for broad staff visibility.
   '/monitoring': ['admin', 'high_rank'],
+  // [Student 360 SIS-0.1] Data checks: admin only, matching GET /students/integrity-report.
+  '/monitoring/data-checks': ['admin'],
   // Guardian portal: the parent role reaches ONLY this tree (plus /login and the
   // change-password page). No staff or student role has any business here.
   '/parent': ['parent'],

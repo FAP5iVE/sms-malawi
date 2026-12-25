@@ -28,7 +28,9 @@ interface Props {
 }
 
 export function AdmitStudentDialog({ application, busy, error, onClose, onConfirm }: Props) {
-  const { academicYear } = useEffectiveViewingPeriod()
+  const { academicYear: viewingYear } = useEffectiveViewingPeriod()
+  // Classes are per year: offer the year applied for, which the server enforces.
+  const academicYear = application.academicYear ?? viewingYear
   const { data: classes, isLoading } = useClasses(academicYear ?? undefined)
   const form = application.applyingForForm
 

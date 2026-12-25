@@ -59,6 +59,11 @@ export function StudentProgressTab({ academicYear, term }: Period) {
           </p>
         </div>
       ) : null}
+      {d?.currentUnpublished ? (
+        <p role="status" className="rounded-xl app-tint p-4 text-sm text-brand-navy">
+          Results for this term have not been published yet.
+        </p>
+      ) : null}
       <ReportKpiStrip
         isLoading={q.isLoading}
         kpis={d && d.current ? [
@@ -85,7 +90,7 @@ export function StudentProgressTab({ academicYear, term }: Period) {
             data={(d?.subjects ?? []).map((s) => ({ x: s.subject, score: s.score }))}
             series={[{ key: 'score', label: 'Score' }]}
             height={260}
-            emptyStateMessage={d?.currentWithheld ? 'Results are being held back.' : 'No results for this term yet.'}
+            emptyStateMessage={d?.currentWithheld ? 'Results are being held back.' : d?.currentUnpublished ? 'Results are not published yet.' : 'No results for this term yet.'}
             ariaLabel="My score in each subject this term"
           />
         </ChartCard>
@@ -96,7 +101,7 @@ export function StudentProgressTab({ academicYear, term }: Period) {
             rows={d?.subjects}
             rowKey={(r) => r.subject}
             exportLabel="My subject results"
-            emptyMessage={d?.currentWithheld ? 'Results are being held back.' : 'No results for this term yet.'}
+            emptyMessage={d?.currentWithheld ? 'Results are being held back.' : d?.currentUnpublished ? 'Results are not published yet.' : 'No results for this term yet.'}
             defaultSort={{ key: 'score', direction: 'asc' }}
             columns={[
               { key: 'subject', label: 'Subject', sortValue: (r) => r.subject },
