@@ -360,6 +360,7 @@ model Attendance {
                                          // match), no DB-level FK across the
                                          // Firebase-UID/Postgres boundary is possible
   createdAt DateTime @default(now())
+  updatedAt DateTime @default(now()) @updatedAt // HC-1.2: when the mark last changed
 
   @@unique([studentId, classId, date])
   @@index([classId, date])
@@ -5786,4 +5787,33 @@ model AcademicTerm {
 
   @@unique([academicYear, term])
   @@map("academic_terms")
+}
+
+// One change to a mark that already existed (HC-1.2). The first mark writes none; the earliest row's
+// previousStatus and previousMarkedByUid are how the first mark is recovered.
+// attendanceId is deliberately not a relation, so the history outlives the row it describes.
+model AttendanceCorrection {
+  id                  String                      @id @default(cuid())
+  attendanceId        String
+  studentId           String
+  classId             String
+  date                DateTime // same type as Attendance.date
+  previousStatus      AttendanceStatus
+  newStatus           AttendanceStatus
+  previousMarkedByUid String?
+  correctedByUid      String
+  reasonCode          AttendanceCorrectionReason? // required once the register's day is past, in Malawi (HD-17)
+  reasonText          String? // only with OTHER
+  correctedAt         DateTime                    @default(now())
+
+  @@index([studentId, date])
+  @@index([attendanceId])
+  @@map("attendance_corrections")
+}
+
+enum AttendanceCorrectionReason {
+  MARKED_IN_ERROR
+  ARRIVED_LATE
+  ABSENCE_EXPLAINED
+  OTHER
 }

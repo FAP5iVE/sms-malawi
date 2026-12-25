@@ -35,6 +35,8 @@ import { ACADEMIC_TERMS, parseAcademicYear } from '@shared/constants/malawi'
 import type { AttendanceEntryInput } from '@shared/schemas/student'
 import type { UserRole } from '@shared/types/roles'
 import { findTermRange } from '@/server/services/history/academicTerms' // HC-SEAM:att-range
+import { recordMarks } from '@/server/services/history/attendanceCorrections' // HC-SEAM:att-upsert
+import type { CorrectionReason } from '@shared/schemas/history'
 
 /** Truncates a YYYY-MM-DD string to a midnight-UTC Date — attendance is
  *  day-granularity, matching the Attendance.date column's convention. */
@@ -44,10 +46,11 @@ function toDateOnly(dateStr: string): Date {
 
 // ─────────────────────────────────────────────────────────
 //  MARK ATTENDANCE
-//  One or many students, one class, one day. Each entry is upserted
-//  independently — re-marking the same student/class/day updates the
-//  existing row (matching the old Firestore setDoc({merge: true}) UX)
-//  rather than erroring on the unique constraint.
+//  One or many students, one class, one day. Re-marking the same
+//  student/class/day updates the existing row (matching the old Firestore
+//  setDoc({merge: true}) UX) rather than erroring on the unique constraint.
+//  The rows are written by history/attendanceCorrections.ts, which keeps
+//  each changed mark and asks for a reason on a past day (HC-1.2).
 // ─────────────────────────────────────────────────────────
 
 export async function markAttendance(
@@ -55,34 +58,10 @@ export async function markAttendance(
   date:      string,
   entries:   AttendanceEntryInput[],
   markedBy:  string,
-  actorRole: UserRole
+  actorRole: UserRole,
+  reason?:   CorrectionReason
 ): Promise<void> {
-  const day = toDateOnly(date)
-
-  await prisma.$transaction(
-    entries.map((entry) =>
-      prisma.attendance.upsert({
-        where: {
-          studentId_classId_date: {
-            studentId: entry.studentId,
-            classId,
-            date: day,
-          },
-        },
-        create: {
-          studentId: entry.studentId,
-          classId,
-          date:      day,
-          status:    entry.status,
-          markedBy,
-        },
-        update: {
-          status:   entry.status,
-          markedBy,
-        },
-      })
-    )
-  )
+  await recordMarks(classId, date, entries, markedBy, reason) // HC-SEAM:att-upsert
 
   await auditService.log({
     action:     'attendance.marked',

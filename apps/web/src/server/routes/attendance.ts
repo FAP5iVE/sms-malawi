@@ -31,6 +31,7 @@ import { hasAnyPermission } from '@shared/types/permissions'
 import { prisma } from '@/lib/prisma'
 import { MarkAttendanceSchema } from '@shared/schemas/student'
 import * as attendanceService from '@/server/services/attendanceService'
+import { ReasonRequiredError } from '@/server/services/history/attendanceCorrections' // [HC-1.2]
 
 export const attendanceRouter = Router()
 attendanceRouter.use(verifyAuth)
@@ -101,13 +102,15 @@ attendanceRouter.post(
     }
 
     const user = req.user!
-    await attendanceService.markAttendance(
-      classId,
-      parsed.data.date,
-      parsed.data.entries,
-      user.uid,
-      user.role
-    )
+    const { date, entries, reasonCode, reasonText } = parsed.data
+    try {
+      await attendanceService.markAttendance(classId, date, entries, user.uid, user.role, { reasonCode, reasonText })
+    } catch (err) {
+      // HC-1.2: a past day's mark would change and no reason was given. Nothing was saved.
+      if (!(err instanceof ReasonRequiredError)) throw err
+      res.status(422).json({ error: err.message, code: err.code, changes: err.changes })
+      return
+    }
     res.status(200).json({ message: 'Attendance recorded.' })
   }
 )

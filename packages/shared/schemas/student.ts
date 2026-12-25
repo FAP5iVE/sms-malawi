@@ -24,6 +24,7 @@
  * [DEPENDS ON]: none
  */
 import { z } from 'zod'
+import { checkCorrectionReason, correctionReasonFields } from './history'
 import {
   MALAWI_SUBJECTS,
   ADMISSION_TYPES,
@@ -435,10 +436,13 @@ export const AttendanceEntrySchema = z.object({
   status: AttendanceStatusSchema,
 })
 
-export const MarkAttendanceSchema = z.object({
-  date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Use YYYY-MM-DD format'),
-  entries: z.array(AttendanceEntrySchema).min(1, 'At least one attendance entry is required'),
-})
+export const MarkAttendanceSchema = z
+  .object({
+    date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Use YYYY-MM-DD format'),
+    entries: z.array(AttendanceEntrySchema).min(1, 'At least one attendance entry is required'),
+    ...correctionReasonFields, // HC-1.2: why a past day's mark is being changed
+  })
+  .superRefine(checkCorrectionReason)
 
 // ─── INFERRED TYPES ──────────────────────────────────────
 export type CreateStudentInput = z.infer<typeof CreateStudentSchema>

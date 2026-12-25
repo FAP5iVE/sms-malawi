@@ -2,18 +2,25 @@
  * apps/web/src/server/routes/history.ts
  *
  * [CHANGE TYPE]: NEW FILE
- * [PLAN]: Historical Continuity HC-1.1; permissions in docs/historical-continuity/04-timeline-ui-and-permissions.md §2.
+ * [PLAN]: Historical Continuity HC-1.1 and HC-1.2; permissions in docs/historical-continuity/04-timeline-ui-and-permissions.md §2.
  * [PURPOSE]: Routes owned by Historical Continuity.
  *
  * Mounted in lib/api-app.ts, ahead of /settings (whose GET /:key would otherwise answer 404 for this path):
  *   app.use('/settings/academic-terms', verifyAuth, academicTermsRouter)
+ *   app.use('/attendance/corrections', verifyAuth, attendanceCorrectionsRouter)
+ *   app.use('/students/:studentId/attendance-corrections', verifyAuth, studentAttendanceCorrectionsRouter)
  */
 import 'server-only'
 import { Router } from 'express'
 import { requireRole } from '@/lib/verifyAuth'
+import { requireAnyPermission } from '@/server/middleware/verifyPermission'
 import { sendError } from '@/server/lib/sendError'
+import { resolveTermDateRange } from '@/server/services/attendanceService'
+import { getClassDayCorrections, getStudentCorrections } from '@/server/services/history/attendanceCorrections'
 import { getTermCalendar, saveTermCalendar } from '@/server/services/history/academicTerms'
-import { AcademicTermsSaveSchema, AcademicYearKeySchema } from '@shared/schemas/history'
+import {
+  AcademicTermsSaveSchema, AcademicYearKeySchema, ClassCorrectionsQuerySchema, StudentCorrectionsQuerySchema,
+} from '@shared/schemas/history'
 
 export const academicTermsRouter = Router()
 
@@ -35,5 +42,37 @@ academicTermsRouter.put('/', requireRole(['admin', 'high_rank']), async (req, re
     return res.json(await saveTermCalendar(input.data, { uid: req.user!.uid, role: req.user!.role }))
   } catch (err) {
     return sendError(res, err, { tags: { module: 'history', route: 'academic-terms' } })
+  }
+})
+
+// ─── Attendance corrections (HC-1.2) ────────────────────────────────────────
+// Staff only (HQ-05): the roles that mark registers or read a student's attendance. Not limited to a teacher's
+// own class, the same as reading the register itself.
+
+const readCorrections = requireAnyPermission(['class.markAttendance', 'student.viewAttendance'])
+
+export const attendanceCorrectionsRouter = Router()
+
+attendanceCorrectionsRouter.get('/', readCorrections, async (req, res) => {
+  const query = ClassCorrectionsQuerySchema.safeParse(req.query)
+  if (!query.success) return res.status(400).json({ error: 'Choose a class and a date.' })
+  try {
+    return res.json(await getClassDayCorrections(query.data.classId, query.data.date))
+  } catch (err) {
+    return sendError(res, err, { tags: { module: 'history', route: 'attendance-corrections' } })
+  }
+})
+
+export const studentAttendanceCorrectionsRouter = Router({ mergeParams: true })
+
+studentAttendanceCorrectionsRouter.get('/', readCorrections, async (req, res) => {
+  const query = StudentCorrectionsQuerySchema.safeParse(req.query)
+  if (!query.success) return res.status(400).json({ error: 'Choose an academic year and a term.' })
+  const { studentId } = req.params as { studentId: string }
+  try {
+    const range = await resolveTermDateRange(query.data.year, query.data.term)
+    return res.json(await getStudentCorrections(studentId, range))
+  } catch (err) {
+    return sendError(res, err, { tags: { module: 'history', route: 'student-attendance-corrections' } })
   }
 })

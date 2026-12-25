@@ -10,6 +10,26 @@ import 'server-only'
 import { getAcademicYearForDate } from '@shared/constants/malawi/academic'
 import type { IntegrityCheck } from './contracts'
 
+/** IC-17: a correction history whose attendance row is gone, or whose latest new mark is not the mark on the row. */
+const correctionsMatchRegister: IntegrityCheck = {
+  code: 'IC-17',
+  title: 'Attendance corrections that do not match the register',
+  severity: 'medium',
+  async run(db) {
+    const bad = await db.$queryRaw<Array<{ attendanceId: string }>>`
+      SELECT latest."attendanceId"
+      FROM (
+        SELECT DISTINCT ON ("attendanceId") "attendanceId", "newStatus"
+        FROM "attendance_corrections"
+        ORDER BY "attendanceId", "correctedAt" DESC, "id" DESC
+      ) AS latest
+      LEFT JOIN "attendance_records" AS a ON a."id" = latest."attendanceId"
+      WHERE a."id" IS NULL OR a."status" <> latest."newStatus"
+      ORDER BY latest."attendanceId"`
+    return { count: bad.length, sampleIds: bad.slice(0, 10).map((r) => r.attendanceId) }
+  },
+}
+
 /** IC-18: attendance recorded in an academic year whose term dates were never entered. Counts years, not rows. */
 const termDatesMissing: IntegrityCheck = {
   code: 'IC-18',
@@ -26,4 +46,4 @@ const termDatesMissing: IntegrityCheck = {
   },
 }
 
-export const historyIntegrityChecks: IntegrityCheck[] = [termDatesMissing]
+export const historyIntegrityChecks: IntegrityCheck[] = [correctionsMatchRegister, termDatesMissing]
