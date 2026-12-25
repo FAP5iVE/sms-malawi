@@ -117,7 +117,11 @@ import { assetsRouter }        from '@/server/routes/assets'
 import { galleryRouter }       from '@/server/routes/gallery'
 import { authRouter }          from '@/server/routes/auth'
 import { settingsRouter }      from '@/server/routes/settings'
-import { academicTermsRouter } from '@/server/routes/history' // [HC-1.1]
+import {
+  academicTermsRouter,                 // [HC-1.1]
+  attendanceCorrectionsRouter,         // [HC-1.2]
+  studentAttendanceCorrectionsRouter,  // [HC-1.2]
+} from '@/server/routes/history'
 import { signaturesRouter }    from '@/server/routes/signatures'
 import { auditRouter }         from '@/server/routes/audit'
 import { sessionsRouter }      from '@/server/routes/sessions'
@@ -241,6 +245,7 @@ export function createApiApp() {
   app.use(activityLogger)
 
   // ── 6. Domain routers ─────────────────────────────────────────────────────
+  app.use('/students/:studentId/attendance-corrections', verifyAuth, studentAttendanceCorrectionsRouter) // [HC-1.2]
   app.use('/students',        studentsRouter)
   app.use('/parent',          parentRouter)       // guardian (parent) API: role 'parent' only; fenced in verifyAuth
   app.use('/guardian-claim',  guardianClaimRouter) // PUBLIC: code -> account. See routes/guardianClaim.ts
@@ -248,6 +253,7 @@ export function createApiApp() {
   app.use('/classes',         classesRouter)
   app.use('/applications',    applicationsRouter)
   app.use('/assignments',     assignmentsRouter)
+  app.use('/attendance/corrections', verifyAuth, attendanceCorrectionsRouter) // [HC-1.2]
   app.use('/attendance',      attendanceRouter)
   // [P2-03] The payment-accounts registry. Registered before /finances so its paths are not caught there.
   app.use('/finances/financial-accounts', financeAccountsRouter)

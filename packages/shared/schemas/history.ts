@@ -98,3 +98,72 @@ export interface AcademicTermCalendar {
   academicYear: string
   terms: AcademicTermView[]
 }
+
+// ─── Attendance corrections (HC-1.2) ────────────────────────────────────────
+
+export const ATTENDANCE_CORRECTION_REASONS = ['MARKED_IN_ERROR', 'ARRIVED_LATE', 'ABSENCE_EXPLAINED', 'OTHER'] as const
+export type AttendanceCorrectionReasonCode = (typeof ATTENDANCE_CORRECTION_REASONS)[number]
+
+export const ATTENDANCE_REASON_LABELS: Record<AttendanceCorrectionReasonCode, string> = {
+  MARKED_IN_ERROR: 'Marked in error',
+  ARRIVED_LATE: 'Arrived late',
+  ABSENCE_EXPLAINED: 'Absence explained',
+  OTHER: 'Other',
+}
+
+export const CORRECTION_NOTE_MAX = 200
+
+/** Spread into the attendance request, then checked by checkCorrectionReason. */
+export const correctionReasonFields = {
+  reasonCode: z.enum(ATTENDANCE_CORRECTION_REASONS).optional(),
+  reasonText: z.string().trim().max(CORRECTION_NOTE_MAX, `Keep the note to ${CORRECTION_NOTE_MAX} characters.`).optional(),
+}
+
+export interface CorrectionReason {
+  reasonCode?: AttendanceCorrectionReasonCode
+  reasonText?: string
+}
+
+/** A note goes with "Other", and only with "Other". */
+export function checkCorrectionReason({ reasonCode, reasonText }: CorrectionReason, ctx: z.RefinementCtx): void {
+  const problem = (message: string) => ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['reasonText'], message })
+  if (reasonCode === 'OTHER' && !reasonText) problem('Say what the reason is.')
+  if (reasonCode !== 'OTHER' && reasonText !== undefined) problem('A note can only be added to "Other".')
+}
+
+export type AttendanceMark = 'PRESENT' | 'ABSENT' | 'LATE'
+
+/** The 422 body when a past day's marks would change and no reason was given. Nothing has been saved. */
+export interface ReasonRequiredBody {
+  error: string
+  code: 'REASON_REQUIRED'
+  changes: Array<{ studentId: string; from: AttendanceMark; to: AttendanceMark }>
+}
+
+/** One student's corrected day: the first mark, then each change in the order made. Staff only. */
+export interface AttendanceCorrectionDay {
+  attendanceId: string
+  studentId: string
+  /** "YYYY-MM-DD" */
+  date: string
+  original: { status: AttendanceMark; byName: string; at: string | null }
+  changes: Array<{
+    id: string
+    from: AttendanceMark
+    to: AttendanceMark
+    byName: string
+    at: string
+    reasonCode: AttendanceCorrectionReasonCode | null
+    reasonText: string | null
+  }>
+}
+
+export const ClassCorrectionsQuerySchema = z.object({
+  classId: z.string().min(1),
+  date: TermDateSchema,
+})
+
+export const StudentCorrectionsQuerySchema = z.object({
+  year: AcademicYearKeySchema,
+  term: z.enum(['1', '2', '3']).transform((t) => Number(t) as 1 | 2 | 3),
+})

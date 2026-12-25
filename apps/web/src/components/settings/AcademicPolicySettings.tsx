@@ -67,6 +67,8 @@ export function AcademicPolicySettings() {
     min_attendance_pct:     '80',
     report_card_comment_required: 'true',
   })
+  /** The current academic year as saved, which the term dates table follows. The dropdown above may be ahead of it. */
+  const [savedYear, setSavedYear] = useState('')
   const [loading, setLoading] = useState(true)
   const [saving,  setSaving]  = useState(false)
   const [saved,   setSaved]   = useState(false)
@@ -74,7 +76,10 @@ export function AcademicPolicySettings() {
 
   useEffect(() => {
     apiFetch<Partial<AcademicPolicy>>('/settings/academic-policy')
-      .then((data) => setPolicy((prev) => ({ ...prev, ...data })))
+      .then((data) => {
+        setPolicy((prev) => ({ ...prev, ...data }))
+        setSavedYear(data.current_academic_year ?? '')
+      })
       .catch((e) => setError(e instanceof Error ? e.message : 'Failed to load'))
       .finally(() => setLoading(false))
   }, [])
@@ -88,6 +93,7 @@ export function AcademicPolicySettings() {
     setSaving(true); setError(null); setSaved(false)
     try {
       await apiFetch('/settings/academic-policy', { method: 'PATCH', body: JSON.stringify(policy) })
+      setSavedYear(policy.current_academic_year)
       setSaved(true)
       setTimeout(() => setSaved(false), 3000)
     } catch (err) {
@@ -207,7 +213,7 @@ export function AcademicPolicySettings() {
       </form>
 
       {/* [HC-1.1] Term dates per academic year. Outside the form: it saves on its own. */}
-      <AcademicTermsTable initialYear={policy.current_academic_year} />
+      <AcademicTermsTable currentYear={savedYear} />
     </div>
   )
 }

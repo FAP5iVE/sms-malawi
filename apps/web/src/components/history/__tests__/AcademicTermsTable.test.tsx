@@ -36,7 +36,7 @@ const save = () => screen.getByRole('button', { name: 'Save term dates' }) as HT
 const sentTerms = () => JSON.parse((h.apiFetch.mock.calls.at(-1)![1] as { body: string }).body) as unknown
 const open = async (entered: Record<number, [string, string]> = {}) => {
   h.apiFetch.mockResolvedValueOnce(calendar(entered))
-  render(<AcademicTermsTable initialYear="2025/2026" />)
+  render(<AcademicTermsTable currentYear="2025/2026" />)
   await screen.findByLabelText('Term 1 start date')
 }
 
@@ -45,7 +45,7 @@ beforeEach(() => { h.apiFetch.mockReset() })
 describe('AcademicTermsTable', () => {
   it('says it is loading', () => {
     h.apiFetch.mockReturnValue(new Promise(() => {}))
-    render(<AcademicTermsTable initialYear="2025/2026" />)
+    render(<AcademicTermsTable currentYear="2025/2026" />)
     expect(screen.getByText('Loading term dates…')).toBeInTheDocument()
   })
 
@@ -134,14 +134,14 @@ describe('AcademicTermsTable', () => {
 
   it('says so when the person may not see term dates', async () => {
     h.apiFetch.mockRejectedValueOnce(new ApiError('Access denied for your role', 403))
-    render(<AcademicTermsTable initialYear="2025/2026" />)
+    render(<AcademicTermsTable currentYear="2025/2026" />)
     expect(await screen.findByText('You do not have access to term dates.')).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Try again' })).not.toBeInTheDocument()
   })
 
   it('offers to try again when loading fails', async () => {
     h.apiFetch.mockRejectedValueOnce(new Error('Network error'))
-    render(<AcademicTermsTable initialYear="2025/2026" />)
+    render(<AcademicTermsTable currentYear="2025/2026" />)
     expect((await screen.findByRole('alert')).textContent).toContain('Network error')
     h.apiFetch.mockResolvedValueOnce(calendar())
     fireEvent.click(screen.getByRole('button', { name: 'Try again' }))
@@ -150,7 +150,62 @@ describe('AcademicTermsTable', () => {
 
   it('falls back to this year when the stored current year is blank', async () => {
     h.apiFetch.mockReturnValue(new Promise(() => {}))
-    render(<AcademicTermsTable initialYear="" />)
+    render(<AcademicTermsTable currentYear="" />)
     expect(h.apiFetch.mock.calls[0]![0]).toMatch(/year=\d{4}%2F\d{4}$/)
   })
 })
+
+describe('AcademicTermsTable follows the saved current year', () => {
+  const chosen = () => (screen.getByLabelText('Academic year for term dates') as HTMLSelectElement).value
+  const openFollowing = async () => {
+    h.apiFetch.mockResolvedValueOnce(calendar())
+    const view = render(<AcademicTermsTable currentYear="2025/2026" />)
+    await screen.findByLabelText('Term 1 start date')
+    return (year: string) => view.rerender(<AcademicTermsTable currentYear={year} />)
+  }
+  const next = () => calendar({}, '2027/2028')
+
+  it('moves to the new year and loads its dates', async () => {
+    const setCurrent = await openFollowing()
+    h.apiFetch.mockResolvedValueOnce(next())
+    setCurrent('2027/2028')
+
+    expect(chosen()).toBe('2027/2028')
+    expect(await screen.findByText('No dates entered for 2027/2028. The default dates below are in use.')).toBeInTheDocument()
+    expect(h.apiFetch).toHaveBeenLastCalledWith('/settings/academic-terms?year=2027%2F2028')
+  })
+
+  it('waits while dates are unsaved, and moves once they are undone', async () => {
+    const setCurrent = await openFollowing()
+    fireEvent.change(input('Term 1 start date'), { target: { value: '2025-09-08' } })
+    setCurrent('2027/2028')
+
+    expect(chosen()).toBe('2025/2026')
+    expect(input('Term 1 start date').value).toBe('2025-09-08')
+    h.apiFetch.mockResolvedValueOnce(next())
+    fireEvent.click(screen.getByRole('button', { name: 'Undo changes' }))
+    await waitFor(() => expect(chosen()).toBe('2027/2028'))
+  })
+
+  it('moves once unsaved dates are saved', async () => {
+    const setCurrent = await openFollowing()
+    fireEvent.change(input('Term 1 start date'), { target: { value: '2025-09-08' } })
+    setCurrent('2027/2028')
+    h.apiFetch.mockResolvedValueOnce(calendar({ 1: ['2025-09-08', '2025-12-15'] })).mockResolvedValueOnce(next())
+    fireEvent.click(save())
+
+    await waitFor(() => expect(chosen()).toBe('2027/2028'))
+    expect(h.apiFetch.mock.calls.map((c) => c[0])).toEqual([
+      '/settings/academic-terms?year=2025%2F2026', '/settings/academic-terms?year=2025%2F2026', '/settings/academic-terms?year=2027%2F2028',
+    ])
+  })
+
+  it('leaves a year the person picked when the current year has not changed', async () => {
+    const setCurrent = await openFollowing()
+    h.apiFetch.mockResolvedValueOnce(calendar({}, '2024/2025'))
+    fireEvent.change(screen.getByLabelText('Academic year for term dates'), { target: { value: '2024/2025' } })
+    setCurrent('2025/2026')
+    expect(chosen()).toBe('2024/2025')
+  })
+})
+

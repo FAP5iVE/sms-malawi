@@ -7,6 +7,8 @@
  * [PLAN]: Historical Continuity HC-1.1; Part 6 row B1. Hosted by components/settings/AcademicPolicySettings.tsx.
  * [PURPOSE]: The dates of each term, per academic year. Attendance totals on report cards, transcripts and student
  *   summaries are counted between these dates. A term nobody has entered uses the built-in default dates.
+ *   The table opens on the saved current academic year and follows it when it is saved as a different one, waiting
+ *   while there are unsaved dates so nothing typed is lost.
  */
 
 import { useCallback, useEffect, useState } from 'react'
@@ -26,8 +28,10 @@ const entered = (terms: AcademicTermView[]) =>
 
 type Load = { state: 'loading' } | { state: 'denied' } | { state: 'error'; message: string } | { state: 'ready' }
 
-export function AcademicTermsTable({ initialYear }: { initialYear: string }) {
-  const [year, setYear] = useState(() => initialYear || getAcademicYearForDate())
+export function AcademicTermsTable({ currentYear }: { currentYear: string }) {
+  const [year, setYear] = useState(() => currentYear || getAcademicYearForDate())
+  /** The current year the table last moved to. */
+  const [followed, setFollowed] = useState(currentYear)
   /** Bumped by "Try again", so the same year is asked for again. */
   const [attempt, setAttempt] = useState(0)
   const request = `${year}#${attempt}`
@@ -74,6 +78,12 @@ export function AcademicTermsTable({ initialYear }: { initialYear: string }) {
   }
 
   const dirty = JSON.stringify(entered(draft)) !== JSON.stringify(entered(stored))
+
+  // Adjusting state while rendering, not in an effect, so the old year is never shown for a frame.
+  if (currentYear !== followed && !dirty && !saving) {
+    setFollowed(currentYear)
+    if (currentYear && currentYear !== year) startOver(() => setYear(currentYear))
+  }
 
   function change(term: number, patch: Partial<AcademicTermView>) {
     setSaved(false)

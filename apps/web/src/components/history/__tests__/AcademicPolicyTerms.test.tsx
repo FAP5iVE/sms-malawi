@@ -11,7 +11,7 @@ const h = vi.hoisted(() => ({ table: vi.fn() }))
 vi.mock('@/lib/api-client', () => ({ apiFetch: async () => ({ current_academic_year: '2024/2025' }) }))
 vi.mock('@/components/shared/AcademicYearSelect', () => ({ AcademicYearSelect: () => null }))
 vi.mock('@/components/history/AcademicTermsTable', () => ({
-  AcademicTermsTable: (props: { initialYear: string }) => { h.table(props); return <div data-testid="terms-table" /> },
+  AcademicTermsTable: (props: { currentYear: string }) => { h.table(props); return <div data-testid="terms-table" /> },
 }))
 
 import { AcademicPolicySettings } from '@/components/settings/AcademicPolicySettings'
@@ -27,6 +27,6 @@ describe('AcademicPolicySettings term dates', () => {
     expect(screen.getByText(/fee revenue recognition and finance reports\./)).toBeInTheDocument()
     expect(screen.getByText(/Attendance totals use the academic term dates by year, below\./)).toBeInTheDocument()
     expect(table.closest('form')).toBeNull()
-    expect(h.table).toHaveBeenLastCalledWith({ initialYear: '2024/2025' })
+    expect(h.table).toHaveBeenLastCalledWith({ currentYear: '2024/2025' })
   })
 })

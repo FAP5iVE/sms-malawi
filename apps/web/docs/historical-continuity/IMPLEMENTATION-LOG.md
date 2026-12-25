@@ -96,3 +96,45 @@ With the suite running again: 3,816 tests pass and **23 fail in 10 files**. The 
 **Seen on `main`, not part of HC**
 
 - The production build of `0381b83` failed: `20270113010000_fixed_assets` inserts into `account_mappings` without `"updatedAt"` (`20270113020000_inventory_valuation` has the same insert). The owner is fixing it. HC-1.1 cannot deploy until it is fixed and the failed migration is resolved.
+
+## 2026-12-25: HC-1.2 attendance corrections
+
+| Check | Result |
+|---|---|
+| HV-01 | `main` still at `0381b83`. No Student 360 implementation on any branch, so no Student 360 region was touched. |
+| HV-10 | The register is `components/classes/AttendanceSheet.tsx` on the class page. There is no separate staff screen for one student's attendance, so the term list (A5) sits inside the register's history panel. |
+| HV-13 | `markAttendance` preamble and class audit entry are unchanged; only the upsert loop was replaced, marked `HC-SEAM:att-upsert`. |
+| HV-15 | HC migration is `20270115000000_hc_attendance_corrections`, after HC-1.1's. `prisma migrate deploy` still cannot replay an empty database (see "Seen on `main`" above). With the two finance inserts corrected in a scratch copy, all 92 migrations applied in order with `psql`. |
+| HV-16 | Both new routes have a screen that calls them, every new component is imported, and no permission key was added. |
+
+**Added:** `Attendance.updatedAt`, `AttendanceCorrection` model and migration; `services/history/attendanceCorrections.ts`; `GET /attendance/corrections` and `GET /students/:studentId/attendance-corrections`; reason rule on `POST /attendance/class/:classId`; `components/history/` dialog, day history and register hook (`HC-SEAM:ui-att`); check IC-17 (latest correction disagrees with the register); a retention row; a timeline source.
+
+**Behaviour:** changing an existing mark keeps the old value and who set it. For a past day (Africa/Blantyre) the server refuses the change until a reason is given. A first mark, a re-save with no change and a same-day change need no reason.
+
+**Rulings**
+
+| # | Ruling | Why | Cost if wrong |
+|---|---|---|---|
+| R14 | `Attendance.updatedAt` has a database default as well as `@updatedAt` | Existing rows, and writes made while the old build is still serving, need a value | Existing rows show the migration time as their last change |
+| R15 | Saves for one class and day run one at a time (transaction advisory lock) | Two concurrent saves otherwise record the same "previous" value | A second save for the same class and day waits for the first |
+| R16 | `OTHER` requires a note, up to 200 characters; no other reason accepts one | A bare "Other" explains nothing | One more step for that choice |
+| R17 | A student listed twice in one request takes the last entry | Matches the old upsert loop | None known |
+| R18 | The "popover" is a panel under the student's row | It holds a list that grows, on small phones | Visual preference |
+| R19 | Reading history needs `class.markAttendance` or `student.viewAttendance`, not the class itself | The same keys Part 6 lists | A teacher can read another class's history |
+| R20 | The timeline shows the reason's label and never the typed note | The note is free text about a child | The note is visible only on the register |
+| R21 | The terms table follows a saved change of current academic year, waiting while it has unsaved dates (closes HC-1.1's deferred item) | The page should not need reopening, and typed dates should not be lost | The table can lag behind until the dates are saved or cleared |
+
+**Deferred**
+
+- If a save fails for a reason other than the missing reason, after the date picker has moved to another day, the rollback puts the earlier day's marks on screen until the next refresh. `main` does the same.
+- Closing the page or changing tab before the server has answered a past-day change drops the question; nothing is saved.
+
+**Verification (on the HC-1.1 base)**
+
+- Unit: 4,187 pass, 23 fail. The same 23 fail without this task's changes.
+- `typecheck` clean; `lint` 2 errors and 3 warnings, the same as without the changes.
+- `next build` (without migrations) passes. `hills:ratchets` exits 1, as it did before.
+- The migration ran twice on local Postgres 16. The service, the IC-17 query and the timeline source ran there through Prisma's JavaScript query compiler, including concurrent saves; with the lock removed those tests failed.
+- Not run: the integration suite, and the screen inside the running app.
+- Review: self-review only. The independent review stopped at a usage limit before reporting. The self-review found two faults in the register (a late answer dropped, and two days' marks mixed into one question); both are fixed with tests that failed first.
+

@@ -36,7 +36,11 @@
  *   The sheet now also renders failures INLINE instead of letting them
  *   escape: a 403 shows a clear "restricted" panel, anything else a retry
  *   button, and the page around it keeps working.
- * [DEPENDS ON]: apps/web/src/hooks/useAttendance.ts
+ * [HC-1.2] Changing a mark on a past day asks for a reason, and a changed mark is
+ *   marked "Edited" with its history. Both live in components/history
+ *   (useRegisterHistory); this file only calls them (HC-SEAM:ui-att).
+ * [DEPENDS ON]: apps/web/src/hooks/useAttendance.ts,
+ *   apps/web/src/components/history/useRegisterHistory.tsx
  */
 'use client'
 
@@ -46,6 +50,7 @@ import { CheckCircle2, XCircle, Clock3, AlertTriangle, ChevronLeft, ChevronRight
 import { format, addDays, subDays, isToday as isTodayFn } from 'date-fns'
 import type { ApiAttendanceRecord } from '@shared/types/api'
 import { ApiError } from '@/lib/api-client'
+import { useRegisterHistory } from '@/components/history/useRegisterHistory' // HC-SEAM:ui-att
 
 // Stable fallback for "no data yet". MUST be a module-level constant, never an
 // inline `= []` default: a fresh array each render defeats the reference
@@ -73,6 +78,16 @@ interface AttendanceSheetProps {
 
 type Status = 'PRESENT' | 'ABSENT' | 'LATE'
 type AttendanceRecord = Record<string, Status>
+
+/** The register as the server has it. */
+function savedMarks(students: Student[], fetched: ApiAttendanceRecord[]): AttendanceRecord {
+  const marks: AttendanceRecord = {}
+  for (const student of students) {
+    const existing = fetched.find((r) => r.studentId === student.id)
+    if (existing) marks[student.id] = existing.status
+  }
+  return marks
+}
 
 const STATUS_CONFIG: Record<Status, { icon: typeof CheckCircle2; label: string; short: string }> = {
   PRESENT: { icon: CheckCircle2, label: 'Present', short: 'P' },
@@ -106,7 +121,7 @@ export function AttendanceSheet({ classId, students, readOnly = false, classTeac
 
   const { data, isLoading, isError, error, refetch, isFetching } = useClassAttendance(classId, dateStr)
   const fetched = data ?? NO_RECORDS
-  const { mutate: markAttendance, isPending: saving } = useMarkAttendance()
+  const { mutateAsync: markAttendance, isPending: saving } = useMarkAttendance()
 
   const [record, setRecord] = useState<AttendanceRecord>({})
   const [saveError, setSaveError] = useState<string | null>(null)
@@ -123,13 +138,22 @@ export function AttendanceSheet({ classId, students, readOnly = false, classTeac
     setPrevFetched(fetched)
     setPrevStudents(students)
     setPrevDateStr(dateStr)
-    const seeded: AttendanceRecord = {}
-    for (const student of students) {
-      const existing = fetched.find((r) => r.studentId === student.id)
-      if (existing) seeded[student.id] = existing.status
-    }
-    setRecord(seeded)
+    setRecord(savedMarks(students, fetched))
     setSaveError(null)
+  }
+
+  const history = useRegisterHistory({ // HC-SEAM:ui-att
+    classId, date: dateStr, students, hasMarks: fetched.length > 0, save: markAttendance,
+    onDiscard: () => { setRecord(savedMarks(students, fetched)); void refetch() },
+  })
+
+  // history.record() resolves when saved, or when it has to ask for a reason first.
+  // Its promise is awaited per call, so a quick second tap cannot swallow the first one's answer.
+  function save(entries: Array<{ studentId: string; status: Status }>, previousRecord: AttendanceRecord) {
+    history.record(entries).catch(() => {
+      setRecord(previousRecord)
+      setSaveError('Failed to save attendance. Please try again.')
+    })
   }
 
   function setStatus(studentId: string, status: Status) {
@@ -137,15 +161,7 @@ export function AttendanceSheet({ classId, students, readOnly = false, classTeac
     setSaveError(null)
     const previousRecord = record
     setRecord({ ...record, [studentId]: status })
-    markAttendance(
-      { classId, date: dateStr, entries: [{ studentId, status }] },
-      {
-        onError: () => {
-          setRecord(previousRecord)
-          setSaveError('Failed to save attendance. Please try again.')
-        },
-      },
-    )
+    save([{ studentId, status }], previousRecord)
   }
 
   // [FINDING-09] Bulk mark-all-present — a real, expected feature for a
@@ -158,15 +174,7 @@ export function AttendanceSheet({ classId, students, readOnly = false, classTeac
     const next: AttendanceRecord = { ...record }
     for (const s of students) next[s.id] = 'PRESENT'
     setRecord(next)
-    markAttendance(
-      { classId, date: dateStr, entries: students.map((s) => ({ studentId: s.id, status: 'PRESENT' as const })) },
-      {
-        onError: () => {
-          setRecord(previousRecord)
-          setSaveError('Failed to save attendance. Please try again.')
-        },
-      },
-    )
+    save(students.map((s) => ({ studentId: s.id, status: 'PRESENT' as const })), previousRecord)
   }
 
   const markedCount = Object.keys(record).length
@@ -248,6 +256,9 @@ export function AttendanceSheet({ classId, students, readOnly = false, classTeac
         </div>
       )}
 
+      {history.notice}
+      {history.dialog}
+
       {/* ── Bulk action ──────────────────────────────────────────────── */}
       {!readOnly && students.length > 0 && (
         <div className="py-2.5 border-b border-base">
@@ -276,49 +287,52 @@ export function AttendanceSheet({ classId, students, readOnly = false, classTeac
           {students.map((student) => {
             const status = record[student.id]
             return (
-              <div
-                key={student.id}
-                className="flex items-center justify-between gap-3 px-2 -mx-2 py-3 rounded-lg hover:bg-page transition-colors flex-wrap sm:flex-nowrap"
-              >
-                <p className="text-sm font-medium text-body min-w-0 flex-1">
-                  {student.firstName} {student.lastName}
-                </p>
+              <div key={student.id}>
+                <div
+                  className="flex items-center justify-between gap-3 px-2 -mx-2 py-3 rounded-lg hover:bg-page transition-colors flex-wrap sm:flex-nowrap"
+                >
+                  <p className="text-sm font-medium text-body min-w-0 flex-1">
+                    {student.firstName} {student.lastName}
+                    {history.marker(student.id)}
+                  </p>
 
-                {readOnly ? (
-                  status ? (
-                    <span className={`inline-flex items-center gap-1.5 text-xs font-semibold shrink-0 ${BADGE_CLS[status]}`}>
-                      {STATUS_CONFIG[status].label}
-                    </span>
+                  {readOnly ? (
+                    status ? (
+                      <span className={`inline-flex items-center gap-1.5 text-xs font-semibold shrink-0 ${BADGE_CLS[status]}`}>
+                        {STATUS_CONFIG[status].label}
+                      </span>
+                    ) : (
+                      <span className="text-xs text-muted shrink-0">Not marked</span>
+                    )
                   ) : (
-                    <span className="text-xs text-muted shrink-0">Not marked</span>
-                  )
-                ) : (
-                  // [FINDING-07] Segmented, always-visible controls — each
-                  // status is its own button, tap the one you want
-                  // directly. Replaces the old single cycling button that
-                  // required repeated taps to reach a specific status.
-                  <div className="flex items-center gap-1.5 shrink-0" role="group" aria-label={`Attendance for ${student.firstName} ${student.lastName}`}>
-                    {(Object.keys(STATUS_CONFIG) as Status[]).map((s) => {
-                      const { icon: Icon, label, short } = STATUS_CONFIG[s]
-                      const active = status === s
-                      return (
-                        <button
-                          key={s}
-                          type="button"
-                          onClick={() => setStatus(student.id, s)}
-                          aria-pressed={active}
-                          aria-label={`Mark ${student.firstName} ${student.lastName} as ${label}`}
-                          className={`min-h-11 min-w-11 px-2.5 rounded-lg border flex items-center justify-center gap-1 text-xs font-semibold transition-colors
-                            ${active ? ACTIVE_CLS[s] : 'bg-page border-base text-muted hover:border-brand-teal/40 hover:text-body'}`}
-                        >
-                          <Icon className="w-3.5 h-3.5" aria-hidden />
-                          <span className="hidden sm:inline">{label}</span>
-                          <span className="sm:hidden">{short}</span>
-                        </button>
-                      )
-                    })}
-                  </div>
-                )}
+                    // [FINDING-07] Segmented, always-visible controls — each
+                    // status is its own button, tap the one you want
+                    // directly. Replaces the old single cycling button that
+                    // required repeated taps to reach a specific status.
+                    <div className="flex items-center gap-1.5 shrink-0" role="group" aria-label={`Attendance for ${student.firstName} ${student.lastName}`}>
+                      {(Object.keys(STATUS_CONFIG) as Status[]).map((s) => {
+                        const { icon: Icon, label, short } = STATUS_CONFIG[s]
+                        const active = status === s
+                        return (
+                          <button
+                            key={s}
+                            type="button"
+                            onClick={() => setStatus(student.id, s)}
+                            aria-pressed={active}
+                            aria-label={`Mark ${student.firstName} ${student.lastName} as ${label}`}
+                            className={`min-h-11 min-w-11 px-2.5 rounded-lg border flex items-center justify-center gap-1 text-xs font-semibold transition-colors
+                              ${active ? ACTIVE_CLS[s] : 'bg-page border-base text-muted hover:border-brand-teal/40 hover:text-body'}`}
+                          >
+                            <Icon className="w-3.5 h-3.5" aria-hidden />
+                            <span className="hidden sm:inline">{label}</span>
+                            <span className="sm:hidden">{short}</span>
+                          </button>
+                        )
+                      })}
+                    </div>
+                  )}
+                </div>
+                {history.panel(student.id)}
               </div>
             )
           })}

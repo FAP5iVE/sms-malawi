@@ -10,6 +10,7 @@ import type { HistoryDb } from '@/server/services/history/contracts'
 
 const db = (attendanceDays: string[], enteredYears: string[]) => ({
   attendance: { groupBy: vi.fn(async () => attendanceDays.map((d) => ({ date: new Date(`${d}T00:00:00.000Z`) }))) },
+  attendanceCorrection: { count: async () => 0 },
   academicTerm: {
     findMany: vi.fn(async () => enteredYears.map((academicYear) => ({ academicYear }))),
     count: vi.fn(async () => enteredYears.length),
@@ -36,8 +37,8 @@ describe('IC-18 term dates not entered', () => {
 
 describe('retention', () => {
   it('declares term dates as school configuration that is kept', async () => {
-    await expect(retentionContribution(db([], ['2025/2026', '2025/2026', '2025/2026']))).resolves.toEqual([
+    await expect(retentionContribution(db([], ['2025/2026', '2025/2026', '2025/2026']))).resolves.toContainEqual(
       { table: 'academic_terms', rule: 'school configuration: kept', eligibleCount: 0, totalCount: 3 },
-    ])
+    )
   })
 })
