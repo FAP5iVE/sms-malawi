@@ -5774,3 +5774,16 @@ enum CashCountStatus {
 }
 
 // ===== HC: historical continuity =====
+
+// Dates of one term of one academic year (HC-1.1, HD-08). A term with no row uses the built-in ACADEMIC_TERMS dates.
+model AcademicTerm {
+  id           String   @id @default(cuid())
+  academicYear String // "2025/2026"
+  term         Int
+  startDate    DateTime @db.Date
+  endDate      DateTime @db.Date
+  createdAt    DateTime @default(now())
+
+  @@unique([academicYear, term])
+  @@map("academic_terms")
+}

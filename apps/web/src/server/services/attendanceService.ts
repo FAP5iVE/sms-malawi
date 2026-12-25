@@ -34,6 +34,7 @@ import * as auditService from '@/server/services/auditService'
 import { ACADEMIC_TERMS, parseAcademicYear } from '@shared/constants/malawi'
 import type { AttendanceEntryInput } from '@shared/schemas/student'
 import type { UserRole } from '@shared/types/roles'
+import { findTermRange } from '@/server/services/history/academicTerms' // HC-SEAM:att-range
 
 /** Truncates a YYYY-MM-DD string to a midnight-UTC Date — attendance is
  *  day-granularity, matching the Attendance.date column's convention. */
@@ -135,6 +136,17 @@ export interface TermAttendanceSummary {
   daysAbsent:  number
   daysLate:    number
   totalDays:   number
+  /** First and last day counted, "YYYY-MM-DD". */
+  periodStart: string
+  periodEnd:   string
+}
+
+/** The days that make up a term: the dates the school entered for that year (HC-1.1), else the default dates.
+ *  Every attendance count goes through here, so two screens never count different days for the same term.
+ *  getTermDateRange() supplies the defaults and rejects a year or term that does not exist. */
+export async function resolveTermDateRange(academicYear: string, term: number): Promise<{ start: Date; end: Date }> {
+  const defaults = getTermDateRange(academicYear, term)
+  return (await findTermRange(academicYear, term)) ?? defaults // HC-SEAM:att-range
 }
 
 /** Resolves an academicYear ("2025/2026") + term (1|2|3) to a real
@@ -191,7 +203,7 @@ export async function getAttendanceSummaryForTerm(
   academicYear: string,
   term:         number,
 ): Promise<TermAttendanceSummary> {
-  const { start, end } = getTermDateRange(academicYear, term)
+  const { start, end } = await resolveTermDateRange(academicYear, term)
 
   const grouped = await prisma.attendance.groupBy({
     by:     ['status'],
@@ -208,5 +220,7 @@ export async function getAttendanceSummaryForTerm(
     daysAbsent,
     daysLate,
     totalDays: daysPresent + daysAbsent + daysLate,
+    periodStart: start.toISOString().slice(0, 10),
+    periodEnd: end.toISOString().slice(0, 10),
   }
 }

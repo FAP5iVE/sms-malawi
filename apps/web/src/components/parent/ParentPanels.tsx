@@ -25,6 +25,7 @@
 import { useState, type ReactNode } from 'react'
 import { AlertTriangle, CalendarDays, CheckCircle2, ChevronLeft, ChevronRight, Clock3, FileText, Loader2, Lock, XCircle } from 'lucide-react'
 import { ApiError } from '@/lib/api-client'
+import { formatCountedRange } from '@/lib/reportFormat'
 import { Modal } from '@/components/shared/Modal'
 import { PrintableReportCard } from '@/components/shared/PrintableReportCard'
 import {
@@ -389,6 +390,9 @@ export function AttendancePanel({ linkId }: { linkId: string }) {
                 <span className="text-xs text-muted pl-2" aria-label="Period shown">{d.period.academicYear}</span>
               </div>
             </div>
+            {d.summary.periodStart && (
+              <p className="text-xs text-muted -mt-2 mb-4">{formatCountedRange(d.summary.periodStart, d.summary.periodEnd)}</p>
+            )}
             <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
               <div className="p-3 rounded-lg bg-page">
                 <p className="text-xs text-muted mb-1">Present</p>

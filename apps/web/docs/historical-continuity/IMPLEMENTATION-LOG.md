@@ -53,3 +53,46 @@ With the suite running again: 3,816 tests pass and **23 fail in 10 files**. The 
 `settings.actions` 7, `guardianSchemaMigration` 4, `FlatSurface` 3, `AdmitStudentDialog` 2, `routeContract` 2, `dashboardStructure` 1, `financeClaimRoutes` 1, `assignmentService` 1, `passwordResetService` 1, `riskService` 1.
 
 `financeClaimRoutes` ("a replayed request answers 200 and says it is a replay") fails under the project's `vitest.config` and passes under a minimal config; the cause was not investigated.
+
+## 2026-12-24: HC-1.1 academic terms
+
+| Check | Result |
+|---|---|
+| HV-01 | `main` at `0381b83`; since `9e9bc56` it has only the finance P9 and P8-05/06 work. No Student 360 implementation on any branch, so no Student 360 region was touched. |
+| HV-10 | Terms API is mounted at `/api/settings/academic-terms`, ahead of `/api/settings` (its `GET /:key` would otherwise answer for the path). The screen is part of Settings, Academic policy. |
+| HV-13 | `markAttendance` is unchanged. In `getAttendanceSummaryForTerm` only the date window changed, marked `HC-SEAM:att-range`. |
+| HV-15 | HC migration is `20270114000000_hc_academic_terms`, after `20270113020000_inventory_valuation`, the latest on `main`. |
+| HV-16 | The route has a screen that calls it, the component is imported by a page section, and no permission key was added. |
+
+**Added:** `AcademicTerm` model and migration; `services/history/academicTerms.ts`; `routes/history.ts`; `packages/shared/schemas/history.ts`; `components/history/AcademicTermsTable.tsx`; check IC-18 (attendance in a year with no term dates); a retention row.
+
+**Behaviour:** attendance totals use the term dates entered for that year, and the built-in dates for a term with none. Staff and parents see the range counted.
+
+**Rulings**
+
+| # | Ruling | Why | Cost if wrong |
+|---|---|---|---|
+| R7 | The older `term1_start`…`term3_end` settings stay, relabelled as calendar, report card and finance term dates | The plan did not mention them. They drive the calendar, the next-term date on report cards, fee revenue recognition and finance reports | A school enters term dates in two places; joining them is its own task |
+| R8 | Every attendance count uses the new window, not only `getAttendanceSummaryForTerm` | Otherwise the dashboard, risk flags and reports disagree with a student's own total | Wider change than the plan listed |
+| R9 | Assignment, library and enrolment windows are unchanged | They are not attendance | Those figures can use different dates from attendance |
+| R10 | Order and overlap are checked against the calendar in force (entered and built-in), including the neighbouring years; dates must fall in the year's two calendar years | Checking entered rows alone let terms overlap | A school with an unusual year cannot enter it |
+| R11 | `PUT` requires `expected` and answers 409 if the stored rows differ; it replaces the year's set | A stale screen would otherwise delete another admin's entry | Any other caller must send `expected` |
+| R12 | The table also has CHECK constraints (term 1 to 3, start before end); the audit action is medium severity | The rules hold for any writer | A later change to the rules needs a migration |
+| R13 | Analytics files that call the new window have no `HC-SEAM` marker | They only import from `attendanceService` | A small merge conflict with SIS-1.6 |
+
+**Deferred**
+
+- The terms table does not follow a change to "Current academic year" saved in the form above it until the page is reopened.
+
+**Verification (on `main` `0381b83` merged with HC-0 `779f331`)**
+
+- Unit: 4,121 pass, 23 fail. The same 23 fail without this task's changes.
+- `typecheck` clean; `lint` 2 errors and 3 warnings, the same as without the changes.
+- `hills:test`, `hills:contrast` and `next build` (without migrations) pass. `hills:ratchets` exits 1, as it did before.
+- The service, check and retention queries ran against Postgres (PGlite) through Prisma's WebAssembly query compiler, not the native engine production uses. Concurrent saves were not exercised.
+- Not run: the integration suite, and the screen inside the running app.
+- Review: one independent reviewer; its two correctness findings and one data-loss finding are fixed.
+
+**Seen on `main`, not part of HC**
+
+- The production build of `0381b83` failed: `20270113010000_fixed_assets` inserts into `account_mappings` without `"updatedAt"` (`20270113020000_inventory_valuation` has the same insert). The owner is fixing it. HC-1.1 cannot deploy until it is fixed and the failed migration is resolved.

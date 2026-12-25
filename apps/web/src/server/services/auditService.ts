@@ -309,6 +309,9 @@ export const ACTION_SEVERITY: Readonly<Record<string, Severity>> = {
   'report.pdf_generated':         SEVERITY.LOW,
   'report.xlsx_exported':         SEVERITY.LOW,
   'report.transcript_generated':  SEVERITY.MEDIUM,
+
+  // ===== HC =====
+  'academic_terms.updated':       SEVERITY.MEDIUM,
 }
 
 function resolveSeverity(action: string): Severity {

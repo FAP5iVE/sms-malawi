@@ -36,7 +36,7 @@ vi.mock('@/server/services/registerReportingService', () => ({
   loadTermWindow: h.window, loadYearWindow: h.yearWindow, registerTotals: h.totals,
 }))
 vi.mock('@/server/services/ledgerStatementService', () => ({ incomeStatement: h.incomeStatement }))
-vi.mock('@/server/services/attendanceService', () => ({ getAttendanceSummaryForTerm: vi.fn(), getTermDateRange: vi.fn() }))
+vi.mock('@/server/services/attendanceService', () => ({ getAttendanceSummaryForTerm: vi.fn(), resolveTermDateRange: vi.fn() }))
 vi.mock('@/server/services/gradeService', () => ({ getPassingGrades: vi.fn(), isPassingClassification: vi.fn(), isDistinctionGrade: vi.fn() }))
 vi.mock('@/server/services/analytics/financeAnalytics', () => ({ loadBudgetPosition: vi.fn() }))
 

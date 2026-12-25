@@ -1997,6 +1997,9 @@ export interface ApiOwnAttendanceSummary {
   daysLate:       number
   totalDays:      number
   attendanceRate: number
+  /** First and last day counted, "YYYY-MM-DD" (HC-1.1). */
+  periodStart:    string
+  periodEnd:      string
 }
 
 export interface ApiLibraryDigitalStats {

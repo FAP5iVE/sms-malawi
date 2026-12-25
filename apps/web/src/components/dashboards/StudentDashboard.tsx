@@ -57,6 +57,7 @@ import type { ChartDataPoint } from '@/components/shared/chart'
 import type { QuickAction } from '@/components/shared/QuickActions'
 import { StudentResultsView } from '@/components/exams/StudentResultsView'
 import { StudentIdentityLine } from '@/components/students/StudentIdentity'
+import { formatCountedRange } from '@/lib/reportFormat'
 import { useStudentMe } from '@/hooks/useStudents'
 import { useStudentPerformanceTrend, useOwnAttendance } from '@/hooks/useAnalytics'
 import { useMyOverview, useMyAttention } from '@/hooks/reporting/useStudentReporting'
@@ -192,7 +193,7 @@ export function StudentDashboard() {
         </TrendCard>
         <TrendCard
           title="My attendance"
-          sub={term ? `Term ${term} · ${academicYear}` : 'This term'}
+          sub={[term ? `Term ${term} · ${academicYear}` : 'This term', formatCountedRange(attendance?.periodStart, attendance?.periodEnd)].filter(Boolean).join(' · ')}
           isLoading={attendanceLoadingAll}
           isError={attendanceError}
           onRetry={() => void refetchAttendance()}

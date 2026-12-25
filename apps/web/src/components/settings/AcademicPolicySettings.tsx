@@ -25,6 +25,7 @@ import { StatusText } from '@/components/shared/StatusText'
 import { Loader2, Save }       from 'lucide-react'
 import { apiFetch }            from '@/lib/api-client'
 import { AcademicYearSelect }  from '@/components/shared/AcademicYearSelect'
+import { AcademicTermsTable }  from '@/components/history/AcademicTermsTable'
 
 const inputCls = 'w-full min-h-11 border border-base rounded-xl px-3 py-2.5 text-sm bg-page text-body focus:outline-none focus:ring-2 focus:ring-brand-teal/25'
 
@@ -139,7 +140,11 @@ export function AcademicPolicySettings() {
 
         {/* Term Dates */}
         <div className="pb-5 border-b border-base">
-          <h3 className="font-heading font-semibold text-sm text-body mb-4">Term calendar dates</h3>
+          <h3 className="font-heading font-semibold text-sm text-body">Calendar, report card and finance term dates</h3>
+          <p className="text-xs text-muted mt-0.5 mb-4">
+            Used by the school calendar, the next term date on report cards, fee revenue recognition and finance reports.
+            Attendance totals use the academic term dates by year, below.
+          </p>
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             {([
               ['term1_start', 'Term 1 Start'],
@@ -200,6 +205,9 @@ export function AcademicPolicySettings() {
           {saved && <StatusText tone="success" size="md">Saved</StatusText>}
         </div>
       </form>
+
+      {/* [HC-1.1] Term dates per academic year. Outside the form: it saves on its own. */}
+      <AcademicTermsTable initialYear={policy.current_academic_year} />
     </div>
   )
 }

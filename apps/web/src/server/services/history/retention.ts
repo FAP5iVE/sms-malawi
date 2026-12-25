@@ -4,9 +4,11 @@
  * [CHANGE TYPE]: NEW FILE
  * [PLAN]: Historical Continuity HC-0.1; contract C3.
  * [PURPOSE]: Which Student 360 retention rule each HC table follows, for INT-6 to feed into the retention review.
- *   It only counts; nothing here (or anywhere in either plan) deletes. No HC table exists yet, so there are no rows.
+ *   It only counts; nothing here (or anywhere in either plan) deletes. Each task adds the row for its own table.
  */
 import 'server-only'
 import type { RetentionContribution } from './contracts'
 
-export const retentionContribution: RetentionContribution = async () => []
+export const retentionContribution: RetentionContribution = async (db) => [
+  { table: 'academic_terms', rule: 'school configuration: kept', eligibleCount: 0, totalCount: await db.academicTerm.count() },
+]

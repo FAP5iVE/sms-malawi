@@ -117,6 +117,7 @@ import { assetsRouter }        from '@/server/routes/assets'
 import { galleryRouter }       from '@/server/routes/gallery'
 import { authRouter }          from '@/server/routes/auth'
 import { settingsRouter }      from '@/server/routes/settings'
+import { academicTermsRouter } from '@/server/routes/history' // [HC-1.1]
 import { signaturesRouter }    from '@/server/routes/signatures'
 import { auditRouter }         from '@/server/routes/audit'
 import { sessionsRouter }      from '@/server/routes/sessions'
@@ -274,6 +275,8 @@ export function createApiApp() {
   // settings request 403'd (requireRole with no req.user) or crashed
   // (/settings/notifications' req.user!.uid). Required for R15's
   // SETTING_KEYS-driven header term badge and dashboard year/term reads.
+  // [HC-1.1] Ahead of /settings: its GET /:key would answer 404 for this path.
+  app.use('/settings/academic-terms', verifyAuth, academicTermsRouter)
   app.use('/settings',        verifyAuth, settingsRouter)
   app.use('/signatures',      verifyAuth, signaturesRouter)
   app.use('/audit',           auditRouter)

@@ -1,0 +1,100 @@
+/**
+ * packages/shared/schemas/history.ts
+ *
+ * [CHANGE TYPE]: NEW FILE
+ * [PLAN]: Historical Continuity HC-1.1 (docs/historical-continuity/03-service-and-workflow-spec.md §3).
+ * [PURPOSE]: Request shapes and rules for Historical Continuity endpoints.
+ */
+import { z } from 'zod'
+import { getTermDatesForYear, parseAcademicYear, type TermNumber } from '../constants/malawi/academic'
+
+// ─── Term calendar ──────────────────────────────────────────────────────────
+
+export const AcademicYearKeySchema = z.string().regex(/^\d{4}\/\d{4}$/, 'Choose an academic year.').refine((value) => {
+  const [start, end] = value.split('/').map(Number)
+  return end === start! + 1
+}, 'An academic year covers two years in a row, for example 2025/2026.')
+
+/** A real calendar date written "YYYY-MM-DD". "2026-02-30" is not one. */
+const isRealDate = (value: string) => {
+  const date = new Date(`${value}T00:00:00.000Z`)
+  return !Number.isNaN(date.getTime()) && date.toISOString().startsWith(value)
+}
+const TermDateSchema = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Enter both dates.').refine(isRealDate, 'That date does not exist.')
+
+export const AcademicTermInputSchema = z.object({
+  term: z.union([z.literal(1), z.literal(2), z.literal(3)]),
+  startDate: TermDateSchema,
+  endDate: TermDateSchema,
+})
+export type AcademicTermInput = z.infer<typeof AcademicTermInputSchema>
+
+/** "2025-09-08" as "8 Sept 2025", for messages. */
+export const formatTermDay = (iso: string) =>
+  new Date(`${iso}T00:00:00.000Z`).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC' })
+
+/**
+ * The whole set of entered terms for one year, with `expected`: the entered terms the screen loaded before editing,
+ * so that one person's save cannot silently undo another's. A term left out keeps its default dates, so the rules are checked
+ * against the calendar that would actually be in effect: entered dates, filled in with the defaults.
+ */
+export const AcademicTermsSaveSchema = z
+  .object({
+    academicYear: AcademicYearKeySchema,
+    terms: z.array(AcademicTermInputSchema).max(3),
+    expected: z.array(AcademicTermInputSchema).max(3),
+  })
+  .superRefine(({ academicYear, terms }, ctx) => {
+    const problem = (message: string) => ctx.addIssue({ code: z.ZodIssueCode.custom, message })
+    // Zod still calls this after a field has failed; a malformed year or date has already been reported.
+    if (!AcademicYearKeySchema.safeParse(academicYear).success) return
+    if (terms.some((t) => !TermDateSchema.safeParse(t.startDate).success || !TermDateSchema.safeParse(t.endDate).success)) return
+    const { startYear, endYear } = parseAcademicYear(academicYear)
+    const entered = new Map<TermNumber, AcademicTermInput>()
+    let valid = true
+
+    for (const t of terms) {
+      if (entered.has(t.term)) { problem(`Term ${t.term} is listed more than once.`); valid = false }
+      entered.set(t.term, t)
+      if (t.endDate <= t.startDate) { problem(`Term ${t.term} must end after it starts.`); valid = false }
+      if ([t.startDate, t.endDate].some((d) => ![startYear, endYear].includes(Number(d.slice(0, 4))))) {
+        problem(`Term ${t.term} dates must fall in ${startYear} or ${endYear}.`)
+        valid = false
+      }
+    }
+    if (!valid) return
+
+    const calendar = getTermDatesForYear(academicYear).map((d) => {
+      const t = entered.get(d.term)
+      return t
+        ? { term: d.term, start: t.startDate, end: t.endDate, isDefault: false }
+        : { term: d.term, start: d.start, end: d.end, isDefault: true }
+    })
+    for (let i = 1; i < calendar.length; i++) {
+      const before = calendar[i - 1]!
+      const next = calendar[i]!
+      if (next.start > before.end || (before.isDefault && next.isDefault)) continue
+      const missing = [before, next].find((t) => t.isDefault)
+      problem(
+        `Term ${next.term}${next.isDefault ? ' (default dates)' : ''} must start after Term ${before.term}` +
+        `${before.isDefault ? ' (default dates)' : ''} ends (${formatTermDay(before.end)}).` +
+        (missing ? ` Enter Term ${missing.term} as well.` : ''),
+      )
+    }
+  })
+export type AcademicTermsSave = z.infer<typeof AcademicTermsSaveSchema>
+
+export interface AcademicTermView {
+  term: TermNumber
+  startDate: string
+  endDate: string
+  /** `entered` = saved by the school; `default` = the built-in dates are in effect. */
+  source: 'entered' | 'default'
+  defaultStartDate: string
+  defaultEndDate: string
+}
+
+export interface AcademicTermCalendar {
+  academicYear: string
+  terms: AcademicTermView[]
+}

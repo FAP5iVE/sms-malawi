@@ -7,6 +7,23 @@
  *   to Student 360's Data checks page.
  */
 import 'server-only'
+import { getAcademicYearForDate } from '@shared/constants/malawi/academic'
 import type { IntegrityCheck } from './contracts'
 
-export const historyIntegrityChecks: IntegrityCheck[] = []
+/** IC-18: attendance recorded in an academic year whose term dates were never entered. Counts years, not rows. */
+const termDatesMissing: IntegrityCheck = {
+  code: 'IC-18',
+  title: 'Attendance in a year with no term dates',
+  severity: 'medium',
+  async run(db) {
+    const [days, entered] = await Promise.all([
+      db.attendance.groupBy({ by: ['date'] }),
+      db.academicTerm.findMany({ select: { academicYear: true }, distinct: ['academicYear'] }),
+    ])
+    const covered = new Set(entered.map((t) => t.academicYear))
+    const missing = [...new Set(days.map((d) => getAcademicYearForDate(d.date)))].filter((y) => !covered.has(y)).sort()
+    return { count: missing.length, sampleIds: missing.slice(0, 10) }
+  },
+}
+
+export const historyIntegrityChecks: IntegrityCheck[] = [termDatesMissing]

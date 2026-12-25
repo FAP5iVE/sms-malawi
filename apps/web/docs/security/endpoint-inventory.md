@@ -8,9 +8,9 @@ Every server entry point, extracted from source by `test/security/endpointInvent
 
 | Measure | Count |
 |---|---:|
-| Express endpoints (mounted under `/api`) | 865 |
-| — mutations (non-GET) | 427 |
-| — with a role/permission gate | 775 (396 mutations) |
+| Express endpoints (mounted under `/api`) | 867 |
+| — mutations (non-GET) | 428 |
+| — with a role/permission gate | 777 (397 mutations) |
 | — signed-in only, with a declared policy | 65 |
 | — public (no identity) | 25 |
 | — declared `cron-or-admin` | 1 |
@@ -827,6 +827,13 @@ Columns: **Client IDs** = path params plus `body` / `query` when the handler rea
 |:-:|---|---|---|---|---|
 |  | GET | `/api/health` | `requireRole([admin])` |  | — |
 |  | GET | `/api/health/ping` | **none (public)** | public-site | — |
+
+### history
+
+| M | Method | Path | Access | Declared policy | Client IDs |
+|:-:|---|---|---|---|---|
+|  | GET | `/api/settings/academic-terms` | `requireRole([admin, high_rank])` |  | query |
+| ● | PUT | `/api/settings/academic-terms` | `requireRole([admin, high_rank])` |  | body, query |
 
 ### holidays
 
