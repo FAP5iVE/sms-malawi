@@ -83,6 +83,8 @@ export interface ApiStudent {
   status: string
   classId?: string
   class?: { id: string; name: string; form: number }
+  /** Detail view only: the open row of the placement ledger (null when the student is in no class). */
+  placement?: ApiStudentPlacement | null
   feeBalance?: number
   riskLevel?: 'NONE' | 'LOW' | 'MEDIUM' | 'HIGH'
   /** 0-100 composite from the unified risk engine (riskService). */
@@ -90,6 +92,26 @@ export interface ApiStudent {
   riskFactors?: ApiRiskFactor[]
   /** Cross-module observations, e.g. "fee arrears together with absence…". */
   riskInsights?: string[]
+}
+
+/** One stretch of time in one class. It covers [startDate, endDate); endDate is null while it is open. */
+export interface ApiStudentPlacement {
+  id: string
+  classId: string
+  className: string
+  classStream: string | null
+  academicYear: string
+  form: number
+  startDate: string
+  endDate: string | null
+  startReason: 'ADMISSION' | 'PROMOTION' | 'REPEAT' | 'CLASS_CHANGE' | 'REACTIVATION' | 'CORRECTION'
+  endReason: 'PROMOTED' | 'REPEATED' | 'CLASS_CHANGE' | 'EXITED' | 'GRADUATED' | 'CORRECTION' | null
+}
+
+/** PATCH /students/:id answers the student plus this when the edit moved them to another class. */
+export interface ApiStudentUpdateResult extends ApiStudent {
+  /** True when the invoices already raised may not match what the new class is charged. Nothing was changed. */
+  feeStructureDiffers?: boolean
 }
 
 /** Response shape of POST /applications/:id/convert and POST /students/from-application/:id */
@@ -1718,6 +1740,8 @@ export interface ApiExamReport {
 
 export interface ApiStudentReport {
   results: Pick<ApiTermResult, 'id' | 'academicYear' | 'term' | 'average' | 'grade' | 'position' | 'passStatus'>[]
+  /** Released terms a learner cannot read until the fees are paid. Empty for staff. */
+  withheld: { academicYear: string; term: number }[]
 }
 
 /** GET /reports/hr — reportService.getHRReport() */

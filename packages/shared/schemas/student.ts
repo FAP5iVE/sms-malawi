@@ -183,6 +183,14 @@ export type StudentSelfRegistrationInput = z.infer<typeof StudentSelfRegistratio
 
 export const UpdateStudentSchema = CreateStudentSchema.partial().extend({
   status: StudentStatusSchema.optional(),
+  /** Why the student is moving to a different form. */
+  classChangeReason: optionalText(300),
+})
+
+/** PATCH /students/:id/status, beside the exit details when archiving. */
+export const StatusChangeNoteSchema = z.object({
+  reason:  optionalText(300),
+  classId: z.string().trim().min(1).optional(),
 })
 
 // ─── APPLICATION ─────────────────────────────────────────

@@ -138,3 +138,32 @@ describe('AttendanceSheet — the class list changed while marking', () => {
   })
 })
 
+// Student 360 SIS-2.9 (parity row 6A-12): a register for a past date.
+describe('AttendanceSheet — a student who was not in the class on that date', () => {
+  it('names them, then saves everyone else', async () => {
+    const posts: Array<{ entries: Array<{ studentId: string }> }> = []
+    const [first, second] = STUDENTS
+    fetchImpl = (_path, init) => {
+      if (init?.method !== 'POST') return Promise.resolve([])
+      const body = JSON.parse(String(init.body)) as { entries: Array<{ studentId: string }> }
+      posts.push(body)
+      return body.entries.some((e) => e.studentId === first!.id)
+        ? Promise.reject(new ApiError('The class list changed. Reload to continue.', 409, { offenders: [first!.id] }))
+        : Promise.resolve({})
+    }
+    wrap(<AttendanceSheet classId="c1" students={STUDENTS} />)
+
+    fireEvent.click(await screen.findByRole('button', { name: /mark all present/i }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Reload class list' }))
+
+    expect(await screen.findByText('1 mark is not saved yet.')).toBeInTheDocument()
+    expect(screen.getByText(new RegExp(`${first!.firstName} ${first!.lastName} was not in this class`))).toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Save marks' }))
+    await waitFor(() => expect(posts).toHaveLength(2))
+    expect(posts[1]!.entries.map((e) => e.studentId)).toEqual([second!.id])
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Dismiss message' }))
+    await waitFor(() => expect(screen.queryByRole('alert')).not.toBeInTheDocument())
+  })
+})

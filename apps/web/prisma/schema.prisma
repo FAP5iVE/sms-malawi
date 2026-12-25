@@ -66,6 +66,7 @@ model Student {
   guardianLinks    GuardianLink[]      // Guardian PORTAL access grants (see GuardianLink). Not the contact cards above.
   supportNeeds     StudentSupportNeed[]
   yearOutcomes     StudentYearOutcome[]
+  enrollments      StudentEnrollment[] // [SIS-2] placement ledger
   createdAt        DateTime  @default(now())
   updatedAt        DateTime  @updatedAt
 
@@ -227,6 +228,7 @@ model Class {
   createdAt   DateTime  @default(now())
   updatedAt   DateTime  @updatedAt
 
+  enrollments StudentEnrollment[] // [SIS-2] placement ledger
   @@index([form])
   @@index([academicYear])
   @@index([status])
@@ -5772,3 +5774,59 @@ enum CashCountStatus {
   REJECTED
   CANCELLED
 }
+
+// ===== SIS: student 360 =====
+
+/// [SIS-2] One row per stretch of time a student spent in one class. The row covers
+/// [startDate, endDate); endDate is null while the placement is open. At most one row
+/// per student is open (partial unique index, written by hand in the migration, with
+/// the CHECK constraints). Written only by enrollmentService and, set-based, by the
+/// promotion commit. A closed row is never edited again, except for exitSnapshot
+/// inside the exit transaction; a mistake is corrected by appending rows.
+model StudentEnrollment {
+  id           String                @id @default(cuid())
+  studentId    String
+  student      Student               @relation(fields: [studentId], references: [id], onDelete: Restrict)
+  classId      String
+  class        Class                 @relation(fields: [classId], references: [id], onDelete: Restrict)
+  academicYear String // copied from the class when the row is written; never recomputed
+  form         Int
+  startDate    DateTime              @db.Date
+  endDate      DateTime?             @db.Date
+  startReason  EnrollmentStartReason
+  endReason    EnrollmentEndReason?
+  exitReason   ExitReason? // only when endReason is EXITED
+  exitNote     String?
+  exitSnapshot Json?
+  createdByUid String
+  endedByUid   String?
+  createdAt    DateTime              @default(now())
+  updatedAt    DateTime              @updatedAt
+
+  @@index([studentId, startDate])
+  @@index([classId])
+  @@index([academicYear])
+  @@map("student_enrollments")
+}
+
+enum EnrollmentStartReason {
+  ADMISSION
+  PROMOTION
+  REPEAT
+  CLASS_CHANGE
+  REACTIVATION
+  CORRECTION
+}
+
+enum EnrollmentEndReason {
+  PROMOTED
+  REPEATED
+  CLASS_CHANGE
+  EXITED
+  GRADUATED
+  CORRECTION
+}
+
+// ===== end SIS: student 360 =====
+
+// ===== HC: historical continuity =====

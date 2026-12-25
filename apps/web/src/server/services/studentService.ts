@@ -51,7 +51,7 @@ import {
 import type { UserRole } from '@shared/types/roles'
 import type { AdmissionTypeValue, ExitReasonValue } from '@shared/constants/malawi'
 import { SUPPORT_NEED_TYPES, type SupportNeedTypeValue, idNumberParts, nextIdSequence, formatIdNumber } from '@shared/constants/malawi'
-import type { ApiStudentGuardian } from '@shared/types/api'
+import type { ApiStudentGuardian, ApiStudentPlacement } from '@shared/types/api'
 import type {
   GuardianInput,
   UpdateGuardianInput,
@@ -64,6 +64,8 @@ import type {
 import type { ApiStudentWelfare, ApiSupportNeed, ApiWelfareSummary } from '@shared/types/api'
 import * as algolia from '@/server/services/algoliaService'
 import * as guardianDirectorySync from '@/server/services/guardian/guardianDirectorySync'
+import * as enrollmentService from '@/server/services/enrollmentService'
+import * as lifecycleService from '@/server/services/lifecycleService'
 import * as riskService from '@/server/services/riskService'
 import { sendEmail, getSchoolDisplayName } from '@/lib/email'
 import { generateTempPassword } from '@/lib/tempPassword'
@@ -144,39 +146,6 @@ async function assertNrbAvailable(nrbNumber: string | null, excludeStudentId?: s
       new Error(`That NRB number is already recorded for student ${clash.registrationNo}.`),
       { status: 409 },
     )
-  }
-}
-
-/**
- * A student who graduates completes their final year. The promotion run recorded
- * that year as AWAITING_MANEB, so graduation turns that same row into GRADUATED
- * (one row per student per year, so the year is not double-counted). A student
- * with no recorded year, such as one who pre-dates the history table, gets a row
- * for the current academic year. This never blocks the status change: history is
- * best-effort here, and a failure is logged rather than thrown.
- */
-async function recordGraduationOutcome(studentId: string): Promise<void> {
-  try {
-    const awaiting = await prisma.studentYearOutcome.findFirst({
-      where:   { studentId, outcome: 'AWAITING_MANEB' },
-      orderBy: { academicYear: 'desc' },
-      select:  { id: true },
-    })
-    if (awaiting) {
-      await prisma.studentYearOutcome.update({ where: { id: awaiting.id }, data: { outcome: 'GRADUATED' } })
-      return
-    }
-    const [academicYear, student] = await Promise.all([
-      settingsService.get(SETTING_KEYS.CURRENT_ACADEMIC_YEAR),
-      prisma.student.findUnique({ where: { id: studentId }, select: { class: { select: { form: true } } } }),
-    ])
-    await prisma.studentYearOutcome.upsert({
-      where:  { studentId_academicYear: { studentId, academicYear } },
-      create: { studentId, academicYear, form: student?.class?.form ?? 4, outcome: 'GRADUATED' },
-      update: { outcome: 'GRADUATED' },
-    })
-  } catch (err) {
-    logger.warn({ event: 'student.graduation_outcome_failed', studentId, err })
   }
 }
 
@@ -275,6 +244,8 @@ export interface ApiStudentDetail extends ApiStudentSummary {
   exitDate:             string | null
   /** One row per academic year, written at promotion commit. */
   yearOutcomes:         Array<{ academicYear: string; form: number; outcome: 'PROMOTED' | 'REPEATED' | 'GRADUATED' | 'AWAITING_MANEB' }>
+  /** The class the student is in now and since when (SIS-2); absent where the full record is not loaded. */
+  placement?:      ApiStudentPlacement | null
   updatedAt:       string
   /** Cross-module risk observations (profile card only). */
   riskInsights:    string[]
@@ -386,6 +357,8 @@ export interface UpdateStudentInput {
   admissionType?:        AdmissionTypeValue
   previousSchool?:       string
   reasonForTransfer?:    string
+  /** Why the student is moving to a different form. */
+  classChangeReason?:    string
 }
 
 export interface LinkFirebaseUidInput {
@@ -749,6 +722,7 @@ export async function getById(
     classForm:       row.class?.form  ?? null,
     classStream:      row.class?.stream ?? null,
     classStreamCount,
+    placement:       await enrollmentService.currentPlacement(id),
     maneb,
     photoKey:        row.photoKey,
     hasFirebaseUid:  Boolean(row.firebaseUid),
@@ -915,6 +889,14 @@ export async function create(
   actorUid:    string,
   actorRole:   UserRole
 ): Promise<ApiStudentDetail & { tempPassword?: string }> {
+  // SIS-2.4: a new record starts as Active; every later status goes through lifecycleService.
+  if (input.status && input.status !== 'ACTIVE') {
+    throw Object.assign(new Error('A new student starts as Active. Change the status from the student profile.'), { status: 400 })
+  }
+  // SIS-2.5: refuse a class that cannot take students before a login is created for them.
+  const classId = input.classId || null
+  if (classId) await enrollmentService.assertPlaceableClass(prisma, classId)
+
   // NRB numbers are unique but optional: reject a clash BEFORE provisioning a
   // login so a duplicate can't leave an orphaned Firebase account behind.
   const nrbNumber = blankToNull(input.nrbNumber)
@@ -958,7 +940,9 @@ export async function create(
   for (let attempt = 0; attempt < REGISTRATION_NO_MAX_ATTEMPTS; attempt++) {
     registrationNo = await nextRegistrationNo()
     try {
-      student = await prisma.student.create({
+      // The record and its first placement row are one transaction.
+      student = await prisma.$transaction(async (tx) => {
+        const row = await tx.student.create({
         data: {
           registrationNo,
           firstName:       input.firstName,
@@ -975,10 +959,10 @@ export async function create(
           guardianName:    input.guardianName,
           guardianPhone:   input.guardianPhone,
           guardianRelation:input.guardianRelation,
-          classId:         input.classId ? input.classId : null,
+          classId,
           photoKey:        input.photoKey ?? null,
           firebaseUid:     input.firebaseUid ?? null,
-          status:          input.status ?? 'ACTIVE',
+          status:          'ACTIVE',
           nrbNumber,
           traditionalAuthority: blankToNull(input.traditionalAuthority),
           religion:             blankToNull(input.religion),
@@ -1001,6 +985,11 @@ export async function create(
           },
         },
         select: { id: true },
+        })
+        if (classId) {
+          await enrollmentService.openPlacement(tx, { studentId: row.id, classId, reason: 'ADMISSION', actorUid })
+        }
+        return row
       })
       break
     } catch (err) {
@@ -1096,7 +1085,7 @@ export async function update(
   input:     UpdateStudentInput,
   actorUid:  string,
   actorRole: UserRole
-): Promise<ApiStudentDetail> {
+): Promise<ApiStudentDetail & { feeStructureDiffers?: boolean }> {
   // Capture before state for the audit diff
   const before = await prisma.student.findUnique({
     where:  { id },
@@ -1113,14 +1102,19 @@ export async function update(
     throw Object.assign(new Error('Student not found.'), { status: 404 })
   }
 
-  // Archiving needs a recorded reason and date, which only the Archive action
-  // collects. Refuse it here rather than archive a student with no exit record.
-  if (input.status === 'ARCHIVED' && before.status !== 'ARCHIVED') {
+  // SIS-2.4: an edit never changes the status. An old form that sends the current status back is accepted.
+  if (input.status !== undefined && input.status !== before.status) {
     throw Object.assign(
-      new Error('Use the Archive action to archive a student, so the reason for leaving is recorded.'),
+      new Error(
+        input.status === 'ARCHIVED'
+          ? 'Use the Archive action to archive a student, so the reason for leaving is recorded.'
+          : 'Use "Change status" on the student profile to change the status.',
+      ),
       { status: 400 },
     )
   }
+  // SIS-2.5: a class change goes through the placement ledger. An empty choice leaves the class as it is.
+  const toClassId = input.classId && input.classId !== before.classId ? input.classId : null
 
   const updateData: Prisma.StudentUncheckedUpdateInput = {}
   if (input.firstName        !== undefined) updateData.firstName        = input.firstName
@@ -1137,9 +1131,7 @@ export async function update(
   if (input.guardianName     !== undefined) updateData.guardianName     = input.guardianName
   if (input.guardianPhone    !== undefined) updateData.guardianPhone    = input.guardianPhone
   if (input.guardianRelation !== undefined) updateData.guardianRelation = input.guardianRelation
-  if (input.classId          !== undefined) updateData.classId          = input.classId
   if (input.photoKey         !== undefined) updateData.photoKey         = input.photoKey
-  if (input.status           !== undefined) updateData.status           = input.status
   // Demographics: '' means "clear it".
   if (input.nrbNumber            !== undefined) updateData.nrbNumber            = blankToNull(input.nrbNumber)
   if (input.traditionalAuthority !== undefined) updateData.traditionalAuthority = blankToNull(input.traditionalAuthority)
@@ -1156,8 +1148,18 @@ export async function update(
 
   const guardianTouched =
     input.guardianName !== undefined || input.guardianPhone !== undefined || input.guardianRelation !== undefined
+  let feeStructureDiffers = false
   try {
     await prisma.$transaction(async (tx) => {
+      if (toClassId) {
+        const moved = await enrollmentService.changeClass(tx, {
+          studentId: id,
+          toClassId,
+          reason:    input.classChangeReason,
+          actor:     { uid: actorUid, role: actorRole },
+        })
+        feeStructureDiffers = moved.feeStructureDiffers
+      }
       await tx.student.update({
         where: { id },
         data:  updateData,
@@ -1179,8 +1181,6 @@ export async function update(
     throw err
   }
 
-  if (input.status === 'GRADUATED' && before.status !== 'GRADUATED') await recordGraduationOutcome(id)
-
   // [Guardian portal] The legacy guardian columns were mirrored into the primary
   // guardian card above; flag any portal link whose verified details no longer match.
   if (guardianTouched) {
@@ -1194,6 +1194,7 @@ export async function update(
   for (const key of Object.keys(before)) {
     if (key in updateData) afterApplied[key] = (updateData as Record<string, unknown>)[key]
   }
+  if (toClassId) afterApplied['classId'] = toClassId
   const maskNrb = (v: unknown) => (v ? '[recorded]' : null)
   const changes = auditService.createDiff(
     { ...before, nrbNumber: maskNrb(before.nrbNumber) } as Record<string, unknown>,
@@ -1223,7 +1224,7 @@ await auditService.log({
     // above — district was collected but never synced.
     district:  updated.district ?? null,
   })
-  return updated
+  return toClassId ? { ...updated, feeStructureDiffers } : updated
 }
 
 // ─────────────────────────────────────────────────────────
@@ -1236,50 +1237,18 @@ await auditService.log({
  * When called by lower_rank, this should be routed through the
  * PendingAction workflow rather than called directly.
  */
-/** Exit reason, date and note as stored on the Student row. */
-function exitColumns(exit: StudentExitInput) {
-  return {
-    exitReason: exit.exitReason,
-    exitDate:   new Date(`${exit.exitDate}T00:00:00Z`),
-    exitNote:   blankToNull(exit.exitNote),
-  }
-}
-
 export async function softDelete(
   id:        string,
   actorUid:  string,
   actorRole: UserRole,
   exit:      StudentExitInput,
 ): Promise<void> {
-  const student = await prisma.student.findUnique({
-    where:  { id },
-    select: { status: true, registrationNo: true },
-  })
-
-  if (!student) {
-    throw Object.assign(new Error('Student not found.'), { status: 404 })
-  }
-
-  if (student.status === 'ARCHIVED') {
-    throw Object.assign(new Error('Student is already archived.'), { status: 400 })
-  }
-
-  await prisma.student.update({
-    where: { id },
-    data:  { status: 'ARCHIVED', ...exitColumns(exit) },
-  })
-
-await auditService.log({
-    action:     'student.archive',
-    entityType: 'Student',
-    entityId:   id,
-    actorUid,
-    actorRole,
-    metadata: {
-      before: { status: student.status },
-      after:  { status: 'ARCHIVED', exitReason: exit.exitReason, exitDate: exit.exitDate },
-      context: { registrationNo: student.registrationNo },
-    },
+  await lifecycleService.changeStatus({
+    studentId:   id,
+    to:          'ARCHIVED',
+    actor:       { uid: actorUid, role: actorRole },
+    exit,
+    auditAction: 'student.archive',
   })
 
   void algolia.deleteStudent(id)
@@ -1297,57 +1266,39 @@ export async function changeStatus(
   actorUid:  string,
   actorRole: UserRole,
   exit?:     StudentExitInput,
+  extra:     { reason?: string | null; classId?: string | null } = {},
 ): Promise<ApiStudentDetail> {
-  const student = await prisma.student.findUnique({
-    where:  { id },
-    select: { status: true },
+  const { from } = await lifecycleService.changeStatus({
+    studentId: id,
+    to:        newStatus,
+    actor:     { uid: actorUid, role: actorRole },
+    ...(exit ? { exit } : {}),
+    reason:    extra.reason ?? null,
+    classId:   extra.classId ?? null,
   })
 
-  if (!student) {
-    throw Object.assign(new Error('Student not found.'), { status: 404 })
+  const updated = await getById(id) as ApiStudentDetail
+  // Archiving from the list removes the search entry, so a returnee is indexed again in full.
+  if (from === 'ARCHIVED') {
+    void algolia.indexStudent({
+      objectID:       updated.id,
+      registrationNo: updated.registrationNo,
+      firstName:      updated.firstName,
+      lastName:       updated.lastName,
+      otherNames:     updated.otherNames ?? null,
+      fullName:       `${updated.firstName} ${updated.lastName}`,
+      className:      updated.className ?? null,
+      form:           updated.classForm ?? null,
+      status:         updated.status,
+      sex:            updated.sex,
+      academicYear:   null,
+      district:       updated.district ?? null,
+    })
+  } else {
+    void algolia.updateStudent({ objectID: id, status: newStatus })
   }
 
-  // Archiving records why the student left. Moving a student BACK out of
-  // ARCHIVED (a returnee) clears the exit fields so "exits by reason" counts
-  // current exits only; the audit log keeps the history.
-  const archiving = newStatus === 'ARCHIVED' && student.status !== 'ARCHIVED'
-  if (archiving && !exit) {
-    throw Object.assign(new Error('An exit reason and exit date are required to archive a student.'), { status: 400 })
-  }
-  const leavingArchive = student.status === 'ARCHIVED' && newStatus !== 'ARCHIVED'
-  const graduating = newStatus === 'GRADUATED' && student.status !== 'GRADUATED'
-
-  await prisma.student.update({
-    where: { id },
-    data:  {
-      status: newStatus,
-      ...(archiving && exit ? exitColumns(exit) : {}),
-      ...(leavingArchive ? { exitReason: null, exitDate: null, exitNote: null } : {}),
-    },
-  })
-  if (graduating) await recordGraduationOutcome(id)
-
-  await auditService.log({
-    action:     'student.status_changed',
-    entityType: 'Student',
-    entityId:   id,
-    actorUid,
-    actorRole,
-    metadata: {
-      before: { status: student.status },
-      after:  archiving && exit
-        ? { status: newStatus, exitReason: exit.exitReason, exitDate: exit.exitDate }
-        : { status: newStatus },
-    },
-  })
-
-  // [FIX] This was the one student mutation path that never synced to
-  // Algolia — create/update/archive all call the algolia service, but a
-  // plain status change (e.g. promotion, suspension) silently left the
-  // index showing the old status indefinitely.
-  void algolia.updateStudent({ objectID: id, status: newStatus })
-
-  return getById(id) as Promise<ApiStudentDetail>
+  return updated
 }
 
 // ─────────────────────────────────────────────────────────
@@ -1620,8 +1571,8 @@ export async function createFromApplication(
   for (let attempt = 0; attempt < REGISTRATION_NO_MAX_ATTEMPTS; attempt++) {
     registrationNo = await nextRegistrationNo()
     try {
-      const [createdStudent] = await withRetry(() => prisma.$transaction([
-        prisma.student.create({
+      student = await withRetry(() => prisma.$transaction(async (tx) => {
+        const row = await tx.student.create({
           data: {
             registrationNo,
             firstName:       app.firstName,
@@ -1680,8 +1631,11 @@ export async function createFromApplication(
             status:          'ACTIVE',
           },
           select: { id: true },
-        }),
-        prisma.application.update({
+        })
+        if (classId) {
+          await enrollmentService.openPlacement(tx, { studentId: row.id, classId, reason: 'ADMISSION', actorUid })
+        }
+        await tx.application.update({
           where: { id: applicationId },
           data: {
             status:            'ADMITTED',
@@ -1690,9 +1644,9 @@ export async function createFromApplication(
             // convertedStudentId updated in the second pass below
           },
           select: { id: true },
-        }),
-      ]))
-      student = createdStudent
+        })
+        return row
+      }))
       break
     } catch (err) {
       // Lost a race on the NRB number after the pre-check above: report it, don't
@@ -1858,6 +1812,12 @@ function guardianError(message: string, status = 409): Error {
   return Object.assign(new Error(message), { status })
 }
 
+/** The database allows one primary guardian per student (SIS-2.1b), so of two writers at once one is refused. */
+function asOnePrimaryConflict(err: unknown): never {
+  if ((err as { code?: string } | null)?.code !== 'P2002') throw err
+  throw guardianError('The primary guardian was changed by someone else at the same moment. Reload and try again.')
+}
+
 /** Throws unless the student has exactly one primary and at least one emergency contact. */
 async function assertGuardianRules(tx: Prisma.TransactionClient, studentId: string): Promise<void> {
   const rows = await tx.studentGuardian.findMany({
@@ -1921,7 +1881,7 @@ export async function addGuardian(
   actorUid: string,
   actorRole: UserRole,
 ): Promise<ApiStudentGuardian> {
-  const created = await prisma.$transaction(async (tx) => {
+  const write = prisma.$transaction(async (tx) => {
     await assertStudentExists(tx, studentId)
     const existing = await tx.studentGuardian.count({ where: { studentId } })
     const makePrimary = input.isPrimary === true || existing === 0
@@ -1949,6 +1909,7 @@ export async function addGuardian(
     if (makePrimary) await mirrorPrimaryGuardian(tx, studentId)
     return row
   })
+  const created = await write.catch(asOnePrimaryConflict)
 
   // [Guardian portal] Propose the new card for portal access (PENDING). Best effort.
   await guardianDirectorySync.syncAfterWrite(studentId, { uid: actorUid, role: actorRole }, 'STAFF')
@@ -1971,7 +1932,7 @@ export async function updateGuardian(
   actorUid: string,
   actorRole: UserRole,
 ): Promise<ApiStudentGuardian> {
-  const updated = await prisma.$transaction(async (tx) => {
+  const write = prisma.$transaction(async (tx) => {
     const current = await tx.studentGuardian.findFirst({ where: { id: guardianId, studentId } })
     if (!current) throw guardianError('Guardian not found.', 404)
 
@@ -1990,6 +1951,7 @@ export async function updateGuardian(
     if (row.isPrimary) await mirrorPrimaryGuardian(tx, studentId)
     return row
   })
+  const updated = await write.catch(asOnePrimaryConflict)
 
   // [Guardian portal] Flag any portal link whose verified details no longer match this
   // card (a changed name, number, email or relationship needs staff to look again).

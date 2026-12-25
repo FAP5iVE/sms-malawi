@@ -129,11 +129,13 @@ describe.skipIf(!integrationEnabled)('Student routes over a real database', () =
     expect(action).toMatchObject({ action: 'student.statusChange', entityId: s.id, status: 'PENDING' })
     expect(action.description).toBe(`Change the status of ${s.registrationNo} ${s.firstName} ${s.lastName} to Archived`)
 
+    // Approval applies the change itself.
     await pendingActionService.approve({ id: action.id, reviewedByUid: 'uid-admin', reviewedByRole: 'admin' })
-    await pendingActionExecutor.applyApproved(
+    // Applying the same request again is refused: the student has moved on (AT-01).
+    await expect(pendingActionExecutor.applyApproved(
       await db.prisma.pendingAction.findUniqueOrThrow({ where: { id: action.id } }) as never,
       { uid: 'uid-admin', role: 'admin' } as never,
-    )
+    )).rejects.toThrow('already archived')
     const after = await db.prisma.student.findUniqueOrThrow({ where: { id: s.id } })
     expect(after.status).toBe('ARCHIVED')
     expect(after.exitReason).toBe('WITHDRAWN')

@@ -97,6 +97,12 @@ const BADGE_CLS: Record<Status, string> = {
   LATE:    'text-status-warning',
 }
 
+/** The student ids a refused register names. */
+function offendersIn(err: ApiError): string[] {
+  const named = (err.details as { offenders?: unknown } | undefined)?.offenders
+  return Array.isArray(named) ? named.filter((id): id is string => typeof id === 'string') : []
+}
+
 export function AttendanceSheet({ classId, students, readOnly = false, classTeacherName }: AttendanceSheetProps) {
   // [FINDING-08] Component now owns its own date navigation instead of a
   // fixed prop nobody ever varied — starts on today, moves freely to any
@@ -116,7 +122,12 @@ export function AttendanceSheet({ classId, students, readOnly = false, classTeac
   const [saveError, setSaveError] = useState<string | null>(null)
   // SIS-1.5: marks the server refused because the class list had changed, kept
   // per date until they are saved again after the list has been reloaded.
-  const [unsaved, setUnsaved] = useState<{ byDate: Record<string, AttendanceRecord>; reloaded: boolean } | null>(null)
+  // SIS-2.9: `refused` holds the students the server named for each date.
+  const [unsaved, setUnsaved] = useState<{
+    byDate: Record<string, AttendanceRecord>
+    refused: Record<string, string[]>
+    reloaded: boolean
+  } | null>(null)
   const [reloading, setReloading] = useState(false)
   const queryClient = useQueryClient()
 
@@ -165,8 +176,10 @@ export function AttendanceSheet({ classId, students, readOnly = false, classTeac
       () => release(date, marks),
       (err: unknown) => {
         if (err instanceof ApiError && err.status === 409) {
+          const named = offendersIn(err)
           setUnsaved((held) => ({
             byDate: { ...held?.byDate, [date]: { ...held?.byDate[date], ...marks } },
+            refused: { ...held?.refused, [date]: named },
             reloaded: false,
           }))
           return
@@ -201,11 +214,25 @@ export function AttendanceSheet({ classId, students, readOnly = false, classTeac
   const heldDate = unsaved?.byDate[dateStr] ? dateStr : Object.keys(unsaved?.byDate ?? {})[0]
   /** Its held marks for students who are still in the class. */
   const unsavedStillHere: AttendanceRecord = {}
+  /** Listed today, but the server says they were not in the class on that date. */
+  const notThen: Student[] = []
   for (const student of students) {
     const status = heldDate ? unsaved?.byDate[heldDate]?.[student.id] : undefined
-    if (status) unsavedStillHere[student.id] = status
+    if (!status) continue
+    if (heldDate && unsaved?.refused[heldDate]?.includes(student.id)) notThen.push(student)
+    else unsavedStillHere[student.id] = status
   }
   const unsavedCount = Object.keys(unsavedStillHere).length
+  const notThenNote = notThen.length === 0 || !heldDate ? '' :
+    `${notThen.map((s) => `${s.firstName} ${s.lastName}`).join(', ')} ${notThen.length === 1 ? 'was' : 'were'} not in this class on ${format(new Date(`${heldDate}T00:00:00`), 'd MMMM')}, so no mark is saved for them.`
+
+  /** Gives up on the held marks of one date and takes them off the screen. */
+  function dismiss(date: string) {
+    const marks = unsaved?.byDate[date] ?? {}
+    release(date, marks)
+    if (date !== dateStr) return
+    setRecord((current) => Object.fromEntries(Object.entries(current).filter(([id]) => !(id in marks))))
+  }
   const heldDay = heldDate && heldDate !== dateStr ? ` for ${format(new Date(`${heldDate}T00:00:00`), 'd MMMM')}` : ''
 
   function setStatus(studentId: string, status: Status) {
@@ -314,8 +341,9 @@ export function AttendanceSheet({ classId, students, readOnly = false, classTeac
               ? 'The class list changed. Reload to continue.'
               : unsavedCount > 0
                 ? `${unsavedCount} ${unsavedCount === 1 ? 'mark' : 'marks'}${heldDay} ${unsavedCount === 1 ? 'is' : 'are'} not saved yet.`
-                : 'The students you marked are no longer in this class.'}
+                : notThenNote || 'The students you marked are no longer in this class.'}
           </p>
+          {unsaved.reloaded && unsavedCount > 0 && notThenNote && <p className="text-xs text-body basis-full">{notThenNote}</p>}
           {!unsaved.reloaded ? (
             <Button variant="outline" size="sm" className="min-h-11" loading={reloading} onClick={() => void reloadClassList()}>
               Reload class list
@@ -325,7 +353,7 @@ export function AttendanceSheet({ classId, students, readOnly = false, classTeac
               Save marks
             </Button>
           ) : (
-            <Button variant="outline" size="sm" className="min-h-11" onClick={() => heldDate && release(heldDate, unsaved.byDate[heldDate] ?? {})}>
+            <Button variant="outline" size="sm" className="min-h-11" onClick={() => heldDate && dismiss(heldDate)}>
               Dismiss message
             </Button>
           )}

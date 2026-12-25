@@ -47,6 +47,8 @@ import { useEffectiveViewingPeriod } from '@/hooks/useViewingPeriod'
 import { RoleGuard } from '@/components/shared/RoleGuard'
 import { PermissionGuard } from '@/components/shared/PermissionGuard'
 import { GuardiansCard } from '@/components/students/GuardiansCard'
+import { ClassHistoryCard, placementClass, placementDay } from '@/components/students/ClassHistoryCard'
+import { StudentStatusActions } from '@/components/students/StudentStatusActions'
 import { WelfareCard } from '@/components/students/WelfareCard'
 import { useAuthStore } from '@/store/authStore'
 import { StudentForm } from '@/components/students/StudentForm'
@@ -60,9 +62,17 @@ import { Modal } from '@/components/shared/Modal'
 import { ModuleSurface } from '@/components/shared/ModuleSurface'
 import { FactList } from '@/components/students/FactList'
 import { statusWord } from '@/lib/hills/statusWord'
+import { StatusText, type StatusTone } from '@/components/shared/StatusText'
 import { studentClassWithStream } from '@/lib/hills/studentClass'
 
 const sectionHeading = 'mb-3 font-heading text-sm font-semibold text-body'
+
+const STATUS_TONES: Record<string, StatusTone> = {
+  ACTIVE:                 'success',
+  ARCHIVED:               'neutral',
+  AWAITING_MANEB_RESULTS: 'info',
+  GRADUATED:              'info',
+}
 
 export default function StudentProfilePage() {
   return (
@@ -146,6 +156,7 @@ function ProfileContent() {
               <Pencil className="w-3.5 h-3.5" /> Edit
             </button>
           </PermissionGuard>
+          <StudentStatusActions student={student} />
           <button
             onClick={handlePrint}
             className={actionBtn}
@@ -228,8 +239,11 @@ function ProfileContent() {
                 <h2 className={sectionHeading}>Class and status</h2>
                 <FactList
                   rows={[
-                    ['Class', studentClassWithStream(student) ?? 'No class yet'],
-                    ['Status', statusWord(student.status)],
+                    // SIS-2.10: the class the placement ledger holds, and since when.
+                    ['Class', student.placement
+                      ? `${placementClass(student.placement)} · since ${placementDay(student.placement.startDate)}`
+                      : (studentClassWithStream(student) ?? 'No class yet')],
+                    ['Status', <StatusText key="status" tone={STATUS_TONES[student.status] ?? 'neutral'}>{statusWord(student.status)}</StatusText>],
                     ...(student.maneb
                       ? ([
                           [`${student.maneb.examType} ${student.maneb.academicYear}`, student.maneb.registered ? 'Registered' : 'Not registered'],
@@ -252,6 +266,8 @@ function ProfileContent() {
                   ]}
                 />
               </section>
+
+              {can('student.view') && <ClassHistoryCard studentId={id} />}
 
               {/* Guardians: visible to anyone who can open the record; only admin,
                   the headteacher and other non-lower_rank editors can change them

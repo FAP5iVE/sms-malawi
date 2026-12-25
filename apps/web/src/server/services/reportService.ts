@@ -36,6 +36,8 @@ import type { Prisma } from '@prisma/client'
 import { SETTING_KEYS } from '@shared/types/settings'
 import * as settingsService from '@/server/services/settingsService'
 import { summariseInvoices } from '@/server/services/analytics/financeLogic'
+import { checkBalanceGate } from '@/server/services/feeService'
+import { publicationKey, publishedTermKeys } from '@/server/services/termPublication'
 
 // ─── ADMIN REPORTS ────────────────────────────────────────
 export async function getAdminSystemReport() {
@@ -227,7 +229,8 @@ export async function getExamOfficerReport(academicYear: string, term: number) {
 }
 
 // ─── STUDENT REPORTS (own results only) ─────────────────
-export async function getStudentReport(studentId: string) {
+/** `forLearner` applies the two checks a learner's results always pass: the term is released, and its fees are paid. */
+export async function getStudentReport(studentId: string, forLearner = false) {
   const [results, borrowings] = await prisma.$transaction([
     prisma.termResult.findMany({ where: { studentId }, orderBy: [{ academicYear: 'desc' }, { term: 'desc' }] }),
     prisma.borrowing.findMany({
@@ -235,7 +238,16 @@ export async function getStudentReport(studentId: string) {
       include: { book: { select: { title: true } } },
     }),
   ])
-  return { results, borrowings }
+  if (!forLearner) return { results, borrowings, withheld: [] }
+
+  const published = await publishedTermKeys(prisma, results)
+  const released = results.filter((r) => published.has(publicationKey(r.classId, r.academicYear, r.term)))
+  const gates = await Promise.all(released.map((r) => checkBalanceGate(studentId, r.term, r.academicYear)))
+  return {
+    results:  released.filter((_, i) => gates[i]),
+    borrowings,
+    withheld: released.filter((_, i) => !gates[i]).map((r) => ({ academicYear: r.academicYear, term: r.term })),
+  }
 }
 
 // ─── AUDIT LOG VIEWER ────────────────────────────────────

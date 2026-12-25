@@ -45,7 +45,7 @@ import type { Resolver } from 'react-hook-form'
 import { zodResolver } from '@hookform/resolvers/zod'
 import { CreateClassSchema } from '@shared/schemas/student'
 import type { CreateClassInput } from '@shared/schemas/student'
-import { useClasses, useCreateClass, useUpdateClass, useArchiveClass } from '@/hooks/useClasses'
+import { useClasses, useCreateClass, useUpdateClass, useArchiveClass, useRestoreClass } from '@/hooks/useClasses'
 import { ApiError } from '@/lib/api-client'
 import { usePermissions } from '@/hooks/usePermissions'
 import { RoleGuard } from '@/components/shared/RoleGuard'
@@ -97,6 +97,7 @@ function ClassesContent() {
 
   const { data: classes, isLoading } = useClasses(undefined, true)
   const archive = useArchiveClass()
+  const restore = useRestoreClass()
   const { can } = usePermissions()
 
   // [UNIVERSAL PERIOD FILTER] The year this list shows is the app-wide
@@ -266,14 +267,14 @@ function ClassesContent() {
                                   type="button"
                                   onClick={() =>
                                     cls.status === 'ARCHIVED'
-                                      ? handleArchive(cls.id)
+                                      ? restore.mutate(cls.id)
                                       : setPendingArchiveClass({ id: cls.id, name: cls.name })
                                   }
-                                  disabled={archive.isPending}
+                                  disabled={archive.isPending || restore.isPending}
                                   className="min-h-[36px] min-w-[36px] flex items-center justify-center rounded-lg text-muted hover:bg-surface hover:text-tone-coral transition-colors disabled:opacity-50"
                                   aria-label={cls.status === 'ARCHIVED' ? `Restore ${cls.name}` : `Archive ${cls.name}`}
                                 >
-                                  {archive.isPending && archive.variables === cls.id
+                                  {(archive.isPending && archive.variables === cls.id) || (restore.isPending && restore.variables === cls.id)
                                     ? <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden />
                                     : cls.status === 'ARCHIVED' ? <ArchiveRestore className="w-3.5 h-3.5" /> : <Archive className="w-3.5 h-3.5" />}
                                 </button>

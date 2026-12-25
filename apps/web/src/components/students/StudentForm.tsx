@@ -63,7 +63,7 @@ import { useState, useEffect, useRef } from 'react'
 import { useIsMobileSync }          from '@/hooks/use-mobile'
 import { createPortal }             from 'react-dom'
 import { z }                        from 'zod'
-import { useForm }                  from 'react-hook-form'
+import { useForm, useWatch }        from 'react-hook-form'
 import { zodResolver }              from '@hookform/resolvers/zod'
 import { AnimatePresence, motion }  from 'framer-motion'
 import { Check, CheckCircle2, ChevronLeft, ChevronRight, Copy, Loader2, User, X, AlertCircle } from 'lucide-react'
@@ -302,11 +302,12 @@ function mapStudentToFormValues(s: ApiStudent): Partial<StudentFormValues> {
     village:          s.village,
     address:          s.address,
     phone:            s.phone,
+    // Required by the form's schema, so leaving it out made every edit fail until the address was retyped.
+    email:            s.email ?? '',
     guardianName:     s.guardianName,
     guardianPhone:    s.guardianPhone,
     guardianRelation: s.guardianRelation,
     classId:          s.classId,
-    status:           s.status as CreateStudentInput['status'],
     nrbNumber:            s.nrbNumber ?? '',
     traditionalAuthority: s.traditionalAuthority ?? '',
     religion:             s.religion ?? '',
@@ -342,6 +343,7 @@ export function StudentForm({ onClose, studentId }: StudentFormProps) {
   const steps: readonly StepDef[] = withWelfare ? [...BASE_STEPS, WELFARE_STEP] : BASE_STEPS
   const stepCount = steps.length
   const [welfare, setWelfare] = useState<WelfareDraft>(EMPTY_WELFARE_DRAFT)
+  const [classChangeReason, setClassChangeReason] = useState('')
 
   // Local visible state so exit animations complete before parent unmounts
   const [visible, setVisible]         = useState(true)
@@ -371,6 +373,7 @@ export function StudentForm({ onClose, studentId }: StudentFormProps) {
     register,
     handleSubmit,
     formState: { errors, isDirty },
+    control,
     trigger,
     reset,
   } = useForm<StudentFormValues, unknown, CreateStudentInput>({
@@ -524,10 +527,15 @@ export function StudentForm({ onClose, studentId }: StudentFormProps) {
       return
     }
     if (isEdit) {
+      const note = classChangeReason.trim()
       updateStudent(
-        { id: studentId!, ...data },
+        { id: studentId!, ...data, ...(classChanged && note ? { classChangeReason: note } : {}) },
         {
-          onSuccess: async () => {
+          onSuccess: async (updated) => {
+            // SIS-2.10: a warning only; the class change has been saved and no invoice is altered.
+            if (updated.feeStructureDiffers) {
+              toast.warning('The new class has different fee structures. Check this student\'s invoices.')
+            }
             await uploadPhotoIfNeeded(studentId!)
             handleClose()
           },
@@ -575,7 +583,14 @@ export function StudentForm({ onClose, studentId }: StudentFormProps) {
   }
 
   // ── Shared section props ────────────────────────────────────────────────────
-  const sectionProps = { register, errors, selectedClassId: existingStudent?.classId }
+  const chosenClassId = useWatch({ control, name: 'classId' })
+  const classChanged = isEdit && !!existingStudent?.classId && !!chosenClassId && chosenClassId !== existingStudent.classId
+  const sectionProps = {
+    register,
+    errors,
+    selectedClassId: existingStudent?.classId,
+    classChangeReason: classChanged ? { value: classChangeReason, onChange: setClassChangeReason } : undefined,
+  }
 
   // Animation variant sets
   const backdropVariants   = reducedMotionVariants(motionEnabled, OVERLAY_VARIANTS)

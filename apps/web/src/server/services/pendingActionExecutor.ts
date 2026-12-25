@@ -21,7 +21,7 @@
  */
 
 import 'server-only'
-import { CreateClassSchema, UpdateClassSchema, StudentStatusSchema, StudentExitSchema } from '@shared/schemas/student'
+import { CreateClassSchema, UpdateClassSchema, StudentStatusSchema, StatusChangeNoteSchema, StudentExitSchema } from '@shared/schemas/student'
 import type { UserRole } from '@shared/types/roles'
 import * as studentService from '@/server/services/studentService'
 import * as classService from '@/server/services/classService'
@@ -97,7 +97,13 @@ const HANDLERS: Readonly<Record<string, Handler>> = {
     // Exit details are needed only when the target status is ARCHIVED;
     // changeStatus refuses an ARCHIVED change that arrives without them.
     const exit = StudentExitSchema.safeParse(requireState(pa))
-    await studentService.changeStatus(pa.entityId, parsed.data, actor.uid, actor.role, exit.success ? exit.data : undefined)
+    // changeStatus refuses a request the student has moved on from since it was made.
+    const note = StatusChangeNoteSchema.safeParse(requireState(pa))
+    await studentService.changeStatus(
+      pa.entityId, parsed.data, actor.uid, actor.role,
+      exit.success ? exit.data : undefined,
+      note.success ? note.data : {},
+    )
   },
 
   'class.create': async (pa, actor) => {

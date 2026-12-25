@@ -78,6 +78,7 @@ import {
 import { getGradePoints, listGradingScales } from '@/server/services/gradeService'
 import { getGradingTrack } from '@shared/constants/malawi'
 import * as attendanceService from '@/server/services/attendanceService'
+import { publicationKey, publishedTermKeys } from '@/server/services/termPublication'
 
 // ─────────────────────────────────────────────────────────────────────────────
 // TYPES
@@ -131,6 +132,8 @@ export interface TranscriptData {
   /** The system's grading scales per track — colours/labels for every grade printed. */
   gradeScales:     Record<'JCE' | 'MSCE', GradeTier[]>
   records:         TranscriptTermRecord[]
+  /** Terms that have computed results but are not released, so they are left off (SIS-1.9 rule). */
+  withheldTerms:   number
   generatedAt:     string
 }
 
@@ -139,7 +142,7 @@ export interface TranscriptData {
 // ─────────────────────────────────────────────────────────────────────────────
 
 export async function getTranscriptData(studentId: string): Promise<TranscriptData> {
-  const [student, termResults, identity, headTeacher, scales] = await Promise.all([
+  const [student, computed, identity, headTeacher, scales] = await Promise.all([
     prisma.student.findUniqueOrThrow({
       where:   { id: studentId },
       include: { class: { select: { form: true } } },
@@ -155,6 +158,11 @@ export async function getTranscriptData(studentId: string): Promise<TranscriptDa
   const tiers = (key: string): GradeTier[] =>
     scales.filter((r) => r.examType === key).sort((a, b) => a.displayOrder - b.displayOrder)
       .map((r) => ({ grade: r.grade, pass: r.pass, label: r.label }))
+
+  // Student 360 publication guard: a transcript is an official document that the learner can open, so a term
+  // whose results are computed but not released (or were reopened) is not on it. Staff read those on the results screens.
+  const published = await publishedTermKeys(prisma, computed)
+  const termResults = computed.filter((r) => published.has(publicationKey(r.classId, r.academicYear, r.term)))
 
   // TermResult.classId is a bare scalar FK with no Prisma relation to Class
   // (no @relation on either side in schema.prisma), so class names must be
@@ -235,6 +243,7 @@ export async function getTranscriptData(studentId: string): Promise<TranscriptDa
     headTeacher,
     gradeScales:    { JCE: tiers('INTERNAL_F1F2'), MSCE: tiers('INTERNAL_F3F4') },
     records,
+    withheldTerms:  computed.length - termResults.length,
     generatedAt:    new Date().toISOString(),
   }
 }
@@ -390,8 +399,18 @@ export function generateTranscriptPDF(data: TranscriptData): Buffer {
 
   if (data.records.length === 0) {
     setFace(doc, 'body', 9, C.muted)
-    put(doc, 'No term results have been recorded for this student.', PAGE_W / 2, y + 8, 'center')
+    const none = data.withheldTerms > 0 ? 'No results have been released yet.' : 'No term results have been recorded for this student.'
+    put(doc, none, PAGE_W / 2, y + 8, 'center')
     y += 16
+  }
+  // Say that something is missing, so a gap in the terms is not read as a term never sat.
+  if (data.withheldTerms > 0) {
+    if (y + 6 > BOTTOM) y = newPage()
+    setFace(doc, 'body', 7, C.muted)
+    put(doc, data.withheldTerms === 1
+      ? '1 term is not shown because its results have not been released.'
+      : `${data.withheldTerms} terms are not shown because their results have not been released.`, M_X + 1, y + 2)
+    y += 6
   }
 
   // ── certification: head teacher + seal (kept together on one page) ─────────

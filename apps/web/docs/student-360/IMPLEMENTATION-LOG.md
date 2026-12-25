@@ -124,9 +124,89 @@ under 1.2 and 1.3. The fixes made after the review are covered by tests and were
 | Not done | no screen was opened in a browser; nothing run against Neon or production |
 
 ### Open, for the owner to decide (not changed)
+Items 1 to 3 were settled on 23 Dec 2026; see "SIS-2" below.
+
 1. **Transcripts include unpublished terms.** A student sees one only if staff share the link. Plan section 7 does
    not list transcripts; HC Part 7 section 5.2 expects a SIS publication guard at `getTranscriptData`.
 2. `GET /reports/student` returns raw results with no publication or fee gate. It returns nothing to students
    today only because the route passes the sign-in uid as the student id; fixing that alone would open a leak.
 3. Restore on an archived class calls the archive route again, so it does nothing (present on `main`).
 4. Two `AdmitStudentDialog` tests fail on `main` as well (stale expectations).
+
+## SIS-2: placement ledger and lifecycle (23 to 25 Dec 2026)
+
+### Base
+Current `main` (`0381b83`), SIS-0/1, and HC-0 (`origin/historical-continuity/hc-0`, merged). The only other
+unmerged branch, `finance-hardening/p8-reporting-close-control`, held session logs only.
+
+**`main` could not migrate.** `20270113010000_fixed_assets` and `20270113020000_inventory_valuation` insert into
+`account_mappings` without `updatedAt`, which is NOT NULL, so a clean apply stops there. Fixed in its own commit
+(finance lane files). If production recorded `fixed_assets` as failed, it needs
+`prisma migrate resolve --rolled-back 20270113010000_fixed_assets` before the next deploy.
+
+### V-checks
+| Check | Result |
+|---|---|
+| V-02 | Before 2.5: the writers were `create`, `update`, `createFromApplication` and promotion commit. After 2.5 every class and status write goes through `enrollmentService`, `lifecycleService` or, for promotion, `promotionWrites`. |
+| V-08 | Latest migration on `main` was `20270113020000_inventory_valuation`; SIS migrations are `20270114000000_sis_student_enrollments` and `20270114010000_sis_student_guardians_one_primary`. |
+| V-14 | See SIS-1. Read in code; the screen was not opened. |
+
+### Tasks
+| Task | Outcome |
+|---|---|
+| 2.1, 2.1b | `student_enrollments` with one open row per student and date/reason CHECKs; one primary guardian per student. A second writer of a primary guardian gets a 409. |
+| 2.2 | `enrollmentService`. A missing open row is an error, never repaired on the side. |
+| 2.3 | `reconcile` (admin), "Fix missing placements" on Data checks, IC-03/04/05. |
+| 2.4 | `lifecycleService`: status, ledger, graduation outcome and audit in one transaction. |
+| 2.5 | Class and status writes funnelled; the edit route refuses a status change; `softDelete` delegates. |
+| 2.6 | `studentLifecycle.itest.ts`, including concurrency and injected failure. |
+| 2.7 | Promotion ledger writes in the commit's transaction. 1,000 students: 4 to 5 s on the local database. Each student write also names the previewed status and class, so a change after the drift check fails the whole commit. |
+| 2.8 | Past assignments use the class of that period. |
+| 2.9 | A register is judged by who was in the class on its date. |
+| 2.10 | Change status menu, Class history card, placement line, form-change warning; status select removed from the edit form. |
+
+### The three open items, settled
+1. **Transcripts list released terms only**, and say how many were left off. A learner cannot open a stored
+   transcript while a computed term is waiting for release. Rejected: marking a term provisional on a signed,
+   stamped document; filtering only for learners, since there is one stored file.
+2. **`/reports/student` has the release and fee checks**, and resolves the learner's Student id from the sign-in
+   uid in the same change, so the fix cannot arrive without the checks. Fee-held terms are listed as held.
+3. **Restore reactivates the class** (`PATCH` with status ACTIVE, so approvals still apply to lower_rank). It is
+   refused if the old class teacher now leads another active class that year.
+
+### Choices made where the plan was silent
+- A class of the current academic year is required; the year of the student's current class is also accepted.
+- `classForPeriod` only reads rows of the asked academic year. A register dated before a student's first
+  placement is judged by today's membership.
+- An exit dated before the placement began closes the row on its start date.
+- A graduate cannot be archived (the matrix). A new student cannot start as anything but active.
+- Correcting a graduation entered by mistake restores or removes the year outcome.
+- On the class list, Archive shows on the Active and Awaiting tabs only. `lower_rank` has "Request exit".
+  The admin "Leave school" button on the profile stays with SIS-4.2.
+- The status chip is in the "Class and status" section, not repeated in the header.
+
+### Also fixed
+- The edit form loaded with an empty email, so every edit failed validation until it was retyped (on `main`).
+  A student with no email on record still needs one before the form will save, and changing it does not change
+  the sign-in (both on `main`, not changed).
+- `studentLifecycle.itest.ts` is listed in the assignment isolation test's allowlist, as a fixture only.
+
+### Review and verification
+No separate agent reviewed SIS-2 (the attempt hit a usage limit; the owner then asked for no delegation). The
+author re-read the services and every student write path, which found the promotion gap noted under 2.7.
+
+| Check | Result |
+|---|---|
+| `tsc --noEmit`, `eslint` (changed files) | clean |
+| Unit tests | 4091 pass, 23 fail in 10 files: the same tests that failed before SIS-2 |
+| Integration tests (local Postgres shim) | 211 pass, 26 fail, 112 skipped: the same failures as `main` plus the migration fix |
+| `hills:test`, `hills:contrast` | pass |
+| `hills:ratchets`, handler inventory | same ratchet counts as `main`; inventory drift is pre-existing plus this branch's intended changes |
+| `next build` | succeeds (with a placeholder Prisma engine; no database) |
+| Not done | no screen opened in a browser; nothing run against Neon or production |
+
+### Before and after release
+1. Apply the migrations and run the integration suite once on a Neon branch.
+2. Check for two primary guardians first (query in the guardian migration's header); the migration fails if any exist.
+3. After deploying, an admin must press **Fix missing placements** once. Until then, class moves, status changes
+   and promotion commit refuse students who have no placement row.

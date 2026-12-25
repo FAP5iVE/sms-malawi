@@ -56,6 +56,7 @@ vi.mock('@/server/services/settingsService', () => ({
 }))
 
 import * as studentService from '../services/studentService'
+import * as enrollmentService from '../services/enrollmentService'
 import * as promotionService from '../services/promotionService'
 import * as attendanceService from '../services/attendanceService'
 import * as classService from '../services/classService'
@@ -68,6 +69,7 @@ import { runIntegrityReport } from '../services/studentIntegrityService'
 const YEAR = '2026/2027'
 const NEXT = '2027/2028'
 const ACTOR = 'uid-admin'
+const ADMIN = { uid: ACTOR, role: 'admin' as const }
 
 let db: TestDb
 let seq = 0
@@ -155,10 +157,11 @@ describe.skipIf(!integrationEnabled())('Student 360 safety nets (SIS-0)', () => 
         classId: form1.id,
         guardians: { create: { fullName: 'G', relation: 'Parent', phone: '0990000000', isPrimary: true } },
       })
+      await enrollmentService.reconcile(ADMIN)
       const report = await runIntegrityReport()
       expect(report.academicYear).toBe(YEAR)
       expect(report.checks.map((c) => c.code)).toEqual(
-        ['IC-01', 'IC-02', 'IC-06', 'IC-07', 'IC-08', 'IC-09', 'IC-10', 'IC-14'],
+        ['IC-01', 'IC-02', 'IC-03', 'IC-04', 'IC-05', 'IC-06', 'IC-07', 'IC-08', 'IC-09', 'IC-10', 'IC-14'],
       )
       expect(report.checks.filter((c) => c.count > 0)).toEqual([])
     })
@@ -183,12 +186,22 @@ describe.skipIf(!integrationEnabled())('Student 360 safety nets (SIS-0)', () => 
       const noPrimary = await newStudent({
         guardians: { create: { fullName: 'G', relation: 'Parent', phone: '1' } },
       })
-      const twoPrimary = await newStudent({
+      // SIS-2.1b: the database now refuses a second primary guardian, so that defect cannot be planted.
+      await expect(newStudent({
         guardians: {
           create: [
             { fullName: 'G', relation: 'Parent', phone: '1', isPrimary: true },
             { fullName: 'H', relation: 'Parent', phone: '2', isPrimary: true },
           ],
+        },
+      })).rejects.toMatchObject({ code: 'P2002' })
+      const elsewhere = await newClass('Form 1B', 1)
+      const here = await newClass('Form 1C', 1)
+      const misplaced = await newStudent({ classId: here.id })
+      await db.prisma.studentEnrollment.create({
+        data: {
+          studentId: misplaced.id, classId: elsewhere.id, academicYear: YEAR, form: 1,
+          startDate: new Date('2026-09-10'), startReason: 'ADMISSION', createdByUid: ACTOR,
         },
       })
       const graduate = await newStudent({ status: 'GRADUATED' })
@@ -198,11 +211,14 @@ describe.skipIf(!integrationEnabled())('Student 360 safety nets (SIS-0)', () => 
 
       expect(ids('IC-01')).toEqual([inArchived.id])
       expect(ids('IC-02')).toEqual([inOldYear.id])
+      expect(ids('IC-03')).toEqual([inArchived.id, inOldYear.id].sort())
+      expect(ids('IC-04')).toEqual([])
+      expect(ids('IC-05')).toEqual([misplaced.id])
       expect(ids('IC-06')).toEqual([noExit.id, activeWithExit.id].sort())
       expect(ids('IC-07')).toEqual([lost.id, dangling.id].sort())
       expect(ids('IC-08')).toEqual([nrbHolder.id, pending.id].sort())
       expect(ids('IC-09')).toEqual([twinA.id, twinB.id].sort())
-      expect(ids('IC-10')).toEqual([noPrimary.id, twoPrimary.id].sort())
+      expect(ids('IC-10')).toEqual([noPrimary.id])
       expect(ids('IC-14')).toEqual([graduate.id])
       expect(checks.get('IC-01')!.samples[0]!.label).toBe(
         `${inArchived.registrationNo} ${inArchived.firstName} ${inArchived.lastName}`,
@@ -242,6 +258,7 @@ describe.skipIf(!integrationEnabled())('Student 360 safety nets (SIS-0)', () => 
     it('graduation records a GRADUATED year outcome', async () => {
       const form4 = await newClass('Form 4A', 4)
       const s = await newStudent({ classId: form4.id })
+      await enrollmentService.reconcile(ADMIN)
       await studentService.changeStatus(s.id, 'GRADUATED', ACTOR, 'admin')
       const outcomes = await db.prisma.studentYearOutcome.findMany({ where: { studentId: s.id } })
       expect(outcomes.map((o) => [o.academicYear, o.outcome])).toEqual([[YEAR, 'GRADUATED']])

@@ -47,6 +47,8 @@ import type {
   ApiSupportNeed,
   ApiWelfareSummary,
   ApiIntegrityReport,
+  ApiStudentPlacement,
+  ApiStudentUpdateResult,
 } from '@shared/types/api'
 import type { ApiStudentDetail } from '@/server/services/studentService'
 import { apiFetch, queryKeys } from '@/lib/api-client'
@@ -158,7 +160,7 @@ export function useUpdateStudent() {
   return useMutation({
     meta: { successMessage: 'Student updated', failureTitle: 'Could not update student' },
     mutationFn: ({ id, ...data }: { id: string } & UpdateStudentInput) =>
-      apiFetch<ApiStudent>(`/students/${id}`, { method: 'PATCH', body: JSON.stringify(data) }),
+      apiFetch<ApiStudentUpdateResult>(`/students/${id}`, { method: 'PATCH', body: JSON.stringify(data) }),
     onSuccess: (_data, variables) => {
       qc.invalidateQueries({ queryKey: queryKeys.students.detail(variables.id) })
       qc.invalidateQueries({ queryKey: queryKeys.students.lists() })
@@ -322,5 +324,55 @@ export function useDeleteSupportNeed(studentId: string) {
     mutationFn: (needId: string) =>
       apiFetch<{ ok: true }>(`/students/${studentId}/support-needs/${needId}`, { method: 'DELETE' }),
     onSuccess: invalidate,
+  })
+}
+
+// ─────────────────────────────────────────────────────────
+//  SIS-2: placement history and lifecycle
+// ─────────────────────────────────────────────────────────
+
+/** The class history, newest first (GET /students/:id/placements). Staff only. */
+export function useStudentPlacements(studentId: string, enabled = true) {
+  return useQuery({
+    queryKey: queryKeys.students.placements(studentId),
+    queryFn:  () => apiFetch<{ placements: ApiStudentPlacement[] }>(`/students/${studentId}/placements`),
+    enabled:  enabled && !!studentId,
+    select:   (data) => data.placements,
+  })
+}
+
+export interface ChangeStudentStatusInput {
+  status: 'ACTIVE' | 'GRADUATED' | 'ARCHIVED'
+  reason?: string
+  classId?: string
+  exitReason?: StudentExitInput['exitReason']
+  exitDate?: string
+  exitNote?: string
+}
+
+/** A lower_rank request is queued for approval (202) instead of being applied. */
+export type ChangeStudentStatusResult = ApiStudent | { message: string; pendingActionId: string }
+
+/** PATCH /students/:id/status. The caller shows a refusal in its own dialog, so there is no error toast here. */
+export function useChangeStudentStatus(studentId: string) {
+  const qc = useQueryClient()
+  return useMutation({
+    meta: { feedback: 'manual', affectsRisk: true },
+    mutationFn: (data: ChangeStudentStatusInput) =>
+      apiFetch<ChangeStudentStatusResult>(`/students/${studentId}/status`, {
+        method: 'PATCH',
+        body:   JSON.stringify(data),
+      }),
+    onSuccess: () => qc.invalidateQueries({ queryKey: queryKeys.students.all() }),
+  })
+}
+
+/** Opens the missing placement rows (admin). Runs once after the SIS-2 deployment, and whenever IC-03 finds some. */
+export function useReconcilePlacements() {
+  const qc = useQueryClient()
+  return useMutation({
+    meta:       { failureTitle: 'Could not fix the placements' },
+    mutationFn: () => apiFetch<{ opened: number }>('/students/integrity-report/reconcile', { method: 'POST' }),
+    onSuccess:  () => qc.invalidateQueries({ queryKey: queryKeys.students.all() }),
   })
 }

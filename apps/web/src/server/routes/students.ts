@@ -38,11 +38,13 @@ import {
   StudentExitSchema,
   StudentSelfRegistrationSchema,
   STUDENT_STATUS_LABELS,
+  StatusChangeNoteSchema,
 } from '@shared/schemas/student'
 import type { StudentStatus, Sex }     from '@prisma/client'
 import { sendError } from '@/server/lib/sendError'
 import { parsePageParams } from '@/lib/requestLimits'
 import * as studentIntegrityService from '@/server/services/studentIntegrityService'
+import * as enrollmentService from '@/server/services/enrollmentService'
 import { z } from 'zod'
 
 const StudentListQuerySchema = z.object({
@@ -241,6 +243,21 @@ studentsRouter.get(
   }
 )
 
+// POST /students/integrity-report/reconcile (SIS-2.3): opens the placement row for every student who has a class
+// and none. Admin only, audited, and safe to run again.
+studentsRouter.post(
+  '/integrity-report/reconcile',
+  requirePermission('student.edit'),
+  requireRole(['admin']),
+  async (req: Request, res: Response) => {
+    try {
+      res.json(await enrollmentService.reconcile({ uid: req.user!.uid, role: req.user!.role }))
+    } catch (err) {
+      return sendError(res, err, { tags: { module: 'students', route: 'reconcile' } })
+    }
+  }
+)
+
 // ─────────────────────────────────────────────────────────
 //  GET /students/me
 //  Student-role self-lookup — derives studentId from firebaseUid.
@@ -334,6 +351,19 @@ studentsRouter.get(
     }
 
     res.json(maskFigures(req.user!, detail))
+  }
+)
+
+// GET /students/:id/placements (SIS-2.10): the class history, newest first. Staff only.
+studentsRouter.get(
+  '/:id/placements',
+  requirePermission('student.view'),
+  async (req: Request, res: Response) => {
+    try {
+      res.json({ placements: await enrollmentService.listForStudent(String(req.params['id'] ?? '')) })
+    } catch (err) {
+      return sendError(res, err, { tags: { module: 'students', route: 'placements' } })
+    }
   }
 )
 
@@ -504,6 +534,12 @@ studentsRouter.patch(
       return
     }
 
+    const reasonCheck = StatusChangeNoteSchema.shape.reason.safeParse((req.body as Record<string, unknown>)['classChangeReason'])
+    if (!reasonCheck.success) {
+      res.status(400).json({ error: 'The reason for the class change must be text of up to 300 characters.' })
+      return
+    }
+
     // lower_rank → pending action
     if (user.role === 'lower_rank') {
       const pendingAction = await pendingActionService.create({
@@ -617,6 +653,12 @@ studentsRouter.patch(
       exit = parsedExit.data
     }
 
+    const note = StatusChangeNoteSchema.safeParse(req.body)
+    if (!note.success) {
+      res.status(400).json({ error: note.error.issues[0]?.message ?? 'Invalid details.' })
+      return
+    }
+
     // lower_rank → pending action, the same as PATCH /:id and DELETE /:id (SIS-1.1).
     // The pending-action executor applies it through changeStatus on approval.
     if (user.role === 'lower_rank') {
@@ -632,7 +674,7 @@ studentsRouter.patch(
         description:     `Change the status of ${label} to ${STUDENT_STATUS_LABELS[status]}`,
         requestedByUid:  user.uid,
         requestedByRole: user.role,
-        targetState:     { status, ...(exit ?? {}) },
+        targetState:     { status, ...(exit ?? {}), ...note.data },
       })
       res.status(202).json({
         message:         'Status change submitted for approval.',
@@ -641,8 +683,13 @@ studentsRouter.patch(
       return
     }
 
-    const student = await studentService.changeStatus(id, status, user.uid, user.role, exit)
-    res.json(student)
+    try {
+      res.json(await studentService.changeStatus(id, status, user.uid, user.role, exit, note.data))
+    } catch (err) {
+      // A refused transition says which states are allowed, so the screen can offer them.
+      const allowed = (err as { allowed?: unknown }).allowed
+      return sendError(res, err, { tags: { module: 'students', route: 'status' }, ...(allowed ? { extraFields: { allowed } } : {}) })
+    }
   }
 )
 

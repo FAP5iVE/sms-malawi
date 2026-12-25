@@ -11,6 +11,7 @@
 import 'server-only'
 
 import { prisma } from '@/lib/prisma'
+import { missingPlacementWhere } from '@/server/services/enrollmentService'
 import * as settingsService from '@/server/services/settingsService'
 import { SETTING_KEYS } from '@shared/types/settings'
 import { parseAcademicYear } from '@shared/constants/malawi'
@@ -207,6 +208,38 @@ async function graduatedWithoutOutcome(): Promise<ApiIntegrityCheck> {
   return check('IC-14', 'medium', 'Graduated students with no graduation year recorded', students(rows), count)
 }
 
+// ── Placement ledger (SIS-2.3) ────────────────────────────
+
+async function withoutPlacement(): Promise<ApiIntegrityCheck> {
+  const [count, rows] = await Promise.all([
+    prisma.student.count({ where: missingPlacementWhere }),
+    prisma.student.findMany({
+      where: missingPlacementWhere, select: { id: true }, orderBy: { id: 'asc' }, take: INTEGRITY_SAMPLE_SIZE,
+    }),
+  ])
+  return check('IC-03', 'high', 'Students in a class with no placement record', students(rows), count)
+}
+
+async function severalOpenPlacements(): Promise<ApiIntegrityCheck> {
+  const groups = await prisma.studentEnrollment.groupBy({
+    by:     ['studentId'],
+    where:  { endDate: null },
+    _count: { _all: true },
+  })
+  const many = groups.filter((g) => g._count._all > 1).map((g) => ({ id: g.studentId }))
+  return check('IC-04', 'high', 'Students with more than one open placement', students(many))
+}
+
+async function placementInAnotherClass(): Promise<ApiIntegrityCheck> {
+  const open = await prisma.studentEnrollment.findMany({
+    where:   { endDate: null },
+    select:  { classId: true, student: { select: { id: true, classId: true } } },
+    orderBy: { studentId: 'asc' },
+  })
+  const wrong = open.filter((row) => row.student.classId !== row.classId).map((row) => ({ id: row.student.id }))
+  return check('IC-05', 'high', 'Students whose open placement is for a different class from their record', students(wrong))
+}
+
 // ── Report ────────────────────────────────────────────────
 
 /** Adds the name each sample is shown with. Names stay out of the command-line output. */
@@ -247,6 +280,9 @@ async function labelSamples(checks: ApiIntegrityCheck[]): Promise<void> {
 export const INTEGRITY_CHECKS: ReadonlyArray<(ctx: { academicYear: string }) => Promise<ApiIntegrityCheck>> = [
   () => activeInArchivedClass(),
   (ctx) => activeInWrongYear(ctx.academicYear),
+  () => withoutPlacement(),
+  () => severalOpenPlacements(),
+  () => placementInAnotherClass(),
   () => exitFieldMismatch(),
   () => brokenApplicationLinks(),
   () => sharedNrbNumbers(),

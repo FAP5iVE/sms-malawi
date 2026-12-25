@@ -95,6 +95,7 @@ import 'server-only'
 import type { ApiPromotionDrift } from '@shared/types/api'
 import { prisma }              from '@/lib/prisma'
 import { logger }              from '@/lib/logger'
+import * as enrollmentService  from '@/server/services/enrollmentService'
 import * as settingsService    from '@/server/services/settingsService'
 import { SETTING_KEYS }        from '@shared/types/settings'
 import { parseAcademicYear }   from '@shared/constants/malawi'
@@ -574,6 +575,11 @@ export async function commitPromotion(
   const drift = await findPromotionDrift(log)
   if (drift.length > 0) throw new PromotionDriftError(drift)
 
+  // The drift check ran before this transaction, so each student write names the state the preview saw. A student
+  // archived or moved in between matches nothing, and the whole commit fails with nothing applied.
+  const asPreviewed = (entry: StudentPromotionResult) =>
+    ({ id: entry.studentId, status: 'ACTIVE' as const, classId: entry.currentClassId })
+
   const mutations = log.flatMap((entry) => {
     if (entry.outcome === 'SKIPPED_NO_RESULT' || !entry.currentClassId) return []
 
@@ -631,14 +637,14 @@ export async function commitPromotion(
       return [
         annualResultUpsert,
         ...yearOutcomeUpsert,
-        prisma.student.update({ where: { id: entry.studentId }, data: { status: 'AWAITING_MANEB_RESULTS' } }),
+        prisma.student.update({ where: asPreviewed(entry), data: { status: 'AWAITING_MANEB_RESULTS' } }),
       ]
     }
     if (entry.outcome === 'PROMOTED' && entry.nextClassId) {
       return [
         annualResultUpsert,
         ...yearOutcomeUpsert,
-        prisma.student.update({ where: { id: entry.studentId }, data: { classId: entry.nextClassId } }),
+        prisma.student.update({ where: asPreviewed(entry), data: { classId: entry.nextClassId } }),
       ]
     }
     // REPEATED — annual result recorded. With next-year classes in place the
@@ -648,19 +654,43 @@ export async function commitPromotion(
       return [
         annualResultUpsert,
         ...yearOutcomeUpsert,
-        prisma.student.update({ where: { id: entry.studentId }, data: { classId: entry.repeatClassId } }),
+        prisma.student.update({ where: asPreviewed(entry), data: { classId: entry.repeatClassId } }),
       ]
     }
     return [annualResultUpsert, ...yearOutcomeUpsert]
   })
 
-  await prisma.$transaction([
-    ...mutations,
-    prisma.promotionRun.update({
-      where: { academicYear },
-      data:  { status: 'COMMITTED', committedAt: new Date() },
-    }),
-  ])
+  // SIS-2.7: the students who change class close one placement row and open another, set-based, in this same
+  // transaction. A repeater with no next-year class stays where they are, so their row stays open.
+  const moves = log.flatMap((entry): enrollmentService.PromotionMove[] => {
+    if (!entry.currentClassId) return []
+    if (entry.outcome === 'PROMOTED' && entry.nextClassId) {
+      return [{ studentId: entry.studentId, classId: entry.nextClassId, outcome: 'PROMOTED' as const }]
+    }
+    if (entry.outcome === 'REPEATED' && entry.repeatClassId) {
+      return [{ studentId: entry.studentId, classId: entry.repeatClassId, outcome: 'REPEATED' as const }]
+    }
+    return []
+  })
+  await enrollmentService.assertOpenPlacements(moves.map((m) => m.studentId))
+  const ledger = await enrollmentService.promotionWrites(moves, actorUid)
+
+  try {
+    await prisma.$transaction([
+      ...mutations,
+      ...ledger,
+      prisma.promotionRun.update({
+        where: { academicYear },
+        data:  { status: 'COMMITTED', committedAt: new Date() },
+      }),
+    ])
+  } catch (err) {
+    if ((err as { code?: string } | null)?.code !== 'P2025') throw err
+    throw Object.assign(
+      new Error('A student changed while the promotion was being committed. Nothing was applied. Commit again to see who.'),
+      { status: 409 },
+    )
+  }
 
   const committed = log.filter(
     (e) => e.outcome === 'PROMOTED' || e.outcome === 'AWAITING_MANEB',

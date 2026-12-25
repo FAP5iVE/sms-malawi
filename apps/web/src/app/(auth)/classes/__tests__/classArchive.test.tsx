@@ -11,12 +11,20 @@ import { ApiError } from '@/lib/api-client'
 const MESSAGE = '3 students are still placed in this class. Move them to another class first.'
 const cls = { id: 'c1', name: 'Form 1 A', form: 1, status: 'ACTIVE', academicYear: '2026/2027', _count: { students: 3 } }
 
+const archived = { ...cls, id: 'c2', name: 'Form 1 B', status: 'ARCHIVED' }
+const restore = vi.hoisted(() => vi.fn())
+const archiveMutate = vi.hoisted(() => vi.fn())
+
 vi.mock('@/hooks/useClasses', () => ({
-  useClasses: () => ({ data: [cls], isLoading: false }),
+  useClasses: () => ({ data: [cls, archived], isLoading: false }),
+  useRestoreClass: () => ({ mutate: restore, isPending: false }),
   useCreateClass: () => ({ mutate: vi.fn(), isPending: false }),
   useUpdateClass: () => ({ mutate: vi.fn(), isPending: false }),
   useArchiveClass: () => ({
-    mutate: (_id: string, opts: { onError: (e: unknown) => void }) => opts.onError(new ApiError(MESSAGE, 409)),
+    mutate: (id: string, opts: { onError: (e: unknown) => void }) => {
+      archiveMutate(id)
+      opts.onError(new ApiError(MESSAGE, 409))
+    },
     isPending: false,
   }),
 }))
@@ -38,5 +46,16 @@ describe('archiving a class that still has students', () => {
     const dialog = await screen.findByRole('dialog')
     fireEvent.click(within(dialog).getByRole('button', { name: 'Archive class' }))
     expect(within(screen.getByRole('dialog')).getByText(MESSAGE)).toBeInTheDocument()
+  })
+})
+
+describe('restoring an archived class', () => {
+  it('reactivates it rather than archiving it again', () => {
+    archiveMutate.mockClear()
+    render(<ClassesPage />)
+    fireEvent.click(screen.getByRole('checkbox', { name: /show archived/i }))
+    fireEvent.click(screen.getByRole('button', { name: 'Restore Form 1 B' }))
+    expect(restore).toHaveBeenCalledWith('c2')
+    expect(archiveMutate).not.toHaveBeenCalled()
   })
 })

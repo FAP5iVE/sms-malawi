@@ -20,6 +20,7 @@ import { checkBalanceGate } from '@/server/services/feeService'
 import { publicationKey, publishedTermKeys } from '@/server/services/termPublication'
 import { getPassMarkThreshold } from '@/server/services/gradeService'
 import { getTermDateRange } from '@/server/services/attendanceService'
+import { classForPeriod } from '@/server/services/enrollmentService'
 import { aggregateWeeks, attendanceRate } from './attendanceLogic'
 import { destinationNames } from './studentPlacementLogic'
 import { assignmentStatus, assignmentTotals, parseSubjectResults, subjectRows } from './studentLogic'
@@ -36,16 +37,20 @@ const num = (v: unknown): number => {
 
 interface StudentContext {
   id: string
+  /** The class the student was in for the selected term (SIS-2.8); null when there is no record of one. */
   classId: string | null
   form: number | null
+  /** Today's class, for anything that looks ahead. */
+  currentClassId: string | null
 }
 
-async function loadContext(studentId: string): Promise<StudentContext> {
+async function loadContext(studentId: string, academicYear: string, term: number): Promise<StudentContext> {
   const s = await prisma.student.findUniqueOrThrow({
     where: { id: studentId },
     select: { id: true, classId: true, class: { select: { form: true } } },
   })
-  return { id: s.id, classId: s.classId, form: s.class?.form ?? null }
+  const then = await classForPeriod(studentId, academicYear, term)
+  return { id: s.id, classId: then?.classId ?? null, form: then?.form ?? s.class?.form ?? null, currentClassId: s.classId }
 }
 
 const passMarkFor = (form: number | null) =>
@@ -56,7 +61,7 @@ function gradeLabel(r: { gradingTrack: string | null; aggregatePoints: number | 
 }
 
 export async function getStudentProgress(studentId: string, academicYear: string, term: number): Promise<ApiStudentProgress> {
-  const ctx = await loadContext(studentId)
+  const ctx = await loadContext(studentId, academicYear, term)
   const passMark = await passMarkFor(ctx.form)
 
   const allResults = await prisma.termResult.findMany({
@@ -122,7 +127,7 @@ export async function getStudentProgress(studentId: string, academicYear: string
 }
 
 export async function getStudentAssignments(studentId: string, academicYear: string, term: number): Promise<ApiStudentAssignments> {
-  const ctx = await loadContext(studentId)
+  const ctx = await loadContext(studentId, academicYear, term)
   const empty: ApiStudentAssignments = {
     academicYear, term,
     totals: { total: 0, submitted: 0, late: 0, pending: 0, overdue: 0, completionRate: null },
@@ -284,14 +289,14 @@ async function upcomingExamCount(classId: string | null, days: number): Promise<
 }
 
 export async function getStudentOverview(studentId: string, academicYear: string, term: number): Promise<ReportSectionData> {
-  const ctx = await loadContext(studentId)
+  const ctx = await loadContext(studentId, academicYear, term)
   const [progress, attendance, assignments, library, fees, exams14, placement] = await Promise.all([
     getStudentProgress(studentId, academicYear, term),
     getStudentAttendance(studentId, academicYear, term),
     getStudentAssignments(studentId, academicYear, term),
     getStudentLibrary(studentId, academicYear),
     getStudentFees(studentId, academicYear),
-    upcomingExamCount(ctx.classId, 14),
+    upcomingExamCount(ctx.currentClassId, 14),
     prisma.universityPlacement.findFirst({
       where: { studentId }, orderBy: { createdAt: 'desc' },
       select: { status: true, placedUniversityId: true, placedProgrammeId: true, placedUniversityName: true, placedProgrammeName: true },
@@ -372,13 +377,13 @@ export async function getStudentOverview(studentId: string, academicYear: string
 }
 
 export async function getStudentAttention(studentId: string, academicYear: string, term: number): Promise<AttentionItem[]> {
-  const ctx = await loadContext(studentId)
+  const ctx = await loadContext(studentId, academicYear, term)
   const [attendance, assignments, library, fees, exams7, progress] = await Promise.all([
     getStudentAttendance(studentId, academicYear, term),
     getStudentAssignments(studentId, academicYear, term),
     getStudentLibrary(studentId, academicYear),
     getStudentFees(studentId, academicYear),
-    upcomingExamCount(ctx.classId, 7),
+    upcomingExamCount(ctx.currentClassId, 7),
     getStudentProgress(studentId, academicYear, term),
   ])
   const items: AttentionItem[] = [

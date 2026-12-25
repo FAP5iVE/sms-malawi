@@ -323,6 +323,12 @@ export async function updateClass(
     await assertNotAlreadyClassTeacher(data.teacherId, data.academicYear ?? before.academicYear, id)
   }
 
+  // Restoring brings the old class teacher back with it, who may have been given another class since.
+  const keptTeacher = data.teacherId ?? before.teacherId
+  if (data.status === 'ACTIVE' && before.status === 'ARCHIVED' && keptTeacher) {
+    await assertNotAlreadyClassTeacher(keptTeacher, data.academicYear ?? before.academicYear, id)
+  }
+
   // The edit form and an approved class.edit can archive too, so the same guard applies.
   if (data.status === 'ARCHIVED' && before.status !== 'ARCHIVED') await assertNoPlacedStudents(id)
 

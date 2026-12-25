@@ -35,6 +35,7 @@
  */
 import { Router } from 'express'
 import type { Request, Response } from 'express'
+import { prisma } from '@/lib/prisma'
 import { verifyAuth } from '@/lib/verifyAuth'
 import {
   requirePermission,
@@ -159,9 +160,20 @@ reportsRouter.get('/exam-officer',
 reportsRouter.get('/student',
   verifyAuth, requireAnyPermission(OWN_PERFORMANCE),
   async (req, res) => {
-    const studentId = resolveStudentId(req, res)
-    if (studentId === null) return
-    res.json(await reportService.getStudentReport(studentId))
+    const requested = resolveStudentId(req, res)
+    if (requested === null) return
+    const forLearner = req.user!.role === 'student'
+    let studentId = requested
+    if (forLearner) {
+      // resolveStudentId gives a learner their sign-in uid; results are filed under the Student id.
+      const own = await prisma.student.findFirst({ where: { firebaseUid: requested }, select: { id: true } })
+      if (!own) {
+        res.status(404).json({ error: 'No student record is linked to your account.' })
+        return
+      }
+      studentId = own.id
+    }
+    res.json(await reportService.getStudentReport(studentId, forLearner))
   })
 
 // GET /reports/audit — admin AND high_rank both hold report.viewAuditLogs;

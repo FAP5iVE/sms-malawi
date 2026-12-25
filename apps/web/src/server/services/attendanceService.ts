@@ -31,6 +31,7 @@ import 'server-only'
 
 import { prisma }        from '@/lib/prisma'
 import * as auditService from '@/server/services/auditService'
+import { notInClassOn } from '@/server/services/enrollmentService'
 import { ACADEMIC_TERMS, parseAcademicYear } from '@shared/constants/malawi'
 import type { AttendanceEntryInput } from '@shared/schemas/student'
 import type { UserRole } from '@shared/types/roles'
@@ -49,7 +50,7 @@ function toDateOnly(dateStr: string): Date {
 //  rather than erroring on the unique constraint.
 // ─────────────────────────────────────────────────────────
 
-/** The register holds students who are not active members of the class. Nothing was written. */
+/** The register holds students who were not in the class on that date. Nothing was written. */
 export class RosterChangedError extends Error {
   readonly status = 409
   constructor(readonly offenders: string[]) {
@@ -67,15 +68,10 @@ export async function markAttendance(
 ): Promise<void> {
   const day = toDateOnly(date)
 
-  // SIS-1.5: refuse the whole register, before anything is written, when any
-  // submitted student is not an active member of this class.
+  // SIS-1.5 / SIS-2.9: refuse the whole register, before anything is written,
+  // when any submitted student was not in this class on the date being marked.
   const submitted = [...new Set(entries.map((e) => e.studentId))]
-  const members = await prisma.student.findMany({
-    where:  { id: { in: submitted }, classId, status: 'ACTIVE' },
-    select: { id: true },
-  })
-  const memberIds = new Set(members.map((m) => m.id))
-  const offenders = submitted.filter((id) => !memberIds.has(id))
+  const offenders = await notInClassOn(classId, day, submitted)
   if (offenders.length > 0) throw new RosterChangedError(offenders)
 
   await prisma.$transaction(

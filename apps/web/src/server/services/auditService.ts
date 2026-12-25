@@ -83,6 +83,8 @@ export const ACTION_SEVERITY: Readonly<Record<string, Severity>> = {
   'student.exit_recorded':        SEVERITY.MEDIUM,
   'student.archive':              SEVERITY.HIGH,
   'student.status_changed':       SEVERITY.HIGH,
+  'student.class_changed':        SEVERITY.MEDIUM,
+  'student.placements_reconciled':SEVERITY.MEDIUM,
   'student.promoted':             SEVERITY.HIGH,
   'student.class_reassigned':     SEVERITY.HIGH,
   'student.profile_printed':      SEVERITY.LOW,

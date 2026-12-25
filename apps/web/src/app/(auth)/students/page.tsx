@@ -66,7 +66,7 @@ import { StudentForm }                            from '@/components/students/St
 import { DataTable }                              from '@/components/shared/DataTable'
 import type { DataColumn, MobileAction }          from '@/components/shared/DataTable'
 import { Modal }                                  from '@/components/shared/Modal'
-import { EXIT_REASONS, EXIT_REASON_LABELS }       from '@shared/constants/malawi'
+import { ExitFields }                             from '@/components/students/ExitFields'
 import { StudentExitSchema }                      from '@shared/schemas/student'
 import { StudentRiskBadge }                       from '@/components/shared/StudentRiskBadge'
 import type { ApiStudent }                        from '@shared/types/api'
@@ -281,6 +281,7 @@ function StudentsContent() {
   // ── Mobile per-row actions — rendered in the C3 bottom-sheet, gated on
   // the actual permission each action requires rather than shown
   // unconditionally to every role allowed on this page.
+  const canArchive = can('student.softDelete') && (status === 'ACTIVE' || status === 'AWAITING_MANEB_RESULTS')
   const mobileActions: MobileAction<Student>[] = [
     ...(can('student.edit')
       ? [{
@@ -290,7 +291,8 @@ function StudentsContent() {
           onClick: (row: Student) => setEditStudentId(row.id),
         }]
       : []),
-    ...(can('student.softDelete')
+    // SIS-2.4: a graduate or an archived student cannot be archived, so those tabs do not offer it.
+    ...(canArchive
       ? [{
           label:   'Archive',
           icon:    Archive,
@@ -429,7 +431,7 @@ function StudentsContent() {
         rowKey="id"
         mobileActions={mobileActions}
         onRowClick={(row) => router.push(`/students/${row.id}`)}
-        onBulkArchive={(ids) => setPendingArchiveIds(ids)}
+        {...(canArchive ? { onBulkArchive: (ids: string[]) => setPendingArchiveIds(ids) } : {})}
         onSort={(column, direction) => {
           setSortBy(column)
           setSortDir(direction)
@@ -518,47 +520,14 @@ function StudentsContent() {
             </>
           }
         >
-          <div>
-            <label className="block text-xs font-heading font-semibold text-muted mb-1.5" htmlFor="exit-reason">
-              Reason for leaving
-            </label>
-            <select
-              id="exit-reason"
-              value={exitReason}
-              onChange={(e) => setExitReason(e.target.value)}
-              className="w-full min-h-[44px] border border-base rounded-xl px-3 py-2.5 text-sm bg-page text-body"
-            >
-              <option value="">Select…</option>
-              {EXIT_REASONS.map((r) => <option key={r} value={r}>{EXIT_REASON_LABELS[r]}</option>)}
-            </select>
-          </div>
-          <div>
-            <label className="block text-xs font-heading font-semibold text-muted mb-1.5" htmlFor="exit-date">
-              Date left
-            </label>
-            <input
-              id="exit-date"
-              type="date"
-              value={exitDate}
-              max={new Date().toISOString().slice(0, 10)}
-              onChange={(e) => setExitDate(e.target.value)}
-              className="w-full min-h-[44px] border border-base rounded-xl px-3 py-2.5 text-sm bg-page text-body"
-            />
-          </div>
-          <div>
-            <label className="block text-xs font-heading font-semibold text-muted mb-1.5" htmlFor="exit-note">
-              Note (optional)
-            </label>
-            <textarea
-              id="exit-note"
-              rows={2}
-              value={exitNote}
-              maxLength={500}
-              onChange={(e) => setExitNote(e.target.value)}
-              className="w-full border border-base rounded-xl px-3 py-2.5 text-sm bg-page text-body"
-              placeholder="Visible only to admin, headteacher and HR"
-            />
-          </div>
+          <ExitFields
+            value={{ exitReason, exitDate, exitNote }}
+            onChange={(next) => {
+              setExitReason(next.exitReason)
+              setExitDate(next.exitDate)
+              setExitNote(next.exitNote)
+            }}
+          />
           {exitError && <p className="text-sm text-tone-coral" role="alert">{exitError}</p>}
         </Modal>
       )}
