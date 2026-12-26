@@ -23,6 +23,7 @@ import { announcementAdapter } from './announcementAdapter'
 import { paymentReversalAdapter, invoiceAdjustmentAdapter, refundAdapter, scholarshipAdapter, sponsorRefundAdapter } from './receivablesAdapters'
 import { payrollRollbackAdapter } from './payrollRollbackAdapter' // [P5-03]
 import { accountTransferAdapter, cashCountAdapter, reconciliationAdapter } from './cashControlAdapters' // [P7-01, P7-03, P7-04]
+import { repairBatchAdapter } from './repairAdapter' // [P9-02]
 
 export const ADAPTERS: Readonly<Record<ApprovalSource, ApprovalAdapter>> = {
   pending_action: pendingActionAdapter,
@@ -53,4 +54,5 @@ export const ADAPTERS: Readonly<Record<ApprovalSource, ApprovalAdapter>> = {
   account_transfer: accountTransferAdapter, // [P7-01]
   reconciliation: reconciliationAdapter, // [P7-03]
   cash_count: cashCountAdapter, // [P7-04]
+  repair_batch: repairBatchAdapter, // [P9-02]
 }

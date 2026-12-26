@@ -1835,6 +1835,13 @@ export const FINANCE_GATES = {
   // [P9-01] Historical repair. Finance scans (dry run only) and High Rank approves later; both may read the reports. Admin has no part.
   'repair.view':           { permissions: ['finance.runHistoricalRepair', 'finance.approveHistoricalRepair'], before: roles('high_rank', 'finance') },
   'repair.scan':           { permissions: ['finance.runHistoricalRepair'], before: roles('finance') },
+  // [P9-02..05] Finance prepares and applies a batch and works the manual-review list; High Rank approves it and may
+  // reverse it. Nobody approves a batch they prepared or a scan they ran (SoD-12, checked by the service).
+  'repair.prepare':        { permissions: ['finance.runHistoricalRepair'], before: roles('finance') },
+  'repair.apply':          { permissions: ['finance.runHistoricalRepair'], before: roles('finance') },
+  'repair.review':         { permissions: ['finance.runHistoricalRepair'], before: roles('finance') },
+  'repair.approve':        { permissions: ['finance.approveHistoricalRepair'], before: roles('high_rank') },
+  'repair.reverse':        { permissions: ['finance.approveHistoricalRepair'], before: roles('high_rank') },
   // [P8-05] Fixed assets: Finance proposes and requests, High Rank approves; Admin may look.
   'fixedAsset.view':       { permissions: ['finance.viewFixedAssets'], before: roles('admin', 'high_rank', 'finance') },
   'fixedAsset.manage':     { permissions: ['finance.manageFixedAssets'], before: roles('finance') },

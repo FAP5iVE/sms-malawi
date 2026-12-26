@@ -1,8 +1,9 @@
 /**
  * apps/web/src/components/finances/__tests__/RepairConsoleTab.test.tsx
  *
- * [PLAN]: Finance Hardening Plan P9-01 (Part 6 §5.3, §5.4; SoD-12). The Repair console against a stand-in API: who gets the
- *   Run a scan button, the report by class, a check that did not finish, and a report that no longer matches its fingerprint.
+ * [PLAN]: Finance Hardening Plan P9-01 (Part 6 §5.3, §5.4; SoD-12), P9-02. The Repair console against a stand-in API: who
+ *   gets which button, the report by class, a check that did not finish, a report that no longer matches its fingerprint,
+ *   a batch from prepare to reverse, and the manual-review list.
  */
 
 import { beforeEach, describe, expect, it, vi } from 'vitest'
@@ -15,7 +16,7 @@ const rights = vi.hoisted(() => ({ gates: new Set<string>() }))
 vi.mock('@/lib/api-client', async (original) => ({ ...(await original<typeof import('@/lib/api-client')>()), apiFetch: api.fetch }))
 vi.mock('@/hooks/usePermissions', () => ({ useFinanceAccess: () => ({ can: (gate: string) => rights.gates.has(gate) }) }))
 
-import type { RepairRuleResult, RepairScanDetail } from '@shared/types/finance-repair'
+import type { RepairBatchDetail, RepairReviewItemView, RepairRuleResult, RepairScanDetail } from '@shared/types/finance-repair'
 import { RepairConsoleTab } from '../RepairConsoleTab'
 
 const rule = (over: Partial<RepairRuleResult>): RepairRuleResult => ({
@@ -53,13 +54,34 @@ function detail(over: Partial<RepairScanDetail> = {}): RepairScanDetail {
 const older = { id: 's1', scanNumber: 1, createdAt: '2026-12-20T08:00:00Z', createdByUid: 'u1', createdByName: 'Mercy Banda', rulesVersion: 1, reportHash: 'x', totals }
 const newest = { ...older, id: 's2', scanNumber: 2, createdAt: '2026-12-21T08:00:00Z' }
 
+const batch = (over: Partial<RepairBatchDetail> = {}): RepairBatchDetail => ({
+  id: 'b1', batchNumber: 7, scanId: 's2', scanNumber: 2, repairClass: 'A', ruleIds: ['RA-4'], status: 'PENDING_APPROVAL', cutoverDate: null,
+  itemCount: 1, totalAmount: '100.00', preparedByUid: 'u1', preparedByName: 'Mercy Banda', preparedAt: '2026-12-22T08:00:00Z',
+  decidedByName: null, decidedAt: null, decisionNote: null, appliedByName: null, appliedAt: null, backupReference: null,
+  reversedByName: null, reversedAt: null, reversalReason: null, verification: null, itemsTruncated: false,
+  items: [{ id: 'i1', seq: 1, ruleId: 'RA-4', sourceType: 'PAYMENT', sourceId: 'pay-1', amount: '100.00', summary: 'Number the payment of 2026-01-05.', postings: [], status: 'PLANNED', message: null }],
+  ...over,
+})
+
+const finding: RepairReviewItemView = {
+  id: 'f1', ruleId: 'RC-1', sourceType: 'INVOICE', sourceId: 'inv-1', amount: '50.00', evidence: 'Same reference twice', status: 'OPEN',
+  assigneeUid: null, assigneeName: null, resolutionNote: null, resolvedByName: null, resolvedAt: null, createdAt: '2026-12-22T08:00:00Z',
+}
+
 let scanList: unknown
 let scans: Record<string, RepairScanDetail>
+let batches: RepairBatchDetail[]
+let findings: RepairReviewItemView[]
 
 function mount() {
   api.fetch.mockImplementation(async (path: string, init?: { method?: string }) => {
     if (path === '/finance-repair/scans' && init?.method === 'POST') return scans['s3']
     if (path === '/finance-repair/scans') return scanList
+    if (path === '/finance-repair/batches' && init?.method === 'POST') return { batchId: 'b1', itemCount: 3, reviewCount: 2 }
+    if (path === '/finance-repair/batches') return { batches }
+    if (path === '/finance-repair/review-items') return { items: findings, open: findings.length }
+    if (path === '/finance-repair/review-items/assignees') return [{ uid: 'u2', name: 'John Phiri' }]
+    if (path.startsWith('/finance-repair/batches/') || path.startsWith('/finance-repair/review-items/')) return batches[0] ?? {}
     const id = path.split('/').pop()!
     return scans[id]
   })
@@ -72,13 +94,19 @@ beforeEach(() => {
   rights.gates = new Set(['repair.view'])
   scanList = { scans: [newest, older] }
   scans = { s2: detail(), s1: detail({ id: 's1', scanNumber: 1 }), s3: detail({ id: 's3', scanNumber: 3 }) }
+  batches = []
+  findings = []
 })
 
 describe('Repair console', () => {
-  it('says plainly that a scan changes no money, and offers no way to apply anything', async () => {
+  it('says plainly that a scan changes no money, and offers a reader no way to change anything', async () => {
+    batches = [batch({ status: 'APPROVED' })]
+    findings = [finding]
     mount()
     expect(await screen.findByText(/it changes no money/)).toBeTruthy()
-    expect(screen.queryByRole('button', { name: /apply|approve|post/i })).toBeNull()
+    fireEvent.click(await screen.findByRole('button', { name: 'Open batch 7' }))
+    expect(await screen.findByText('Number the payment of 2026-01-05.')).toBeTruthy()
+    expect(screen.queryByRole('button', { name: /apply|approve|post|prepare|cancel|reverse|reject|resolved|list class/i })).toBeNull()
   })
 
   it('opens the newest scan and shows the findings by class', async () => {
@@ -185,5 +213,81 @@ describe('Run a scan', () => {
     })
     fireEvent.click(screen.getByRole('button', { name: 'Run a scan' }))
     expect(await screen.findByText(/The database is busy\./)).toBeTruthy()
+  })
+})
+
+/** The last body sent to a path. */
+const sent = (path: string) => {
+  const call = [...api.fetch.mock.calls].reverse().find(([p, init]) => p === path && init?.method === 'POST')
+  return call ? JSON.parse(call[1].body as string) as Record<string, unknown> : undefined
+}
+
+describe('Repair batches', () => {
+  it('prepares the class A rules the scan found, leaving out the ones unticked', async () => {
+    rights.gates = new Set(['repair.view', 'repair.prepare'])
+    scans['s2'] = detail()
+    scans['s2']!.report.rules = [rule({ id: 'RA-2', title: 'Unlinked credits', count: 1 }), rule({ id: 'RA-4', count: 3 })]
+    mount()
+    fireEvent.click(await screen.findByRole('checkbox', { name: /RA-2/ }))
+    fireEvent.click(screen.getByRole('button', { name: 'Prepare batch' }))
+    expect((await screen.findByRole('status')).textContent).toMatch(/3 changes.*2 records were left for manual review/)
+    expect(sent('/finance-repair/batches')).toEqual({ scanId: 's2', repairClass: 'A', ruleIds: ['RA-4'] })
+  })
+
+  it('lets High Rank approve a waiting batch, or reject it with a reason', async () => {
+    rights.gates = new Set(['repair.view', 'repair.approve'])
+    batches = [batch()]
+    mount()
+    fireEvent.click(await screen.findByRole('button', { name: 'Open batch 7' }))
+    const reject = await screen.findByRole('button', { name: 'Reject' })
+    expect((reject as HTMLButtonElement).disabled).toBe(true)
+    fireEvent.click(screen.getByRole('button', { name: 'Approve batch 7' }))
+    await waitFor(() => expect(sent('/finance-repair/batches/b1/approve')).toEqual({}))
+  })
+
+  it('applies an approved batch only once the backup is named', async () => {
+    rights.gates = new Set(['repair.view', 'repair.apply'])
+    batches = [batch({ status: 'APPROVED' })]
+    mount()
+    fireEvent.click(await screen.findByRole('button', { name: 'Open batch 7' }))
+    const apply = await screen.findByRole('button', { name: 'Apply batch' })
+    expect((apply as HTMLButtonElement).disabled).toBe(true)
+    fireEvent.change(screen.getByLabelText('Backup taken before applying'), { target: { value: 'pre-P9-02-branch' } })
+    fireEvent.click(apply)
+    await waitFor(() => expect(sent('/finance-repair/batches/b1/apply')).toEqual({ backupReference: 'pre-P9-02-branch' }))
+  })
+
+  it('shows the checks of an applied batch and lets High Rank reverse it', async () => {
+    rights.gates = new Set(['repair.view', 'repair.reverse'])
+    batches = [batch({
+      status: 'APPLIED',
+      verification: {
+        checkedAt: '2026-12-22T09:00:00Z', applied: 1, skipped: 0, trialBalance: { debit: '5.00', credit: '5.00', balanced: true },
+        controlAccounts: [], cutoverApplied: false, legacyCashBalance: '0.00', auditChain: { ok: false, checked: 4, reason: 'entry 3' }, remaining: [{ ruleId: 'RA-4', count: 0, failed: false }],
+      },
+    })]
+    mount()
+    fireEvent.click(await screen.findByRole('button', { name: 'Open batch 7' }))
+    expect(await screen.findByText(/Trial balance agrees/)).toBeTruthy()
+    expect(screen.getByText(/Audit chain broken: entry 3/)).toBeTruthy()
+    fireEvent.change(screen.getByLabelText('Why the whole batch is reversed'), { target: { value: 'wrong records' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Reverse batch' }))
+    await waitFor(() => expect(sent('/finance-repair/batches/b1/reverse')).toEqual({ reason: 'wrong records' }))
+  })
+})
+
+describe('Manual review', () => {
+  it('lets Finance give a finding to someone and resolve it with a note', async () => {
+    rights.gates = new Set(['repair.view', 'repair.review'])
+    findings = [finding]
+    mount()
+    expect(await screen.findByText('Same reference twice')).toBeTruthy()
+    await screen.findByRole('option', { name: 'John Phiri' })
+    fireEvent.change(screen.getByLabelText('Who looks at RC-1 INVOICE inv-1'), { target: { value: 'u2' } })
+    await waitFor(() => expect(sent('/finance-repair/review-items/f1/assign')).toEqual({ assigneeUid: 'u2' }))
+    fireEvent.change(screen.getByLabelText('What was done'), { target: { value: 'Checked with the bank' } })
+    await waitFor(() => expect((screen.getByRole('button', { name: 'Mark resolved' }) as HTMLButtonElement).disabled).toBe(false))
+    fireEvent.click(screen.getByRole('button', { name: 'Mark resolved' }))
+    await waitFor(() => expect(sent('/finance-repair/review-items/f1/resolve')).toEqual({ note: 'Checked with the bank' }))
   })
 })

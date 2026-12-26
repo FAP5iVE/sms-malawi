@@ -2,7 +2,7 @@
 
 Branch `finance-hardening/p9-historical-repair`, from `main` at `973ae20` (P8 merged). Decisions: `DECISIONS-P9.md` (I-700 onward). Merge notes: `runbooks/backup-and-freeze.md` §2i. Freeze rules: same file, §4.
 
-Status: P9-01 done. P9-02 to P9-06 not started. P8-05 and P8-06 built (see the last section; they were gated, and the owner asked on 2026-12-22 for them to be built).
+Status: P9-01 and P9-02 done. P9-03 to P9-06 not started. P8-05 and P8-06 built (see the last section; they were gated, and the owner asked on 2026-12-22 for them to be built).
 
 ## P9-01 Scan engine and Repair console (dry run only)
 
@@ -14,6 +14,18 @@ Status: P9-01 done. P9-02 to P9-06 not started. P8-05 and P8-06 built (see the l
 - `docs/security/endpoint-inventory.md` regenerated: three routes, two gates, nothing else changed.
 - Type-check clean across the app. In this environment the Prisma client was generated with placeholder engine files, which is enough for types and for the mocked unit tests but cannot query a database.
 - Two tests in `routeContract.test.ts` fail the same way on `main` (`PATCH /api/students/me/registration` and a `PUT` verb on the gateway). They are not caused by P9-01 and are left alone.
+
+## P9-02 Repair batches and class A backfills (branch `finance-hardening/p9-repair-apply`, from `main` at `54d48b0`)
+
+Decisions I-742 to I-753. Merge notes: `runbooks/backup-and-freeze.md` §2k.
+
+- Migrations (two, additive, safe to run twice): `20270114000000_repair_source_types` (source types `HISTORICAL_REPAIR`, `ACCRUAL_CUTOVER`), `20270114010000_repair_batches` (batches, items, manual-review list, and the narrow guard exceptions of I-748).
+- A batch goes from dry run to approval, apply, verification and reversal (`repairBatchService`). Planners for RA-1 to RA-7. Class B planners and the cutover are not built yet.
+- API: `/finance-repair/batches` and `/finance-repair/review-items` (13 routes), gates `repair.prepare|apply|review` (Finance) and `repair.approve|reverse` (High Rank). Screen: Accounting, Repair now has Repair batches and Manual review.
+- Tests run and passing: `repairReplay.test.ts` (10), route and console tests, `repairScan.itest.ts` (6, its first run) and `repairApply.itest.ts` (8), the last two on a local Postgres 16 with every migration applied. Not run on Neon.
+- Full unit suite: 4043 passed, 22 failed. The same 22 fail on `54d48b0` without these changes.
+- Type-check clean; ESLint clean on the repair files. `endpoint-inventory.md` regenerated.
+- The screen has not been looked at in a browser.
 
 ## P8-05 Fixed assets and P8-06 Inventory valuation (branch `finance-hardening/p8-05-06-assets-inventory`, stacked on the P9-01 commit)
 

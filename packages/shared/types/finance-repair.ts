@@ -110,3 +110,144 @@ export interface RepairScanDetail extends RepairScanSummary {
 export interface RepairScanList {
   scans: RepairScanSummary[]
 }
+
+// ─── [P9-02..06] Repair batches: the dry run, its approval, application, verification and reversal ──────────────────
+
+export type RepairBatchClass = 'A' | 'B' | 'CUTOVER'
+export type RepairBatchStatus = 'PENDING_APPROVAL' | 'APPROVED' | 'APPLIED' | 'REJECTED' | 'CANCELLED' | 'REVERSED'
+export type RepairItemStatus = 'PLANNED' | 'APPLIED' | 'SKIPPED' | 'REVERSED'
+
+/** A rule a batch can carry. RB-9 is the accrual cutover (P9-04), RB-10 the legacy cash reclassification (P9-05). */
+export type RepairBatchRuleId =
+  | 'RA-1' | 'RA-2' | 'RA-3' | 'RA-4' | 'RA-5' | 'RA-6' | 'RA-7'
+  | 'RB-1' | 'RB-2' | 'RB-3' | 'RB-4' | 'RB-5' | 'RB-6' | 'RB-7' | 'RB-8' | 'RB-9' | 'RB-10'
+
+/** The rules a person prepares a batch from. RB-9 is the cutover, which has its own step. */
+export type PreparableRuleId = Exclude<RepairBatchRuleId, 'RB-9'>
+
+/** The order rules are applied in inside one batch: a later rule may rely on an earlier one. */
+export const CLASS_A_RULES: readonly PreparableRuleId[] = ['RA-1', 'RA-2', 'RA-3', 'RA-4', 'RA-5', 'RA-6', 'RA-7']
+export const CLASS_B_RULES: readonly PreparableRuleId[] = ['RB-1', 'RB-2', 'RB-3', 'RB-4', 'RB-5', 'RB-6', 'RB-7', 'RB-8', 'RB-10']
+/** Rules that post only what a person attests, with a document. */
+export const ATTESTED_RULES: readonly RepairBatchRuleId[] = ['RB-6', 'RB-7', 'RB-8', 'RB-10']
+
+/** One posting an item would make, shown before anyone approves it. */
+export interface RepairPostingPreview {
+  date: string
+  reference: string
+  description: string
+  lines: Array<{ accountCode: string; debit?: string; credit?: string; description: string }>
+}
+
+export interface RepairBatchItemView {
+  id: string
+  seq: number
+  ruleId: RepairBatchRuleId
+  sourceType: string
+  sourceId: string
+  amount: string
+  /** What the item does, in words. */
+  summary: string
+  postings: RepairPostingPreview[]
+  status: RepairItemStatus
+  /** Why it was skipped, when it was. */
+  message: string | null
+}
+
+export interface RepairBatchSummary {
+  id: string
+  batchNumber: number
+  scanId: string
+  scanNumber: number
+  repairClass: RepairBatchClass
+  ruleIds: RepairBatchRuleId[]
+  status: RepairBatchStatus
+  cutoverDate: string | null
+  itemCount: number
+  totalAmount: string
+  preparedByUid: string
+  preparedByName: string | null
+  preparedAt: string
+  decidedByName: string | null
+  decidedAt: string | null
+  decisionNote: string | null
+  appliedByName: string | null
+  appliedAt: string | null
+  backupReference: string | null
+  reversedByName: string | null
+  reversedAt: string | null
+  reversalReason: string | null
+}
+
+/** What was checked after a batch was applied or reversed (Part 6 §5.5). */
+export interface RepairVerification {
+  checkedAt: string
+  applied: number
+  skipped: number
+  trialBalance: { debit: string; credit: string; balanced: boolean }
+  controlAccounts: RepairControlDifference[]
+  cutoverApplied: boolean
+  legacyCashBalance: string
+  auditChain: { ok: boolean; checked: number; reason: string | null }
+  /** Records still found by the batch's own rules afterwards. */
+  remaining: Array<{ ruleId: string; count: number; failed: boolean }>
+}
+
+export interface RepairBatchDetail extends RepairBatchSummary {
+  items: RepairBatchItemView[]
+  /** Items listed; `itemCount` is the exact number. */
+  itemsTruncated: boolean
+  verification: RepairVerification | null
+}
+
+export interface RepairBatchList {
+  batches: RepairBatchSummary[]
+}
+
+/** What preparing a batch gave: the batch, unless nothing could be repaired by rule. */
+export interface RepairPrepareResult {
+  batchId: string | null
+  itemCount: number
+  /** Findings added to the manual-review list instead. */
+  reviewCount: number
+}
+
+export interface RepairReviewItemView {
+  id: string
+  ruleId: string
+  sourceType: string
+  sourceId: string
+  amount: string
+  evidence: string
+  status: 'OPEN' | 'RESOLVED'
+  assigneeUid: string | null
+  assigneeName: string | null
+  resolutionNote: string | null
+  resolvedByName: string | null
+  resolvedAt: string | null
+  createdAt: string
+}
+
+export interface RepairReviewList {
+  items: RepairReviewItemView[]
+  open: number
+}
+
+export interface RepairReviewAssignee {
+  uid: string
+  name: string
+}
+
+/** Where the historical repair stands, for the P9-06 sign-off. */
+export interface RepairStatusReport {
+  generatedAt: string
+  /** The newest scan, or null when none was run. */
+  latestScan: { id: string; scanNumber: number; createdAt: string; totals: RepairScanTotals } | null
+  batches: Record<RepairBatchStatus, number>
+  openReviewItems: number
+  cutover: { applied: boolean; date: string | null }
+  verification: RepairVerification
+  /** Every check of the sign-off sheet, each passed or not, with why. */
+  checks: Array<{ id: string; label: string; passed: boolean; detail: string }>
+  enforcement: Array<{ name: string; state: 'IN_PLACE' | 'BLOCKED' | 'MISSING'; detail: string }>
+}

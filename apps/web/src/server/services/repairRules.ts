@@ -20,7 +20,7 @@ import type { ProposedRepairEntry, RepairClass, RepairOwner, RepairRuleId } from
 import type { MissingRow, MissingSource } from '@/server/services/postingRecoveryService'
 
 /** Rises whenever a rule is added, removed or changed, so two reports are never compared as if they used the same rules. */
-export const REPAIR_RULES_VERSION = 1
+export const REPAIR_RULES_VERSION = 2
 /** Records listed per rule. The count is exact whatever this is. */
 export const ITEM_LIMIT = 50
 
@@ -35,14 +35,21 @@ export interface RuleRow {
   totalAmount: string | null
 }
 
+/** A wrapped query back to the rule's own, for the steps that need every record rather than a page. */
+export const innerOf = new WeakMap<Prisma.Sql, Prisma.Sql>()
+
 /** Wraps a rule's own query: orders it, keeps the first ITEM_LIMIT rows and adds the exact total and the amount total. */
-export const paged = (inner: Prisma.Sql): Prisma.Sql => Prisma.sql`
+export const paged = (inner: Prisma.Sql): Prisma.Sql => {
+  const wrapped = Prisma.sql`
   WITH q ("sourceType", "sourceId", "amount", "occurredAt", "evidence") AS (${inner})
   SELECT q."sourceType", q."sourceId", q."amount"::text AS "amount", q."occurredAt", q."evidence",
          (COUNT(*) OVER ())::int AS "total", (SUM(q."amount") OVER ())::text AS "totalAmount"
   FROM q
   ORDER BY q."occurredAt" NULLS LAST, q."sourceId"
   LIMIT ${ITEM_LIMIT}`
+  innerOf.set(wrapped, inner)
+  return wrapped
+}
 
 /** The references the old code built (Part 1 §3.3). Fee payments share one reference per invoice, so they are not here. */
 const LEGACY_SOURCE_REF = '^(EXP|LIB|EXP-PAY)-[0-9A-Z]{8}$|^PAY-[0-9]{4}-[0-9]{2}$'
@@ -61,7 +68,7 @@ export interface CustomRule extends RuleBase { kind: 'custom'; sources: MissingS
 export type RepairRule = SqlRule | CustomRule
 
 // An approved expense with no budget, and how many budgets fit it: year, category and the term (or a whole-year budget).
-const EXPENSE_BUDGET_CANDIDATES = Prisma.sql`
+export const EXPENSE_BUDGET_CANDIDATES = Prisma.sql`
   SELECT x."id", x."amount", x."incurredAt", x."academicYear", x."term", x."category"::text AS category,
          COUNT(b."id")::int AS n, MIN(b."id") AS "budgetId"
   FROM "expenses" x
@@ -87,7 +94,7 @@ export const REPAIR_RULES: RepairRule[] = [
       SELECT 'PAYMENT' AS "sourceType", p."id" AS "sourceId", p."amount" AS "amount", p."paidAt" AS "occurredAt",
              jsonb_build_object('allocationsWithoutApplied', COUNT(*)::int) AS "evidence"
       FROM "payments" p JOIN "payment_allocations" pa ON pa."paymentId" = p."id"
-      WHERE pa."appliedAmount" IS NULL
+      WHERE pa."appliedAmount" IS NULL AND p."status" <> 'REVERSED'
       GROUP BY p."id"`),
   },
   {
@@ -140,7 +147,7 @@ export const REPAIR_RULES: RepairRule[] = [
              jsonb_build_object('staffUid', s."staffUid", 'run', r."year"::text || '-' || lpad(r."month"::text, 2, '0'))
       FROM "payslips" s JOIN "payroll_runs" r ON r."id" = s."payrollRunId"
       WHERE r."status" = 'LOCKED' AND s."loanDeduction" > 0 AND s."loanRepaymentId" IS NULL
-        AND NOT EXISTS (SELECT 1 FROM "staff_loan_repayments" x WHERE x."payslipId" = s."id")`),
+        AND NOT EXISTS (SELECT 1 FROM "staff_loan_repayments" x WHERE x."payslipId" = s."id" AND x."reversedAt" IS NULL)`),
   },
   {
     kind: 'sql', id: 'RA-7', class: 'A', owner: 'Finance',
