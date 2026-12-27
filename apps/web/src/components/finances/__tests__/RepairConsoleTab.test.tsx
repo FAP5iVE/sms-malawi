@@ -276,6 +276,54 @@ describe('Repair batches', () => {
   })
 })
 
+describe('Class B', () => {
+  const run = {
+    sourceType: 'PAYROLL_RUN', sourceId: 'run-1', amount: '700.00', occurredAt: '2026-03-01T00:00:00Z',
+    evidence: { reference: 'PAY-2026-03', net: '700.00', paye: '200.00', pension: '0.00', attested: ['PAYROLL_PAYE'] },
+  }
+  const scanOf = () => {
+    const found = detail()
+    found.report.rules = [
+      rule({ id: 'RB-2', class: 'B', title: 'Old entries posted twice', count: 1 }),
+      rule({ id: 'RB-6', class: 'B', title: 'Runs with no payment record', count: 1, items: [run] }),
+    ]
+    return found
+  }
+
+  it('prepares what the books show without asking for evidence', async () => {
+    rights.gates = new Set(['repair.view', 'repair.prepare'])
+    scans['s2'] = scanOf()
+    mount()
+    fireEvent.click(await screen.findByRole('button', { name: 'Prepare class B batch' }))
+    await waitFor(() => expect(sent('/finance-repair/batches')).toEqual({ scanId: 's2', repairClass: 'B', ruleIds: ['RB-2'] }))
+  })
+
+  it('sends an attested payment only with its day, reference and evidence file', async () => {
+    rights.gates = new Set(['repair.view', 'repair.prepare'])
+    scans['s2'] = scanOf()
+    mount()
+    const button = await screen.findByRole('button', { name: 'Prepare class B batch' }) as HTMLButtonElement
+    // PAYE is already attested and there is no pension, so only the salaries are offered.
+    expect(screen.queryByRole('checkbox', { name: /PAYE [^a-z]*\d/ })).toBeNull()
+    fireEvent.click(screen.getByRole('checkbox', { name: /PAY-2026-03, Net salaries/ }))
+    expect(button.disabled).toBe(true)
+    fireEvent.change(screen.getByLabelText(/^Day paid: PAY-2026-03/), { target: { value: '2026-03-31' } })
+    fireEvent.change(screen.getByLabelText(/^Reference: PAY-2026-03/), { target: { value: ' BANK-77 ' } })
+    expect(button.disabled).toBe(true)
+    const file = new File(['statement'], 'march.pdf', { type: 'application/pdf' })
+    fireEvent.change(screen.getByLabelText('Evidence for the ticked payments (statement or voucher)'), { target: { files: [file] } })
+    expect(button.disabled).toBe(false)
+    fireEvent.click(button)
+    await waitFor(() => expect(api.fetch.mock.calls.some(([p, init]) => p === '/finance-repair/batches' && init?.method === 'POST')).toBe(true))
+    const body = api.fetch.mock.calls.find(([p, init]) => p === '/finance-repair/batches' && init?.method === 'POST')![1].body as FormData
+    expect(JSON.parse(body.get('ruleIds') as string)).toEqual(['RB-2', 'RB-6'])
+    expect(JSON.parse(body.get('attestations') as string)).toEqual([
+      { ruleId: 'RB-6', payrollRunId: 'run-1', component: 'PAYROLL_NET', paidOn: '2026-03-31', reference: 'BANK-77' },
+    ])
+    expect((body.get('file') as File).name).toBe('march.pdf')
+  })
+})
+
 describe('Manual review', () => {
   it('lets Finance give a finding to someone and resolve it with a note', async () => {
     rights.gates = new Set(['repair.view', 'repair.review'])

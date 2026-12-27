@@ -66,7 +66,7 @@ export type RepairAction =
   | { op: 'expect'; model: RepairModel; id: string; values: Record<string, Scalar> }
   | { op: 'update'; model: RepairModel; id: string; before: Record<string, Scalar>; after: Record<string, Scalar> }
   /** Refuse the item if the register already holds a row for this event. */
-  | { op: 'expect-unrecorded'; sourceType: FinancialSourceType; sourceId: string }
+  | { op: 'expect-unrecorded'; sourceType: FinancialSourceType; sourceId: string; type?: FinancialTransactionType }
   | { op: 'number-payment'; paymentId: string; receipt: boolean }
   | { op: 'rebuild-repayments'; loanId: string; replaces: string | null; rows: RebuiltRepayment[] }
   | { op: 'allocate-budget'; expenseId: string; budgetId: string; amount: string }
@@ -161,7 +161,8 @@ export async function applyAction(tx: FinancialTx, action: RepairAction, ctx: Ac
 
     case 'expect-unrecorded': {
       const row = await tx.financialTransaction.findFirst({
-        where: { sourceType: action.sourceType, sourceId: action.sourceId }, select: { transactionNumber: true },
+        where: { sourceType: action.sourceType, sourceId: action.sourceId, ...(action.type ? { type: action.type } : {}) },
+        select: { transactionNumber: true },
       })
       if (row) throw new StaleRepair(`The register already holds ${row.transactionNumber} for this record.`)
       return {}

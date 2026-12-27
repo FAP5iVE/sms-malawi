@@ -79,3 +79,19 @@ Last updated: 2026-12-22.
 | I-752 | The repair routes take no `Idempotency-Key`. Each step claims the batch or finding once, so a repeated request is refused (409) rather than done twice. | The state claim already does the job. | `financeRepair` route |
 | I-753 | After applying or reversing, the trial balance, control accounts, legacy cash, audit chain and the batch's own rules are checked and kept on the batch. A check that fails to run never undoes the change. | §5.5. | `verifyBooks`, `keepVerification` |
 
+
+## P9-03 Class B adjusting entries: I-754 to I-762
+
+[CHANGE TYPE]: ADDED. All are proposed by the implementer and **not yet confirmed**.
+
+| ID | Decision | Why | Where |
+|---|---|---|---|
+| I-754 | RB-1 books a missing expense as still owed (accounts payable), unless it was marked paid at the very moment it was approved; only then is cash (account 1000) credited. An expense paid later gets its recognition and then its payment entry. A reversed payment, or one already tied to a payment account, goes to manual review. | No cash movement is claimed that the records do not show. | `planMissingEntries` |
+| I-755 | RB-2 and RB-3 reverse the extra entries only when every entry under the reference has the same lines. The linked or oldest one is kept. Otherwise the group goes to manual review. | Two entries that differ may both be real. | `planRepeats` |
+| I-756 | RB-4 posts one reclassification per month, moving the part of each linked payment that belongs to another fee out of tuition. Credit and overpayments stay in tuition. Unlinked, reversed and old voided payments go to review. A month that turns out to be all tuition keeps a zero item, so it is not found again. Lines added later to a month already sorted are a new item (`YYYY-MM#n`). | The entry must be traceable to payments, and what is not known is left where it was. | `planRevenueSorting` |
+| I-757 | A payroll run is "in the old form" when it has no statutory remittance rows. **Limitation:** the employer pension of an old run was never calculated and is not booked. | Version 2 runs always create those rows. | `OLD_FORM_RUN`, `planPayrollDeductions` |
+| I-758 | RB-5 needs the run to have exactly one live salary entry (RB-2 first) and its loan deductions to match the repayment rows (RA-6 first). | Correcting a repeated or unmatched run would double the correction. | `planPayrollDeductions` |
+| I-759 | RB-6 to RB-8 post only what Finance attests line by line, with the day paid, a reference and one evidence file for the batch. PAYE and pension need RB-5 first. **Until a tax or pension payment is attested, the control-account report shows that difference**, which is correct: the books do not say it was paid. | §5.3: cash that left is recorded only on evidence. | `planAttestedPayroll`, `planAttestedLoans`, `planAttestedAdvances` |
+| I-760 | A run whose salaries a repair batch recorded as paid cannot be given a new disbursement. Reversing the batch removes the block. | Otherwise the salaries could be paid twice. | `payrollDisbursementService.createDisbursement` |
+| I-761 | Planners skip what an APPLIED batch already covers (RB-4 payments, RB-5 and RB-7 records, RB-6 components). Reversing the batch makes them findings again. | A second scan must not offer the same correction. | `repairRules` |
+| I-762 | Rules version 3: RB-2 to RB-7 look only at live, unreversed, unrepaired records. Scan again before preparing class B. | An older scan would list what is already repaired. | `repairRules` |

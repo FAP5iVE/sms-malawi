@@ -291,6 +291,8 @@ After the merge: `_prisma_migrations` shows all three with `finished_at` set; `S
 - Both only add: two source types, three tables, one nullable column (`expense_budget_allocations.repairBatchId`), and guard functions replaced so that an approved batch can write (I-748). No existing row changes on deploy.
 - Nothing is repaired by deploying. To repair: Finance runs a scan and prepares a batch; High Rank approves it; take a Neon branch `pre-P9-02-<date>` (§4); Finance applies it, typing that branch name; read the checks shown on the batch.
 - If a result is wrong, High Rank reverses the batch from the same screen. Restore from the branch only if reversal is refused, and only the owner authorises a restore (§6).
+- Class B (P9-03) needs no migration. Order: class A first; then RB-1, RB-2 and RB-3; then RB-4 and RB-5; then RB-6 to RB-8. Scan again before each step, and take a new branch before each apply.
+- RB-6 to RB-8 need the bank or mobile-wallet statement or voucher for each line ticked (§5). Leave a line unticked if there is no proof; it stays on the list, and for tax and pension the control-account report keeps showing the difference.
 
 ## 3. Rolling a migration back
 

@@ -27,6 +27,19 @@ Decisions I-742 to I-753. Merge notes: `runbooks/backup-and-freeze.md` §2k.
 - Type-check clean; ESLint clean on the repair files. `endpoint-inventory.md` regenerated.
 - The screen has not been looked at in a browser.
 
+## P9-03 Class B adjusting entries (same branch)
+
+Decisions I-754 to I-762.
+
+- Planners for RB-1 to RB-8 (`repairPlannersB.ts`), using the same batch flow as class A: prepare, High Rank approval, apply, verify, reverse. No migration and no new route.
+- Screen: Accounting, Repair, Repair batches now has "Prepare class B batch": the found rules, and for RB-6 to RB-8 a line per payment with its day, reference and the evidence file.
+- One change outside the repair code: a payroll run repaired by RB-6 cannot be disbursed again (I-760).
+- Order to repair in: class A; then RB-1, RB-2, RB-3; then RB-4 and RB-5; then RB-6 to RB-8.
+- Tests run and passing on a local Postgres 16: `repairClassB.itest.ts` (4), `repairScan.itest.ts` (6), `repairApply.itest.ts` (8). Not run on Neon.
+- Full unit suite: 4046 passed, 22 failed, the same 22 as on `54d48b0`. The whole integration suite has failures in this build environment (it uses a driver adapter in place of the Prisma engine); every one of them also fails on `54d48b0`.
+- Type-check clean; ESLint clean on the changed files.
+- The screen has not been looked at in a browser.
+
 ## P8-05 Fixed assets and P8-06 Inventory valuation (branch `finance-hardening/p8-05-06-assets-inventory`, stacked on the P9-01 commit)
 
 Decisions I-715 to I-741 in this folder's `DECISIONS-P9.md`. Merge notes: `runbooks/backup-and-freeze.md` §2j. **Merge P9-01 first.**

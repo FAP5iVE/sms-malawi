@@ -27,6 +27,7 @@ import { assertSegregation, resolvePerson } from '@/server/lib/selfReview'
 import { recordFinancial, verifyFinancialAuditChain } from '@/server/services/auditService'
 import { controlAccountReport } from '@/server/services/controlAccountService'
 import { applyAction, postingsOf, reverseAction, type ActionContext, type ActionResult, type RepairAction } from '@/server/services/repairActions'
+import { CLASS_B_PLANNERS } from '@/server/services/repairPlannersB'
 import { CLASS_A_PLANNERS, type Plan, type PlanContext, type PlannedItem, type Planner, type ReviewFinding } from '@/server/services/repairPlanners'
 import { REPAIR_RULES, innerOf } from '@/server/services/repairRules'
 import { canonicalJson, runRule } from '@/server/services/repairService'
@@ -49,7 +50,7 @@ const LIST_LIMIT = 50
 const REVIEW_LIMIT = 500
 const TX_TIMEOUT_MS = 120_000
 
-export const PLANNERS: Partial<Record<RepairBatchRuleId, Planner>> = { ...CLASS_A_PLANNERS }
+export const PLANNERS: Partial<Record<RepairBatchRuleId, Planner>> = { ...CLASS_A_PLANNERS, ...CLASS_B_PLANNERS }
 
 interface StoredChange { summary: string; actions: RepairAction[] }
 interface StoredResult { actions?: ActionResult[]; message?: string }

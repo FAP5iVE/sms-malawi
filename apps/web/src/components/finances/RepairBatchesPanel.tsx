@@ -4,7 +4,7 @@
  * apps/web/src/components/finances/RepairBatchesPanel.tsx
  *
  * [CHANGE TYPE]: NEW FILE (the console tab already holds the scan report; batches are their own screenful)
- * [PLAN]: Finance Hardening Plan P9-02 (Part 6 §5.1 dry run, approval, batch, reversal; §5.5 verification; SoD-12).
+ * [PLAN]: Finance Hardening Plan P9-02, P9-03 (class B form in RepairClassBForm) (Part 6 §5.1 dry run, approval, batch, reversal; §5.5 verification; SoD-12).
  * [PURPOSE]: Prepare a repair batch from a scan, read every change it would make, approve or reject it, apply it after a
  *   backup, read the checks that ran afterwards, and reverse it. Each button shows only to who may press it; the server
  *   decides again.
@@ -17,6 +17,7 @@ import { StatusText, type StatusTone } from '@/components/shared/StatusText'
 import { useRepairBatch, useRepairBatches, usePrepareRepairBatch, useRepairBatchStep } from '@/hooks/useFinanceRepair'
 import { useFinanceAccess } from '@/hooks/usePermissions'
 import { ErrorNote, btnPrimary, btnQuiet, inputCls, labelCls, money } from '@/components/settings/finance/PaymentAccountsShared'
+import { RepairClassBForm } from '@/components/finances/RepairClassBForm'
 import type {
   PreparableRuleId, RepairBatchDetail, RepairBatchItemView, RepairBatchStatus, RepairBatchSummary, RepairItemStatus,
   RepairRuleResult, RepairScanDetail, RepairVerification,
@@ -253,7 +254,12 @@ export function RepairBatchesPanel({ scan }: { scan: RepairScanDetail | undefine
         <h3 id="rp-batches" className="font-heading font-semibold text-base text-brand-navy">Repair batches</h3>
         <p className="text-sm text-muted">Each batch lists every change before anything happens. High Rank approves it, and a batch can be reversed as a whole.</p>
       </div>
-      {scan && finance.can('repair.prepare') && <PrepareClassA key={scan.id} scan={scan} />}
+      {scan && finance.can('repair.prepare') && (
+        <>
+          <PrepareClassA key={`a-${scan.id}`} scan={scan} />
+          <RepairClassBForm key={`b-${scan.id}`} scan={scan} />
+        </>
+      )}
       <ErrorNote error={batches.error} fallback="Could not load the batches." />
       {batches.data && list.length === 0 && <p className="text-sm text-muted">No batch has been prepared.</p>}
       {list.length > 0 && (
