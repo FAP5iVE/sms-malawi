@@ -78,11 +78,18 @@ import type { CreateStudentInput }  from '@shared/schemas/student'
 // this replaces the previous `as Resolver<>` cast, which silently bypassed the
 // type check (and hid exactly this kind of input/output mismatch).
 type StudentFormValues = z.input<typeof CreateStudentSchema>
-import type { ApiStudent }          from '@shared/types/api'
+import type { ApiDuplicateMatch, ApiStudent } from '@shared/types/api'
 import { useCreateStudent, useUpdateStudent, useStudent } from '@/hooks/useStudents'
 import { Modal, MODAL_BTN_PRIMARY } from '@/components/shared/Modal'
 import { usePermissions }           from '@/hooks/usePermissions'
-import { apiFetch }                 from '@/lib/api-client'
+import { ApiError, apiFetch }       from '@/lib/api-client'
+import { CREATE_NEW_CONFIRMATION, DUPLICATE_REASON_MIN, duplicateOptions } from '@shared/constants/admissions'
+import {
+  DuplicateMatchCard,
+  DuplicateReasonField,
+  TypedConfirmationField,
+  isNewRecordConfirmed,
+} from '@/components/students/DuplicateMatchCard'
 import { StudentFeeStructure } from '@/components/students/StudentFeeStructure'
 import { uploadFileDirectly } from '@/lib/directUpload'
 import { useMotionEnabled }         from '@/store/motionStore'
@@ -320,6 +327,16 @@ function mapStudentToFormValues(s: ApiStudent): Partial<StudentFormValues> {
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
+// ALREADY ON FILE (Student 360 SIS-3)
+// ─────────────────────────────────────────────────────────────────────────────
+
+/** The records a refused create names, or an empty list for any other failure. */
+function duplicatesFrom(err: unknown): ApiDuplicateMatch[] {
+  if (!(err instanceof ApiError) || err.status !== 409) return []
+  return (err.details as { duplicates?: ApiDuplicateMatch[] } | undefined)?.duplicates ?? []
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
 // STUDENT FORM
 // ─────────────────────────────────────────────────────────────────────────────
 
@@ -352,6 +369,14 @@ export function StudentForm({ onClose, studentId }: StudentFormProps) {
   const [currentStep, setCurrentStep] = useState(0)
   const [direction, setDirection]     = useState<1 | -1>(1)
   const [submitError, setSubmitError] = useState<string | null>(null)
+  // Records the server says may be this person, and the answer given to them.
+  const [duplicates, setDuplicates] = useState<ApiDuplicateMatch[]>([])
+  const [duplicateReason, setDuplicateReason] = useState('')
+  const [duplicateConfirmation, setDuplicateConfirmation] = useState('')
+  const duplicatesRef = useRef<HTMLDivElement>(null)
+  useEffect(() => {
+    if (duplicates.length > 0) duplicatesRef.current?.scrollIntoView?.({ block: 'nearest' })
+  }, [duplicates])
   // Set after a successful create when the server returned a temporary password.
   const [created, setCreated] = useState<{ name: string; email: string; tempPassword: string } | null>(null)
   const [copied, setCopied]   = useState(false)
@@ -545,7 +570,22 @@ export function StudentForm({ onClose, studentId }: StudentFormProps) {
         },
       )
     } else {
-      createStudent(data, {
+      const canConfirm = duplicates.length > 0 && duplicateOptions(duplicates).canCreateNew
+      const confirmed = canConfirm && isNewRecordConfirmed(duplicateReason, duplicateConfirmation)
+      // Half an answer would be dropped without a word: say what is still missing.
+      if (canConfirm && !confirmed && (duplicateReason || duplicateConfirmation)) {
+        setSubmitError(`To add a new record, give a reason of at least ${DUPLICATE_REASON_MIN} characters and type ${CREATE_NEW_CONFIRMATION}.`)
+        return
+      }
+      createStudent(confirmed
+        ? {
+            ...data,
+            confirmNotDuplicate:   true,
+            duplicateReason:       duplicateReason.trim(),
+            duplicateConfirmation: CREATE_NEW_CONFIRMATION,
+            confirmedDuplicateIds: duplicates.map((d) => d.studentId),
+          }
+        : data, {
         onSuccess: async (student) => {
           await saveWelfare(student.id, welfareRequests)
           await uploadPhotoIfNeeded(student.id)
@@ -560,6 +600,10 @@ export function StudentForm({ onClose, studentId }: StudentFormProps) {
           }
         },
         onError: (err) => {
+          const found = duplicatesFrom(err)
+          // A record not shown before needs its own confirmation.
+          if (found.some((f) => !duplicates.some((d) => d.studentId === f.studentId))) setDuplicateConfirmation('')
+          if (found.length > 0 || duplicates.length > 0) setDuplicates(found)
           setSubmitError(err instanceof Error ? err.message : 'Failed to create student. Please try again.')
         },
       })
@@ -625,6 +669,39 @@ export function StudentForm({ onClose, studentId }: StudentFormProps) {
       ? [<WelfareSection key="welfare" value={welfare} onChange={setWelfare} />]
       : []),
   ]
+
+  // ── SHARED: the records that may be this person (create only) ──────────────
+  const duplicateChoices = duplicateOptions(duplicates)
+  const duplicatePanel = duplicates.length === 0 ? null : (
+    <div ref={duplicatesRef} className="space-y-2">
+      <h3 className="text-sm font-heading font-semibold text-brand-navy">This person may already be on file</h3>
+      {duplicates.map((m) => <DuplicateMatchCard key={m.studentId} match={m} />)}
+      {duplicateChoices.reactivatable.length > 0 && (
+        <p className="text-sm text-body">
+          To bring back a student who left, an administrator or the headteacher opens their record and chooses
+          Change status, then Reactivate.
+        </p>
+      )}
+      {duplicateChoices.canCreateNew && (
+        <div className="space-y-3 pt-1">
+          <p className="text-sm text-body">If this is a different person, say why, then choose Add Student again.</p>
+          <DuplicateReasonField
+            id="student-duplicate-reason"
+            label="Why is this a different person?"
+            value={duplicateReason}
+            onChange={setDuplicateReason}
+            disabled={isPending}
+          />
+          <TypedConfirmationField
+            id="student-duplicate-confirm"
+            value={duplicateConfirmation}
+            onChange={setDuplicateConfirmation}
+            disabled={isPending}
+          />
+        </div>
+      )}
+    </div>
+  )
 
   // The question shown over the form (same markup and wording as the shared dialog).
   const unsavedPrompt = (
@@ -823,6 +900,9 @@ export function StudentForm({ onClose, studentId }: StudentFormProps) {
                       {stepSections[currentStep]}
                     </motion.div>
                   </AnimatePresence>
+                  {duplicatePanel && currentStep === stepCount - 1 && (
+                    <div className="px-5 pb-5">{duplicatePanel}</div>
+                  )}
                 </div>
 
                 {/* [PRODUCTION FIX] Mirrors StaffForm.tsx's SalarySection
@@ -1007,6 +1087,8 @@ export function StudentForm({ onClose, studentId }: StudentFormProps) {
                   </div>
                 )}
 
+                {duplicatePanel && <div className="mt-2">{duplicatePanel}</div>}
+
                 {submitError && (
                   <p
                     role="alert"
@@ -1045,4 +1127,4 @@ export function StudentForm({ onClose, studentId }: StudentFormProps) {
     </AnimatePresence>,
     document.body,
   )
-}
+}

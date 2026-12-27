@@ -8,9 +8,9 @@ Every server entry point, extracted from source by `test/security/endpointInvent
 
 | Measure | Count |
 |---|---:|
-| Express endpoints (mounted under `/api`) | 868 |
+| Express endpoints (mounted under `/api`) | 869 |
 | — mutations (non-GET) | 428 |
-| — with a role/permission gate | 778 (397 mutations) |
+| — with a role/permission gate | 779 (397 mutations) |
 | — signed-in only, with a declared policy | 65 |
 | — public (no identity) | 25 |
 | — declared `cron-or-admin` | 1 |
@@ -321,6 +321,7 @@ Columns: **Client IDs** = path params plus `body` / `query` when the handler rea
 | ● | POST | `/api/applications` | `requireRole([admin, high_rank, lower_rank])` |  | body |
 |  | GET | `/api/applications/:id` | `requirePermission(application.view)` |  | :id |
 | ● | POST | `/api/applications/:id/convert` | `requirePermission(application.convertToStudent)` |  | :id, body |
+|  | GET | `/api/applications/:id/duplicate-check` | `requirePermission(application.convertToStudent)` |  | :id |
 | ● | PATCH | `/api/applications/:id/status` | `requireAnyPermission([application.approve, application.deny])` |  | :id, body |
 | ● | POST | `/api/applications/public` | **none (public)** | public-site | body |
 

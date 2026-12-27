@@ -178,9 +178,10 @@ describe.skipIf(!integrationEnabled())('Student 360 safety nets (SIS-0)', () => 
         data: applicationData({ nrbNumber: 'nrb-1 ', status: 'PENDING' }),
       })
       const lost = await db.prisma.application.create({ data: applicationData({ status: 'ADMITTED' }) })
-      const dangling = await db.prisma.application.create({
+      // SIS-3.1: the database now refuses a link to a student who does not exist, so that defect cannot be planted.
+      await expect(db.prisma.application.create({
         data: applicationData({ status: 'ADMITTED', convertedStudentId: 'nobody' }),
-      })
+      })).rejects.toMatchObject({ code: 'P2003' })
       const twinA = await newStudent({ firstName: 'Ada', lastName: 'Phiri' })
       const twinB = await newStudent({ firstName: 'ada ', lastName: 'PHIRI' })
       const noPrimary = await newStudent({
@@ -215,7 +216,7 @@ describe.skipIf(!integrationEnabled())('Student 360 safety nets (SIS-0)', () => 
       expect(ids('IC-04')).toEqual([])
       expect(ids('IC-05')).toEqual([misplaced.id])
       expect(ids('IC-06')).toEqual([noExit.id, activeWithExit.id].sort())
-      expect(ids('IC-07')).toEqual([lost.id, dangling.id].sort())
+      expect(ids('IC-07')).toEqual([lost.id])
       expect(ids('IC-08')).toEqual([nrbHolder.id, pending.id].sort())
       expect(ids('IC-09')).toEqual([twinA.id, twinB.id].sort())
       expect(ids('IC-10')).toEqual([noPrimary.id])

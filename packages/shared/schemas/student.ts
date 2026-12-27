@@ -33,6 +33,7 @@ import {
   NRB_NUMBER_MIN,
   NRB_NUMBER_MAX,
 } from '@shared/constants/malawi'
+import { CREATE_NEW_CONFIRMATION, DUPLICATE_REASON_MIN } from '@shared/constants/admissions'
 
 // ─── ENUMS ───────────────────────────────────────────────
 export const StudentStatusSchema = z.enum([
@@ -192,6 +193,50 @@ export const StatusChangeNoteSchema = z.object({
   reason:  optionalText(300),
   classId: z.string().trim().min(1).optional(),
 })
+
+// ─── DUPLICATE PEOPLE (Student 360 SIS-3) ────────────────
+const duplicateReason = z
+  .string({ required_error: 'Give a reason' })
+  .trim()
+  .min(DUPLICATE_REASON_MIN, `Give a reason of at least ${DUPLICATE_REASON_MIN} characters`)
+  .max(300)
+const createNewConfirmation = z.literal(CREATE_NEW_CONFIRMATION, {
+  errorMap: () => ({ message: `Type ${CREATE_NEW_CONFIRMATION} to confirm` }),
+})
+/** The records the person was shown. A match that was not among them is refused, so nothing is confirmed unseen. */
+const seenIds = z.array(z.string().min(1)).max(50)
+
+/** Sent with POST /students to create a student although a record with the same name and birth date exists. */
+export const DuplicateOverrideSchema = z.object({
+  confirmNotDuplicate:   z.literal(true),
+  duplicateReason,
+  duplicateConfirmation: createNewConfirmation,
+  confirmedDuplicateIds: seenIds,
+})
+export type DuplicateOverrideInput = z.infer<typeof DuplicateOverrideSchema>
+
+/** The body of POST /applications/:id/convert. */
+export const ConvertApplicationSchema = z
+  .object({
+    classId:            z.string().trim().min(1).optional().or(z.literal('')),
+    createLoginAccount: z.boolean().optional(),
+    admissionType:      z.enum(ADMISSION_TYPES, { errorMap: () => ({ message: 'Invalid admission type' }) }).optional(),
+    resolution:         z.discriminatedUnion('action', [
+      z.object({
+        action:                  z.literal('REACTIVATE'),
+        studentId:               z.string().min(1),
+        reason:                  duplicateReason,
+        acknowledgeOutstanding:  z.boolean().optional(),
+      }),
+      z.object({
+        action:                z.literal('CREATE_NEW'),
+        reason:                duplicateReason,
+        confirmation:          createNewConfirmation,
+        confirmedDuplicateIds: seenIds,
+      }),
+    ]).optional(),
+  })
+export type DuplicateResolution = NonNullable<z.infer<typeof ConvertApplicationSchema>['resolution']>
 
 // ─── APPLICATION ─────────────────────────────────────────
 export const ApplicationStatusSchema = z.enum([

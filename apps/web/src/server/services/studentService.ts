@@ -60,10 +60,15 @@ import type {
   UpdateSupportNeedInput,
   StudentExitInput,
   StudentSelfRegistrationInput,
+  DuplicateResolution,
 } from '@shared/schemas/student'
+import { DuplicateOverrideSchema } from '@shared/schemas/student'
 import type { ApiStudentWelfare, ApiSupportNeed, ApiWelfareSummary } from '@shared/types/api'
 import * as algolia from '@/server/services/algoliaService'
 import * as guardianDirectorySync from '@/server/services/guardian/guardianDirectorySync'
+import { describeMatch, duplicateError, findDuplicateStudents, lockPerson } from '@/server/services/studentDuplicateService'
+import { duplicateOptions } from '@shared/constants/admissions'
+import type { ApiDuplicateMatch } from '@shared/types/api'
 import * as enrollmentService from '@/server/services/enrollmentService'
 import * as lifecycleService from '@/server/services/lifecycleService'
 import * as riskService from '@/server/services/riskService'
@@ -329,6 +334,11 @@ export interface CreateStudentInput {
   admissionType?:        AdmissionTypeValue
   previousSchool?:       string
   reasonForTransfer?:    string
+  // SIS-3.4: sent only after a duplicate match was shown (DuplicateOverrideSchema).
+  confirmNotDuplicate?:   boolean
+  duplicateReason?:       string
+  duplicateConfirmation?: string
+  confirmedDuplicateIds?: string[]
 }
 
 export interface UpdateStudentInput {
@@ -884,6 +894,68 @@ async function rollbackAuthAccount(uid: string, context: Record<string, unknown>
   }
 }
 
+/** Adds or replaces the student's search entry. Fire and forget. */
+function indexForSearch(student: ApiStudentDetail): void {
+  const cls = (student as ApiStudentDetail & { class?: { name: string; form: number; academicYear: string } | null }).class
+  void algolia.indexStudent({
+    objectID:       student.id,
+    registrationNo: student.registrationNo,
+    firstName:      student.firstName,
+    lastName:       student.lastName,
+    otherNames:     student.otherNames ?? null,
+    fullName:       `${student.firstName} ${student.lastName}`,
+    className:      cls?.name ?? student.className ?? null,
+    form:           cls?.form ?? student.classForm ?? null,
+    status:         student.status,
+    sex:            student.sex,
+    academicYear:   cls?.academicYear ?? null,
+    // [ALGOLIA ROLLOUT — Tier 1 item 3] previously collected on the model
+    // and returned by getById(), but never passed into this call.
+    district:       student.district ?? null,
+  })
+}
+
+/**
+ * SIS-3.4: a student added by hand must not be someone already on record. Passes when nobody matches, or when the
+ * person was shown every match and said why this is someone else. An NRB match is never passed: open that record.
+ * Returns the matches that were overridden, for the audit entry.
+ */
+export async function assertNotDuplicate(input: CreateStudentInput): Promise<ApiDuplicateMatch[]> {
+  const matches = await findDuplicateStudents({
+    firstName:   input.firstName,
+    lastName:    input.lastName,
+    dateOfBirth: input.dateOfBirth,
+    nrbNumber:   input.nrbNumber ?? null,
+  })
+  if (matches.length === 0) return []
+
+  const { blockedBy, canCreateNew } = duplicateOptions(matches)
+  if (!canCreateNew) {
+    const holder = blockedBy ?? matches[0]!
+    throw duplicateError(
+      blockedBy
+        ? `That NRB number is already recorded for student ${describeMatch(holder)}.`
+        : `That NRB number is on ${describeMatch(holder)}, who has left. Open that record and reactivate it instead.`,
+      'DUPLICATE_NRB',
+      matches,
+    )
+  }
+
+  if (input.confirmNotDuplicate) {
+    const override = DuplicateOverrideSchema.safeParse(input)
+    if (!override.success) {
+      throw Object.assign(new Error(override.error.issues[0]?.message ?? 'Invalid confirmation.'), { status: 400 })
+    }
+    const seen = new Set(override.data.confirmedDuplicateIds)
+    if (matches.every((m) => seen.has(m.studentId))) return matches
+  }
+  throw duplicateError(
+    'A student with this name and date of birth already exists. Check the record before adding another.',
+    'DUPLICATE_RESOLUTION_REQUIRED',
+    matches,
+  )
+}
+
 export async function create(
   input:       CreateStudentInput,
   actorUid:    string,
@@ -897,10 +969,10 @@ export async function create(
   const classId = input.classId || null
   if (classId) await enrollmentService.assertPlaceableClass(prisma, classId)
 
-  // NRB numbers are unique but optional: reject a clash BEFORE provisioning a
-  // login so a duplicate can't leave an orphaned Firebase account behind.
+  // SIS-3.4: refuse a person who is already a student BEFORE provisioning a
+  // login, so a refusal can't leave an orphaned Firebase account behind.
   const nrbNumber = blankToNull(input.nrbNumber)
-  await assertNrbAvailable(nrbNumber)
+  const overridden = await assertNotDuplicate(input)
 
   // Validate firebaseUid uniqueness before writing (provides better error message)
   if (input.firebaseUid) {
@@ -1046,6 +1118,10 @@ export async function create(
         firebaseUid: input.firebaseUid ?? null,
         nrbRecorded: Boolean(nrbNumber),
       },
+      // A record was added although these matched (D-07).
+      ...(overridden.length > 0
+        ? { context: { duplicateReason: input.duplicateReason, matchedStudentIds: overridden.map((m) => m.studentId) } }
+        : {}),
     },
   })
 
@@ -1055,22 +1131,7 @@ logger.info(
   )
 
   const created = await getById(student.id) as ApiStudentDetail
-  void algolia.indexStudent({
-    objectID:       created.id,
-    registrationNo: created.registrationNo,
-    firstName:      created.firstName,
-    lastName:       created.lastName,
-    otherNames:     created.otherNames ?? null,
-    fullName:       `${created.firstName} ${created.lastName}`,
-    className:      (created as ApiStudentDetail & { class?: { name: string; form: number; academicYear: string } | null }).class?.name ?? null,
-    form:           (created as ApiStudentDetail & { class?: { name: string; form: number; academicYear: string } | null }).class?.form ?? null,
-    status:         created.status,
-    sex:            created.sex,
-    academicYear:   (created as ApiStudentDetail & { class?: { name: string; form: number; academicYear: string } | null }).class?.academicYear ?? null,
-    // [ALGOLIA ROLLOUT — Tier 1 item 3] previously collected on the model
-    // and returned by getById(), but never passed into this call.
-    district:       created.district ?? null,
-  })
+  indexForSearch(created)
   // Returned to the admin who created the student (same as hrService.createStaff)
   // so the create form can show it if the welcome email does not arrive.
   return tempPassword ? { ...created, tempPassword } : created
@@ -1434,12 +1495,108 @@ export interface ConvertApplicationInput {
    * message so the email can be added first.
    */
   createLoginAccount?: boolean
+  /** Required when a student record already matches the applicant (SIS-3.4). */
+  resolution?: DuplicateResolution
 }
 
 export interface ConvertApplicationResult {
   student:     ApiStudentDetail
   firebaseUid: string | null
   tempPassword:string | null
+  /** A student who had left was brought back; no new record was created. */
+  reactivated: boolean
+}
+
+/** Statuses an application can be admitted from. */
+const ADMISSIBLE_STATUSES = ['APPROVED', 'AWAITING_ADMISSION'] as const
+/** The admission is one short transaction; no email, search or Firebase call happens inside it. */
+const ADMISSION_TX = { timeout: 15_000, maxWait: 5_000 } as const
+
+type ApplicationRow = NonNullable<Awaited<ReturnType<typeof prisma.application.findUnique>>>
+
+/**
+ * INV-A1: an application is converted at most once. The claim is the first write of the admission transaction:
+ * it locks the application row, so a second admission of the same application waits and then finds nothing to claim.
+ */
+async function claimApplication(tx: Prisma.TransactionClient, applicationId: string, actorUid: string): Promise<void> {
+  const claimed = await tx.application.updateMany({
+    where: { id: applicationId, status: { in: [...ADMISSIBLE_STATUSES] }, convertedStudentId: null },
+    data:  { status: 'ADMITTED', reviewedByUid: actorUid, reviewedAt: new Date() },
+  })
+  if (claimed.count !== 1) {
+    throw Object.assign(
+      new Error('This application was admitted or changed while you were working. Reload and check it.'),
+      { status: 409 },
+    )
+  }
+}
+
+async function provisionForAdmission(app: ApplicationRow, email: string | null) {
+  if (!email) {
+    throw Object.assign(
+      new Error('This applicant has no email on file, so a login cannot be created. Add an email to the application first.'),
+      { status: 400 },
+    )
+  }
+  try {
+    return await provisionStudentAuthAccount({ email, displayName: `${app.firstName} ${app.lastName}` })
+  } catch (fbErr) {
+    logger.error({ fbErr, applicationId: app.id }, '[studentService] Firebase account creation failed')
+    // "An account already exists" and "not a valid email" are written for the person; keep them.
+    const status = (fbErr as { status?: number }).status
+    if (status === 400 || status === 409) throw fbErr
+    throw Object.assign(
+      new Error('Failed to create Firebase account for student. No student record was created.'),
+      { status: 500 },
+    )
+  }
+}
+
+/** What the matches allow, and which record to bring back. Throws when the request cannot go ahead. */
+function resolveDuplicates(
+  matches: ApiDuplicateMatch[],
+  resolution: DuplicateResolution | undefined,
+): ApiDuplicateMatch | null {
+  const { blockedBy, canCreateNew, reactivatable } = duplicateOptions(matches)
+  if (blockedBy) {
+    throw duplicateError(
+      `This NRB number already belongs to ${describeMatch(blockedBy)}. Check that student record before admitting this applicant.`,
+      'DUPLICATE_NRB',
+      matches,
+    )
+  }
+
+  if (resolution?.action === 'REACTIVATE') {
+    const target = reactivatable.find((m) => m.studentId === resolution.studentId)
+    if (!target) {
+      throw duplicateError(
+        'That record can no longer be reactivated for this applicant. Check the matches again.',
+        'DUPLICATE_RESOLUTION_REQUIRED',
+        matches,
+      )
+    }
+    if (target.hasOutstandingFees && !resolution.acknowledgeOutstanding) {
+      throw duplicateError(
+        `${describeMatch(target)} has unpaid fees. Confirm that you have seen this before reactivating.`,
+        'OUTSTANDING_FEES',
+        matches,
+      )
+    }
+    return target
+  }
+
+  if (matches.length === 0) return null
+  const seen = resolution?.action === 'CREATE_NEW' ? new Set(resolution.confirmedDuplicateIds) : null
+  if (!seen || !canCreateNew || matches.some((m) => !seen.has(m.studentId))) {
+    throw duplicateError(
+      canCreateNew
+        ? 'A student with this name and date of birth already exists. Choose what to do before admitting.'
+        : 'This NRB number is on a student who has left. Reactivate that record, or correct the number first.',
+      'DUPLICATE_RESOLUTION_REQUIRED',
+      matches,
+    )
+  }
+  return null
 }
 
 /**
@@ -1447,18 +1604,17 @@ export interface ConvertApplicationResult {
  * Optionally creates a Firebase Auth account and links the UID atomically.
  *
  * Flow:
- *   1. Fetch and validate the Application (must be APPROVED or AWAITING_ADMISSION)
- *   2. Generate a registration number
+ *   1. Fetch and validate the Application (must be APPROVED or AWAITING_ADMISSION) and the class
+ *   2. Look for an existing student who may be the same person, before anything is written (SIS-3.4)
  *   3. Optionally create the Firebase account (outside Prisma tx — can't roll back)
- *   4. Create the Student row in Prisma (with firebaseUid if Firebase succeeded)
- *   5. Update Application status to ADMITTED and set convertedStudentId
- *   6. Set Firebase custom claims { role: 'student', requiresPasswordChange: true }
- *   7. Audit log all changes
+ *   4. One transaction: claim the application, create or reactivate the student, place them, link, audit
+ *   5. After commit: guardian portal proposal, welcome email, search index (all best effort)
  */
 export async function createFromApplication(
   input: ConvertApplicationInput
 ): Promise<ConvertApplicationResult> {
-  const { applicationId, classId, admissionType, actorUid, actorRole, createLoginAccount } = input
+  const { applicationId, admissionType, actorUid, actorRole, createLoginAccount, resolution } = input
+  const classId = input.classId || null
 
   // ── 1. Fetch application
   const app = await prisma.application.findUnique({
@@ -1469,13 +1625,6 @@ export async function createFromApplication(
     throw Object.assign(new Error('Application not found.'), { status: 404 })
   }
 
-  if (!['APPROVED', 'AWAITING_ADMISSION'].includes(app.status)) {
-    throw Object.assign(
-      new Error(`Application status "${app.status}" does not allow conversion to student.`),
-      { status: 400 }
-    )
-  }
-
   if (app.convertedStudentId) {
     throw Object.assign(
       new Error('This application has already been converted to a student record.'),
@@ -1483,9 +1632,17 @@ export async function createFromApplication(
     )
   }
 
-  // ── 2a. The chosen class must be a live class of the form the applicant applied for.
+  if (!(ADMISSIBLE_STATUSES as readonly string[]).includes(app.status)) {
+    throw Object.assign(
+      new Error(`Application status "${app.status}" does not allow conversion to student.`),
+      { status: 400 }
+    )
+  }
+
+  // The chosen class must be a live class of the form the applicant applied for.
   // The admit dialog only offers those, but the check lives here so no caller can place a
   // Form 1 applicant in a Form 3 stream or in an archived class.
+  let applicationYear = app.academicYear
   if (classId) {
     const target = await prisma.class.findUnique({ where: { id: classId }, select: { form: true, status: true, name: true, academicYear: true } })
     if (!target) {
@@ -1501,7 +1658,7 @@ export async function createFromApplication(
       )
     }
     // SIS-1.8: classes are per year; the student joins the year they applied for.
-    const applicationYear = app.academicYear ?? (await settingsService.get(SETTING_KEYS.CURRENT_ACADEMIC_YEAR))
+    applicationYear ??= await settingsService.get(SETTING_KEYS.CURRENT_ACADEMIC_YEAR)
     if (target.academicYear !== applicationYear) {
       throw Object.assign(
         new Error(`${target.name} belongs to ${target.academicYear}, but this application is for ${applicationYear}.`),
@@ -1510,24 +1667,16 @@ export async function createFromApplication(
     }
   }
 
-  // ── 2b. Data that rides along from the application.
-  // SIS-1.8: an NRB number identifies one person. A match blocks the admission
-  // until someone has checked the record it already belongs to.
+  // ── 2. The same person may already be a student.
   const nrbNumber = blankToNull(app.nrbNumber)
-  if (nrbNumber) {
-    const clash = await prisma.student.findFirst({
-      where:  { nrbNumber },
-      select: { registrationNo: true, firstName: true, lastName: true },
-    })
-    if (clash) {
-      throw Object.assign(
-        new Error(
-          `This NRB number already belongs to ${clash.registrationNo} ${clash.firstName} ${clash.lastName}. Check that student record before admitting this applicant.`,
-        ),
-        { status: 409 },
-      )
-    }
+  const person = { firstName: app.firstName, lastName: app.lastName, dateOfBirth: app.dateOfBirth, nrbNumber }
+  const matches = await findDuplicateStudents(person)
+  const returnee = resolveDuplicates(matches, resolution)
+
+  if (returnee) {
+    return reactivateFromApplication({ app, returnee, classId, applicationYear, input })
   }
+
   const supportNeedRows = parseApplicationSupportNeeds(app.supportNeeds)
   const hasWelfare =
     app.orphanStatus !== 'UNKNOWN' || app.isVulnerable || !!app.vulnerabilityNote ||
@@ -1538,40 +1687,34 @@ export async function createFromApplication(
   let tempPassword: string | null = null
 
   if (createLoginAccount) {
-    if (!app.email) {
-      throw Object.assign(
-        new Error('This applicant has no email on file, so a login cannot be created. Add an email to the application first.'),
-        { status: 400 }
-      )
-    }
-    try {
-      const provisioned = await provisionStudentAuthAccount({
-        email:       app.email,
-        displayName: `${app.firstName} ${app.lastName}`,
-      })
-      firebaseUid  = provisioned.firebaseUid
-      tempPassword = provisioned.tempPassword
-    } catch (fbErr) {
-      logger.error({ fbErr, applicationId }, '[studentService] Firebase account creation failed')
-      throw Object.assign(
-        new Error('Failed to create Firebase account for student. No student record was created.'),
-        { status: 500 }
-      )
-    }
+    const provisioned = await provisionForAdmission(app, app.email)
+    firebaseUid  = provisioned.firebaseUid
+    tempPassword = provisioned.tempPassword
   }
 
-  // ── 4 + 5. Create student and update application atomically. Retried on a
-  // registrationNo collision (bounded) — the Firebase account above is only
-  // ever created once, outside this loop, since retrying it would leave an
-  // orphaned duplicate Firebase user per attempt.
+  // ── 4. One transaction. Retried (bounded) only on a registrationNo collision — the Firebase account above
+  // is only ever created once, outside this loop. Never wrapped in withRetry: a commit whose acknowledgement
+  // was lost would then run a second time.
   let student:        { id: string } | undefined
   let registrationNo = ''
   let lastErr: unknown
 
   for (let attempt = 0; attempt < REGISTRATION_NO_MAX_ATTEMPTS; attempt++) {
-    registrationNo = await nextRegistrationNo()
     try {
-      student = await withRetry(() => prisma.$transaction(async (tx) => {
+      registrationNo = await nextRegistrationNo()
+      student = await prisma.$transaction(async (tx) => {
+        await claimApplication(tx, applicationId, actorUid)
+        // Another application for the same person may have been admitted since the check above.
+        await lockPerson(tx, person)
+        const added = (await findDuplicateStudents(person, tx))
+          .filter((m) => !matches.some((seen) => seen.studentId === m.studentId))
+        if (added.length > 0) {
+          throw duplicateError(
+            'A record for this person was added while you were working. Check the matches and choose again.',
+            'DUPLICATE_RESOLUTION_REQUIRED',
+            [...matches, ...added],
+          )
+        }
         const row = await tx.student.create({
           data: {
             registrationNo,
@@ -1625,9 +1768,9 @@ export async function createFromApplication(
                 isEmergencyContact: true,
               },
             },
-            classId:         classId ? classId : null,
+            classId,
             photoKey:        null,
-            firebaseUid:     firebaseUid,
+            firebaseUid,
             status:          'ACTIVE',
           },
           select: { id: true },
@@ -1636,30 +1779,46 @@ export async function createFromApplication(
           await enrollmentService.openPlacement(tx, { studentId: row.id, classId, reason: 'ADMISSION', actorUid })
         }
         await tx.application.update({
-          where: { id: applicationId },
-          data: {
-            status:            'ADMITTED',
-            reviewedByUid:     actorUid,
-            reviewedAt:        new Date(),
-            // convertedStudentId updated in the second pass below
-          },
+          where:  { id: applicationId },
+          data:   { convertedStudentId: row.id },
           select: { id: true },
         })
+        await auditService.log({
+          action:     'application.converted_to_student',
+          entityType: 'Application',
+          entityId:   applicationId,
+          actorUid,
+          actorRole,
+          metadata: {
+            context: {
+              studentId:      row.id,
+              registrationNo,
+              firebaseUid,
+              classId,
+              firebaseCreated:Boolean(createLoginAccount),
+              // Which application fields were carried across (values are never logged).
+              nrbRecorded:         Boolean(nrbNumber),
+              welfareCarriedOver:  hasWelfare,
+              supportNeedsCarried: supportNeedRows.length,
+              // A second record was created although these matched (D-07).
+              ...(resolution?.action === 'CREATE_NEW' && matches.length > 0
+                ? { duplicateReason: resolution.reason, matchedStudentIds: matches.map((m) => m.studentId) }
+                : {}),
+            },
+          },
+        }, tx)
         return row
-      }))
+      }, ADMISSION_TX)
       break
     } catch (err) {
-      // Lost a race on the NRB number after the pre-check above: report it, don't
+      // Lost a race on the NRB number after the check above: report it, don't
       // retry (the retry loop is for registration-number clashes only).
       if (isNrbCollision(err)) {
         if (firebaseUid) await rollbackAuthAccount(firebaseUid, { where: 'createFromApplication.nrb', email: app.email })
         throw Object.assign(new Error('That NRB number is already recorded for another student.'), { status: 409 })
       }
       if (!isUniqueConstraintError(err)) {
-        // [PRODUCTION FIX] This branch previously rethrew without rolling
-        // back the Firebase account provisioned above (create()'s equivalent
-        // catch already did this — this path didn't), leaving an orphaned
-        // Auth account behind on any non-retryable DB failure.
+        // Also the losing side of two admissions of one application: its login must not be left behind.
         if (firebaseUid) await rollbackAuthAccount(firebaseUid, { where: 'createFromApplication', email: app.email })
         throw err
       }
@@ -1678,23 +1837,10 @@ export async function createFromApplication(
       : new Error('Failed to generate a unique registration number after multiple attempts.')
   }
 
-  // Update convertedStudentId after we have the student ID.
-  // [PRODUCTION FIX] Wrapped in its own `withRetry`: the student+ADMITTED
-  // change above already committed atomically, so from here on a transient
-  // connection drop must be retried in place, not by letting the error
-  // escape this function — an outer retry around the whole call would
-  // re-run the precondition check (line ~1103) against an application
-  // that's already ADMITTED and throw a false "does not allow conversion"
-  // error (idempotent to retry: re-setting the same convertedStudentId).
-  await withRetry(() => prisma.application.update({
-    where: { id: applicationId },
-    data:  { convertedStudentId: student.id },
-  }))
-
   // [Guardian portal] The primary guardian card (with the application's email and
   // address) was written in the same statement as the student. Propose it for portal
-  // access: PENDING, grants nothing. Idempotent and best effort, so the retry note
-  // above does not matter and a failure never blocks the admission.
+  // access: PENDING, grants nothing. Idempotent and best effort, so a failure never
+  // blocks the admission.
   await guardianDirectorySync.syncAfterWrite(student.id, { uid: actorUid, role: actorRole }, 'ADMISSION')
 
   // Student row committed successfully — safe to email the credentials now.
@@ -1709,43 +1855,135 @@ export async function createFromApplication(
     })
   }
 
-  // ── 6. Audit log
-  // [PRODUCTION FIX] Wrapped in `withRetry` — this is the call that was
-  // observed hitting a transient Neon connection drop and, unretried,
-  // propagating out to an outer retry wrapper that re-ran this whole
-  // function (see note above). Same idempotency reasoning: a retried
-  // audit-log insert is an accepted, existing risk class in this codebase
-  // (matches `withRetry(() => prisma.$transaction(...))` elsewhere), not a
-  // new one introduced here.
-  await withRetry(() => auditService.log({
-    action:     'application.converted_to_student',
-    entityType: 'Application',
-    entityId:   applicationId,
-    actorUid,
-    actorRole,
-    metadata: {
-      context: {
-        studentId:      student.id,
-        registrationNo,
-        firebaseUid:    firebaseUid,
-        classId:        classId ?? null,
-        firebaseCreated:Boolean(createLoginAccount),
-        // Which application fields were carried across (values are never logged).
-        nrbRecorded:         Boolean(nrbNumber),
-        welfareCarriedOver:  hasWelfare,
-        supportNeedsCarried: supportNeedRows.length,
-      },
-    },
-  }))
-
   logger.info(
     { studentId: student.id, applicationId, registrationNo, firebaseUid },
     '[studentService] Application converted to student'
   )
 
   const detail = await withRetry(() => getById(student.id)) as ApiStudentDetail
+  indexForSearch(detail)
 
-  return { student: detail, firebaseUid, tempPassword }
+  return { student: detail, firebaseUid, tempPassword, reactivated: false }
+}
+
+/**
+ * SIS-3.5 / D-07: the applicant is a student who left. The old record comes back with its registration number,
+ * history and finance; the application is linked to it. Details already on the record are kept — only an empty
+ * NRB number is filled from the application — so staff check contacts and guardians on the profile afterwards.
+ */
+async function reactivateFromApplication(args: {
+  app: ApplicationRow
+  returnee: ApiDuplicateMatch
+  classId: string | null
+  applicationYear: string | null
+  input: ConvertApplicationInput
+}): Promise<ConvertApplicationResult> {
+  const { app, returnee, classId, applicationYear, input } = args
+  const { actorUid, actorRole, createLoginAccount, resolution } = input
+  const reason = resolution?.reason ?? ''
+
+  const current = await prisma.student.findUniqueOrThrow({
+    where:  { id: returnee.studentId },
+    select: { firebaseUid: true, email: true, nrbNumber: true },
+  })
+
+  let firebaseUid:  string | null = current.firebaseUid
+  let provisionedUid: string | null = null
+  let tempPassword: string | null = null
+  const email = app.email ?? current.email
+  if (createLoginAccount && !current.firebaseUid) {
+    const provisioned = await provisionForAdmission(app, email)
+    firebaseUid    = provisioned.firebaseUid
+    provisionedUid = provisioned.firebaseUid
+    tempPassword   = provisioned.tempPassword
+  }
+
+  const fillNrb = current.nrbNumber ? null : blankToNull(app.nrbNumber)
+
+  try {
+    await prisma.$transaction(async (tx) => {
+      await claimApplication(tx, app.id, actorUid)
+      await lifecycleService.changeStatusInTx(tx, {
+        studentId:     returnee.studentId,
+        to:            'ACTIVE',
+        actor:         { uid: actorUid, role: actorRole },
+        reason:        `Returnee: ${reason}`,
+        classId,
+        withoutClass:  classId === null,
+        alsoYear:      applicationYear,
+        applicationId: app.id,
+      })
+      await tx.student.update({
+        where: { id: returnee.studentId },
+        data:  {
+          admissionType: 'RETURNEE',
+          ...(fillNrb ? { nrbNumber: fillNrb } : {}),
+          ...(provisionedUid ? { firebaseUid: provisionedUid } : {}),
+        },
+        select: { id: true },
+      })
+      // 'RETURNEE' on the application keeps it outside the one-first-admission index.
+      await tx.application.update({
+        where:  { id: app.id },
+        data:   { convertedStudentId: returnee.studentId, admissionType: 'RETURNEE' },
+        select: { id: true },
+      })
+      await auditService.log({
+        action:     'application.converted_to_student',
+        entityType: 'Application',
+        entityId:   app.id,
+        actorUid,
+        actorRole,
+        metadata: {
+          context: {
+            studentId:       returnee.studentId,
+            registrationNo:  returnee.registrationNo,
+            firebaseUid,
+            classId,
+            firebaseCreated: Boolean(provisionedUid),
+            reactivated:     true,
+            reason,
+            nrbRecorded:     Boolean(fillNrb),
+            ...(returnee.outstandingBalance
+              ? { outstandingAcknowledged: true, outstandingBalance: returnee.outstandingBalance }
+              : {}),
+          },
+        },
+      }, tx)
+    }, ADMISSION_TX)
+  } catch (err) {
+    if (provisionedUid) await rollbackAuthAccount(provisionedUid, { where: 'reactivateFromApplication', email })
+    if (isNrbCollision(err)) {
+      throw Object.assign(new Error('That NRB number is already recorded for another student.'), { status: 409 })
+    }
+    throw err
+  }
+
+  // D-09: coming back always re-enables the login.
+  if (firebaseUid && !provisionedUid) await enableAuthAccount(firebaseUid, returnee.studentId)
+
+  if (provisionedUid && tempPassword && email) {
+    await sendStudentWelcomeEmail({ email, displayName: `${app.firstName} ${app.lastName}`, tempPassword })
+  }
+
+  logger.info(
+    { studentId: returnee.studentId, applicationId: app.id, registrationNo: returnee.registrationNo },
+    '[studentService] Application admitted a returning student'
+  )
+
+  const detail = await withRetry(() => getById(returnee.studentId)) as ApiStudentDetail
+  indexForSearch(detail)
+
+  return { student: detail, firebaseUid, tempPassword, reactivated: true }
+}
+
+/** Best effort: the database change stands, and the log says which account needs attention. */
+async function enableAuthAccount(uid: string, studentId: string): Promise<void> {
+  try {
+    await admin.auth(getAdminApp()).updateUser(uid, { disabled: false })
+  } catch (err) {
+    logger.error({ err, studentId, uid }, '[studentService] could not re-enable the login of a returning student')
+  }
 }
 
 // ─────────────────────────────────────────────────────────

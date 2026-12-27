@@ -120,7 +120,39 @@ export interface ApiConvertApplicationResult {
   firebaseUid: string | null
   firebaseAccountCreated: boolean
   tempPasswordSet: boolean
+  /** True when a student who had left was brought back instead of a new record being created (SIS-3.5). */
+  reactivated: boolean
 }
+
+/** An existing student who may be the same person as an applicant or a new record (SIS-3.4). */
+export interface ApiDuplicateMatch {
+  studentId: string
+  registrationNo: string
+  firstName: string
+  lastName: string
+  /** YYYY-MM-DD */
+  dateOfBirth: string
+  status: 'ACTIVE' | 'AWAITING_MANEB_RESULTS' | 'GRADUATED' | 'ARCHIVED'
+  matchedOn: Array<'NRB' | 'NAME_AND_BIRTH_DATE'>
+  /** Both hold an NRB number and the numbers are different. */
+  nrbDiffers: boolean
+  exitDate: string | null
+  exitReason: ApiStudent['exitReason']
+  /** null when the viewer may not see fees. */
+  hasOutstandingFees: boolean | null
+  /** Decimal text; null when nothing is owed or the viewer may not see amounts. */
+  outstandingBalance: string | null
+}
+
+export interface ApiDuplicateCheck {
+  duplicates: ApiDuplicateMatch[]
+}
+
+/** The `code` of a 409 from conversion or student creation that concerns an existing record. */
+export type ApiDuplicateCode =
+  | 'DUPLICATE_NRB'
+  | 'DUPLICATE_RESOLUTION_REQUIRED'
+  | 'OUTSTANDING_FEES'
 
 export interface ApiStudentListResponse {
   students: ApiStudent[]

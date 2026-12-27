@@ -23,6 +23,9 @@ import {
   requireAnyPermission,
   attachPermissions,
 } from '@/server/middleware/verifyPermission'
+import { convertApplication, sendDuplicateAware } from '@/server/lib/admissionRoute'
+import { describeMatch } from '@/server/services/studentDuplicateService'
+import type { ApiDuplicateMatch } from '@shared/types/api'
 import * as studentService             from '@/server/services/studentService'
 import * as riskService                from '@/server/services/riskService'
 import * as classService               from '@/server/services/classService'
@@ -408,6 +411,17 @@ studentsRouter.post(
       return
     }
 
+    // SIS-3.4: the confirmation sent after a duplicate match was shown, if any.
+    const {
+      confirmNotDuplicate, duplicateReason, duplicateConfirmation, confirmedDuplicateIds,
+    } = req.body as studentService.CreateStudentInput
+    const duplicateAnswer = {
+      ...(confirmNotDuplicate !== undefined ? { confirmNotDuplicate } : {}),
+      ...(duplicateReason !== undefined ? { duplicateReason } : {}),
+      ...(duplicateConfirmation !== undefined ? { duplicateConfirmation } : {}),
+      ...(confirmedDuplicateIds !== undefined ? { confirmedDuplicateIds } : {}),
+    }
+
     // lower_rank must go through pending action workflow
     if (user.role === 'lower_rank') {
       const alreadyPending = await pendingActionService.hasPendingAction(
@@ -420,11 +434,23 @@ studentsRouter.post(
         return
       }
 
+      // Show a duplicate to the person filling in the form, not to the approver later.
+      let confirmedAgainst: ApiDuplicateMatch[] = []
+      try {
+        confirmedAgainst = await studentService.assertNotDuplicate(req.body as studentService.CreateStudentInput)
+      } catch (err) {
+        sendDuplicateAware(req, res, err)
+        return
+      }
+
       const pendingAction = await pendingActionService.create({
         entityType:     'Student',
         entityId:       `new:${guardianPhone}:${dateOfBirth}`,
         action:         'student.create',
-        description:    `Create student: ${firstName} ${lastName} (guardian: ${guardianName})`,
+        description:    `Create student: ${firstName} ${lastName} (guardian: ${guardianName})` +
+          (confirmedAgainst.length === 0
+            ? ''
+            : ` - says this is not ${confirmedAgainst.map(describeMatch).join(', ')}`),
         requestedByUid: user.uid,
         requestedByRole:user.role,
         targetState:    req.body as Record<string, unknown>,
@@ -439,19 +465,23 @@ studentsRouter.post(
 
     // Admin / high_rank — direct create. The body carries a one-time tempPassword
     // (when a login was created) so the form can show it, as the staff form does.
-    const student = await studentService.create(
-      {
-        firstName, lastName, otherNames, dateOfBirth, sex, nationality,
-        district, village, address, phone, email,
-        guardianName, guardianPhone, guardianRelation,
-        classId, photoKey, firebaseUid,
-        ...demographics.data,
-      },
-      user.uid,
-      user.role
-    )
-
-    res.status(201).json(student)
+    try {
+      const student = await studentService.create(
+        {
+          firstName, lastName, otherNames, dateOfBirth, sex, nationality,
+          district, village, address, phone, email,
+          guardianName, guardianPhone, guardianRelation,
+          classId, photoKey, firebaseUid,
+          ...demographics.data,
+          ...duplicateAnswer,
+        },
+        user.uid,
+        user.role
+      )
+      res.status(201).json(student)
+    } catch (err) {
+      sendDuplicateAware(req, res, err)
+    }
   }
 )
 
@@ -894,42 +924,7 @@ studentsRouter.post(
 studentsRouter.post(
   '/from-application/:applicationId',
   requirePermission('application.convertToStudent'),
-  async (req: Request, res: Response) => {
-    const { user }          = req
-    const applicationId = String(req.params['applicationId'] ?? '')
-
-    if (!user || !applicationId) {
-      res.status(400).json({ error: 'applicationId is required.' })
-      return
-    }
-
-    const {
-      classId,
-      createLoginAccount,
-    } = req.body as {
-      classId?:            string
-      createLoginAccount?: boolean
-    }
-
-    const result = await studentService.createFromApplication({
-      applicationId,
-      classId,
-      actorUid:  user.uid,
-      actorRole: user.role,
-      createLoginAccount,
-    })
-
-    // Never return the temp password in the response body —
-    // it should be communicated to the guardian via the notification service.
-    // We include a flag so the UI can prompt the admin to share it.
-    res.status(201).json({
-      student:             result.student,
-      firebaseUid:         result.firebaseUid,
-      firebaseAccountCreated: Boolean(result.firebaseUid),
-      // tempPasswordSet is true — admin must communicate password to student/guardian
-      tempPasswordSet:     Boolean(result.tempPassword),
-    })
-  }
+  async (req: Request, res: Response) => convertApplication(req, res, String(req.params['applicationId'] ?? ''), req.body)
 )
 
 // ─────────────────────────────────────────────────────────

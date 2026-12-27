@@ -37,6 +37,7 @@ import type {
   SupportNeedInput,
   UpdateSupportNeedInput,
   StudentExitInput,
+  DuplicateOverrideInput,
 } from '@shared/schemas/student'
 import type {
   ApiStudent,
@@ -149,7 +150,7 @@ export function useCreateStudent() {
   const qc = useQueryClient()
   return useMutation({
     meta: { successMessage: 'Student created', failureTitle: 'Could not create student' },
-    mutationFn: (data: CreateStudentInput) =>
+    mutationFn: (data: CreateStudentInput & Partial<DuplicateOverrideInput>) =>
       apiFetch<ApiStudent & { tempPassword?: string }>('/students', { method: 'POST', body: JSON.stringify(data) }),
     onSuccess: () => qc.invalidateQueries({ queryKey: queryKeys.students.all() }),
   })

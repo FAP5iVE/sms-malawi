@@ -67,6 +67,7 @@ model Student {
   supportNeeds     StudentSupportNeed[]
   yearOutcomes     StudentYearOutcome[]
   enrollments      StudentEnrollment[] // [SIS-2] placement ledger
+  applications     Application[]       @relation("ApplicationConvertedStudent") // [SIS-3] first admission, plus any return
   createdAt        DateTime  @default(now())
   updatedAt        DateTime  @updatedAt
 
@@ -435,10 +436,14 @@ model Application {
   reviewedAt       DateTime?
   notes            String?
   convertedStudentId String?         // set when converted to Student record
+  // SIS-3.1. At most one first admission per student: a partial unique index, written in the migration
+  // because the schema language cannot express it. Returnee applications (SIS-3.5) are outside it.
+  convertedStudent Student?          @relation("ApplicationConvertedStudent", fields: [convertedStudentId], references: [id], onDelete: Restrict)
   createdAt        DateTime          @default(now())
   updatedAt        DateTime          @updatedAt
 
   @@index([status])
+  @@index([convertedStudentId])
   @@map("applications")
 }
 

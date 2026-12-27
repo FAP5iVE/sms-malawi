@@ -210,3 +210,53 @@ author re-read the services and every student write path, which found the promot
 2. Check for two primary guardians first (query in the guardian migration's header); the migration fails if any exist.
 3. After deploying, an admin must press **Fix missing placements** once. Until then, class moves, status changes
    and promotion commit refuse students who have no placement row.
+
+## SIS-3: Admissions (2026-12-26)
+
+Built on `main` 0381b83 with SIS-0, SIS-1 and SIS-2.
+
+### Tasks
+| Task | Outcome |
+|---|---|
+| 3.1 | Foreign key `applications.convertedStudentId` to `students`, an index, and a **partial** unique index: one first admission per student (see the deviation below). |
+| 3.2 | Admission is one transaction: claim the application, create the student, place, link, audit. Only a registration-number collision is retried. The login is made outside and removed on failure. |
+| 3.3 | `studentAdmissions.itest.ts`: AT-03, AT-05, rollback, the database constraints, two applications for one person at once. |
+| 3.4 | Duplicate check (NRB, or first and last name with date of birth), `GET /applications/:id/duplicate-check`, match card in the admit dialog and the new-student form, 409 with the matches. A new record needs a reason and the typed words CREATE NEW. |
+| 3.5 | A returnee is reactivated in the claim transaction: same number and history, a REACTIVATION placement, the application linked, the login re-enabled. |
+| 3.6 | Dropped: the existing registration-number retry is enough. |
+
+### Deviation from the plan
+3.1 asks for `convertedStudentId` to be unique, and 3.5 links a returnee's **new** application to the **old**
+student. Both cannot hold for anyone first admitted through an application. The unique index therefore covers
+applications whose admission type is not `RETURNEE`. IC-07 follows the same rule.
+
+### Choices made where the plan was silent
+- No second record after any NRB match: the new one could not keep the number. When the number matches a record,
+  only that record can be reactivated.
+- A record whose NRB number differs from the applicant's cannot be reactivated for them.
+- The server requires every current match to have been shown before a new record is made.
+- Reactivation keeps the old record. Only an empty NRB number is filled. Guardian, contact, health and support
+  details on the new application are **not** copied; the dialog and a message say so.
+- Unpaid fees warn and need acknowledgement (OQ-02), from unpaid invoice balances. Clearance items are SIS-4.1.
+- The login is re-enabled on reactivation from an application only. Disable and enable from the profile is SIS-4.4.
+- A `lower_rank` request that confirms a new record names the matches in its description.
+
+### Independent review
+One agent that had not written the code reviewed the diff. Fixed: a returnee choice that could only fail, a
+wrong message for a graduate's NRB number, silent loss of a half-typed confirmation, advice `lower_rank` could
+not follow, no warning that new health and guardian details are not copied, two applications for one person
+admitted at the same moment, and line endings. Left as is:
+- A pending "create student" request fails at approval if a namesake was added after it was made, or if it was
+  made before this release. Reject it and enter it again.
+- Two people adding the same child **by hand** at the same instant can still make two records.
+
+### Before release
+Each query must return no rows, or the migration fails:
+
+```sql
+SELECT "convertedStudentId", count(*) FROM applications
+ WHERE "convertedStudentId" IS NOT NULL AND "admissionType" IS DISTINCT FROM 'RETURNEE'
+ GROUP BY 1 HAVING count(*) > 1;
+SELECT a.id, a."convertedStudentId" FROM applications a LEFT JOIN students s ON s.id = a."convertedStudentId"
+ WHERE a."convertedStudentId" IS NOT NULL AND s.id IS NULL;
+```

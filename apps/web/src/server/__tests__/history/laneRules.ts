@@ -71,6 +71,7 @@ const isHcModule = (target: string) => HC_PUBLIC.some((dir) => target === dir ||
 /** Student 360's new services (its Part 4 §1). */
 const SIS_MODULES = new Set([
   'enrollmentService', 'lifecycleService', 'studentClearanceService', 'studentTimelineService', 'student360Service',
+  'studentDuplicateService',
   'resultPublication', 'studentIntegrityService', 'studentCaseService', 'retentionReportService',
 ])
 const moduleName = (p: string) => path.posix.basename(p).replace(/\.tsx?$/, '')

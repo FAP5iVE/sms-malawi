@@ -5,7 +5,8 @@
  * [PLAN]: Student 360 SIS-2.4 (docs/student-360, Part 3 §3, Part 4 §2).
  * [PURPOSE]: The status state machine and the only writer of Student.status and the exit columns. One change is one
  *   transaction: status, placement ledger, graduation outcome and audit entry all happen, or none does.
- *   The list, the profile, the edit route and the approvals executor all end here.
+ *   The list, the profile, the edit route and the approvals executor all end here. Admitting a returnee
+ *   (SIS-3.5) makes the same change inside its own transaction through changeStatusInTx.
  */
 import 'server-only'
 
@@ -37,6 +38,12 @@ export interface StatusChangeInput {
   classId?: string | null
   /** The audit action; the archive route keeps its own name. */
   auditAction?: 'student.status_changed' | 'student.archive'
+  /** Coming back to ACTIVE with no class: do not fall back to the one already on the record. */
+  withoutClass?: boolean
+  /** A second academic year the class may belong to (the year of the application a returnee is admitted by). */
+  alsoYear?: string | null
+  /** The application that brought the student back, for the audit entry. */
+  applicationId?: string
 }
 
 const fail = (status: number, message: string, extra: Record<string, unknown> = {}) =>
@@ -112,97 +119,104 @@ export interface StatusChangeResult {
 }
 
 export async function changeStatus(input: StatusChangeInput): Promise<StatusChangeResult> {
+  return prisma.$transaction((tx) => changeStatusInTx(tx, input), { timeout: 15_000 })
+}
+
+/** The same change inside a transaction the caller already holds. */
+export async function changeStatusInTx(tx: Tx, input: StatusChangeInput): Promise<StatusChangeResult> {
   const { studentId, to, actor, exit } = input
 
-  return prisma.$transaction(async (tx) => {
-    const student = await tx.student.findUnique({
-      where:  { id: studentId },
-      select: { status: true, classId: true, registrationNo: true, class: { select: { form: true } } },
-    })
-    if (!student) throw fail(404, 'Student not found.')
+  const student = await tx.student.findUnique({
+    where:  { id: studentId },
+    select: { status: true, classId: true, registrationNo: true, class: { select: { form: true } } },
+  })
+  if (!student) throw fail(404, 'Student not found.')
 
-    const from = student.status
-    const form = student.class?.form ?? null
-    assertMayChange(input, from, form)
+  const from = student.status
+  const form = student.class?.form ?? null
+  assertMayChange(input, from, form)
 
-    // Where the student goes when they become active again.
-    let classId = student.classId
-    if (to === 'ACTIVE') {
-      classId = input.classId ?? student.classId
-      // A returnee needs a class that can take students now. A correction puts the record back as it was,
-      // so only a class chosen now has to pass.
-      if (classId && (from === 'ARCHIVED' || classId !== student.classId)) {
-        await enrollmentService.assertPlaceableClass(tx, classId)
-      }
+  // Where the student goes when they become active again.
+  let classId = student.classId
+  if (to === 'ACTIVE') {
+    classId = input.classId ?? (input.withoutClass ? null : student.classId)
+    // A returnee needs a class that can take students now. A correction puts the record back as it was,
+    // so only a class chosen now has to pass.
+    if (classId && (from === 'ARCHIVED' || classId !== student.classId)) {
+      await enrollmentService.assertPlaceableClass(tx, classId, input.alsoYear)
     }
+  }
 
-    // The student row is written first, on the state just read: it locks the student and refuses a stale change.
-    const claimed = await tx.student.updateMany({
-      where: { id: studentId, status: from, classId: student.classId },
-      data:  {
+  // The student row is written first, on the state just read: it locks the student and refuses a stale change.
+  const claimed = await tx.student.updateMany({
+    where: { id: studentId, status: from, classId: student.classId },
+    data:  {
+      status: to,
+      ...(classId !== student.classId ? { classId } : {}),
+      ...(to === 'ARCHIVED' && exit
+        ? {
+            exitReason: exit.exitReason,
+            exitDate:   enrollmentService.dateOnly(exit.exitDate),
+            exitNote:   exit.exitNote?.trim() || null,
+          }
+        : {}),
+      // Exit columns describe a current exit only; the ledger and the audit log keep the past ones.
+      ...(from === 'ARCHIVED' ? { exitReason: null, exitDate: null, exitNote: null } : {}),
+    },
+  })
+  if (claimed.count === 0) throw fail(409, enrollmentService.RECORD_CHANGED)
+
+  // An active or awaiting student with a class has an open row; closing nothing means the ledger is wrong.
+  const hadOpenRow = (from === 'ACTIVE' || from === 'AWAITING_MANEB_RESULTS') && student.classId !== null
+  const close = async (args: Omit<Parameters<typeof enrollmentService.closePlacement>[1], 'studentId' | 'actorUid'>) => {
+    const closed = await enrollmentService.closePlacement(tx, { studentId, actorUid: actor.uid, ...args })
+    if (hadOpenRow && !closed) throw enrollmentService.missingPlacement()
+  }
+
+  if (to === 'ARCHIVED' && exit) {
+    await close({
+      reason:     'EXITED',
+      endDate:    enrollmentService.dateOnly(exit.exitDate),
+      exitReason: exit.exitReason,
+      exitNote:   exit.exitNote?.trim() || null,
+    })
+  } else if (to === 'GRADUATED') {
+    await close({ reason: 'GRADUATED' })
+    await recordGraduation(tx, studentId, form)
+  } else if (to === 'ACTIVE') {
+    if (from !== 'ARCHIVED') await close({ reason: 'CORRECTION' })
+    if (from === 'GRADUATED') await revertGraduation(tx, studentId)
+    if (classId) {
+      await enrollmentService.openPlacement(tx, {
+        studentId,
+        classId,
+        reason:   from === 'ARCHIVED' ? 'REACTIVATION' : 'CORRECTION',
+        actorUid: actor.uid,
+      })
+    }
+  }
+
+  const reason = input.reason?.trim() || null
+  await auditService.log({
+    action:     input.auditAction ?? 'student.status_changed',
+    entityType: 'Student',
+    entityId:   studentId,
+    actorUid:   actor.uid,
+    actorRole:  actor.role,
+    metadata: {
+      before: { status: from, ...(classId !== student.classId ? { classId: student.classId } : {}) },
+      after:  {
         status: to,
         ...(classId !== student.classId ? { classId } : {}),
-        ...(to === 'ARCHIVED' && exit
-          ? {
-              exitReason: exit.exitReason,
-              exitDate:   enrollmentService.dateOnly(exit.exitDate),
-              exitNote:   exit.exitNote?.trim() || null,
-            }
-          : {}),
-        // Exit columns describe a current exit only; the ledger and the audit log keep the past ones.
-        ...(from === 'ARCHIVED' ? { exitReason: null, exitDate: null, exitNote: null } : {}),
+        ...(to === 'ARCHIVED' && exit ? { exitReason: exit.exitReason, exitDate: exit.exitDate } : {}),
       },
-    })
-    if (claimed.count === 0) throw fail(409, enrollmentService.RECORD_CHANGED)
-
-    // An active or awaiting student with a class has an open row; closing nothing means the ledger is wrong.
-    const hadOpenRow = (from === 'ACTIVE' || from === 'AWAITING_MANEB_RESULTS') && student.classId !== null
-    const close = async (args: Omit<Parameters<typeof enrollmentService.closePlacement>[1], 'studentId' | 'actorUid'>) => {
-      const closed = await enrollmentService.closePlacement(tx, { studentId, actorUid: actor.uid, ...args })
-      if (hadOpenRow && !closed) throw enrollmentService.missingPlacement()
-    }
-
-    if (to === 'ARCHIVED' && exit) {
-      await close({
-        reason:     'EXITED',
-        endDate:    enrollmentService.dateOnly(exit.exitDate),
-        exitReason: exit.exitReason,
-        exitNote:   exit.exitNote?.trim() || null,
-      })
-    } else if (to === 'GRADUATED') {
-      await close({ reason: 'GRADUATED' })
-      await recordGraduation(tx, studentId, form)
-    } else if (to === 'ACTIVE') {
-      if (from !== 'ARCHIVED') await close({ reason: 'CORRECTION' })
-      if (from === 'GRADUATED') await revertGraduation(tx, studentId)
-      if (classId) {
-        await enrollmentService.openPlacement(tx, {
-          studentId,
-          classId,
-          reason:   from === 'ARCHIVED' ? 'REACTIVATION' : 'CORRECTION',
-          actorUid: actor.uid,
-        })
-      }
-    }
-
-    const reason = input.reason?.trim() || null
-    await auditService.log({
-      action:     input.auditAction ?? 'student.status_changed',
-      entityType: 'Student',
-      entityId:   studentId,
-      actorUid:   actor.uid,
-      actorRole:  actor.role,
-      metadata: {
-        before: { status: from, ...(classId !== student.classId ? { classId: student.classId } : {}) },
-        after:  {
-          status: to,
-          ...(classId !== student.classId ? { classId } : {}),
-          ...(to === 'ARCHIVED' && exit ? { exitReason: exit.exitReason, exitDate: exit.exitDate } : {}),
-        },
-        context: { registrationNo: student.registrationNo, ...(reason ? { reason } : {}) },
+      context: {
+        registrationNo: student.registrationNo,
+        ...(reason ? { reason } : {}),
+        ...(input.applicationId ? { applicationId: input.applicationId } : {}),
       },
-    }, tx)
+    },
+  }, tx)
 
-    return { from, to }
-  }, { timeout: 15_000 })
+  return { from, to }
 }

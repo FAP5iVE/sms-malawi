@@ -36,7 +36,9 @@ import type {
   ApiApplication,
   ApiApplicationListResponse,
   ApiConvertApplicationResult,
+  ApiDuplicateCheck,
 } from '@shared/types/api'
+import type { DuplicateResolution } from '@shared/schemas/student'
 import { apiFetch, queryKeys } from '@/lib/api-client'
 
 export function useApplications(status?: string, page = 1) {
@@ -62,6 +64,20 @@ export function useApplication(id: string) {
   })
 }
 
+/**
+ * Student 360 SIS-3: students who may be the same person as this applicant. Read afresh each time the admit
+ * dialog opens, because a record added since would change the answer.
+ */
+export function useApplicationDuplicateCheck(id: string) {
+  return useQuery({
+    queryKey: queryKeys.applications.duplicates(id),
+    queryFn: () => apiFetch<ApiDuplicateCheck>(`/applications/${id}/duplicate-check`),
+    enabled: Boolean(id),
+    staleTime: 0,
+    gcTime: 0,
+  })
+}
+
 export function useUpdateApplicationStatus() {
   const qc = useQueryClient()
   return useMutation({
@@ -79,11 +95,13 @@ export function useConvertToStudent() {
   const qc = useQueryClient()
   return useMutation({
     meta: { successMessage: 'Applicant enrolled as a student', failureTitle: 'Could not enrol the applicant' },
-    mutationFn: ({ id, classId, createLoginAccount, admissionType }: { id: string; classId?: string; createLoginAccount?: boolean; admissionType?: 'NEW_INTAKE' | 'TRANSFER_IN' | 'RETURNEE' }) =>
+    mutationFn: ({ id, classId, createLoginAccount, admissionType, resolution }: { id: string; classId?: string; createLoginAccount?: boolean; admissionType?: 'NEW_INTAKE' | 'TRANSFER_IN' | 'RETURNEE'; resolution?: DuplicateResolution }) =>
       apiFetch<ApiConvertApplicationResult>(`/applications/${id}/convert`, {
         method: 'POST',
-        body: JSON.stringify({ classId, createLoginAccount, admissionType }),
+        body: JSON.stringify({ classId, createLoginAccount, admissionType, resolution }),
       }),
+    // A refusal may name a record the dialog has not shown yet.
+    onError: (_err, { id }) => qc.invalidateQueries({ queryKey: queryKeys.applications.duplicates(id) }),
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: queryKeys.applications.all() })
       qc.invalidateQueries({ queryKey: queryKeys.students.all() })

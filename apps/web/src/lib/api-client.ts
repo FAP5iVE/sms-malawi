@@ -573,6 +573,7 @@ export const queryKeys = {
     list: (filters?: Record<string, unknown>) =>
       ['applications', 'list', filters ?? {}] as const,
     detail: (id: string) => ['applications', 'detail', id] as const,
+    duplicates: (id: string) => ['applications', 'duplicates', id] as const,
   },
 
   // ── Approvals Hub

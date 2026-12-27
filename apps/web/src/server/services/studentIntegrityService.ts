@@ -105,7 +105,7 @@ async function exitFieldMismatch(): Promise<ApiIntegrityCheck> {
 async function brokenApplicationLinks(): Promise<ApiIntegrityCheck> {
   const rows = await prisma.application.findMany({
     where:   { OR: [{ status: 'ADMITTED' }, { convertedStudentId: { not: null } }] },
-    select:  { id: true, status: true, convertedStudentId: true },
+    select:  { id: true, status: true, convertedStudentId: true, admissionType: true },
     orderBy: { id: 'asc' },
   })
   const linkedIds = rows.map((r) => r.convertedStudentId).filter((id): id is string => id !== null)
@@ -113,12 +113,17 @@ async function brokenApplicationLinks(): Promise<ApiIntegrityCheck> {
     ? await prisma.student.findMany({ where: { id: { in: linkedIds } }, select: { id: true } })
     : []
   const studentIds = new Set(existing.map((s) => s.id))
+  // A student has one first admission. A returnee's later applications point at the same record (SIS-3.5).
   const uses = new Map<string, number>()
-  for (const id of linkedIds) uses.set(id, (uses.get(id) ?? 0) + 1)
+  for (const r of rows) {
+    if (r.convertedStudentId === null || r.admissionType === 'RETURNEE') continue
+    uses.set(r.convertedStudentId, (uses.get(r.convertedStudentId) ?? 0) + 1)
+  }
 
   const broken = rows.filter((r) => {
     if (r.convertedStudentId === null) return r.status === 'ADMITTED'
-    return !studentIds.has(r.convertedStudentId) || (uses.get(r.convertedStudentId) ?? 0) > 1
+    if (!studentIds.has(r.convertedStudentId)) return true
+    return r.admissionType !== 'RETURNEE' && (uses.get(r.convertedStudentId) ?? 0) > 1
   })
   return check('IC-07', 'high', 'Admitted applications without exactly one student record', applications(broken))
 }
