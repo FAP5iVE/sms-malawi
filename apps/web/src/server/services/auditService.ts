@@ -312,6 +312,10 @@ export const ACTION_SEVERITY: Readonly<Record<string, Severity>> = {
 
   // ===== HC =====
   'academic_terms.updated':       SEVERITY.MEDIUM,
+  'grading_scale.updated':        SEVERITY.HIGH,
+  'grading_scale.reset':          SEVERITY.HIGH,
+  'promotion_rules.updated':      SEVERITY.HIGH,
+  'ca_config.updated':            SEVERITY.HIGH,
 }
 
 function resolveSeverity(action: string): Severity {

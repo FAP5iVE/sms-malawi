@@ -138,3 +138,45 @@ With the suite running again: 3,816 tests pass and **23 fail in 10 files**. The 
 - Not run: the integration suite, and the screen inside the running app.
 - Review: self-review only. The independent review stopped at a usage limit before reporting. The self-review found two faults in the register (a late answer dropped, and two days' marks mixed into one question); both are fixed with tests that failed first.
 
+
+## 2026-12-26: HC-1.3 grading scale and academic policy history
+
+| Check | Result |
+|---|---|
+| HV-01 | `main` at `54d48b0` (the two finance inserts now set `updatedAt`). No Student 360 implementation on any branch. |
+| HV-05 | Promotion rules and continuous-assessment weights are stored in `system_settings`, so HD-09 covers them: `PROMOTION_RULES` and `CA_CONFIG` revisions are recorded. |
+| HV-15 | HC migration is `20270116000000_hc_policy_revisions`, after HC-1.2's. All 93 migrations now apply in order to an empty database with `psql`. |
+| HV-16 | The list route and the batch save are both called by Settings, Exam and grading. No permission key was added. |
+
+**Added:** `AcademicPolicyRevision` model, `PolicyKind` enum and migration; `services/history/` `policyRevisions.ts`, `policyDescriptions.ts`, `canonical.ts`; `GET /grading/policy-revisions?kind=`; `PATCH /settings/grading-scales` (all changed rows at once); optional `reason` on that, on the reset and on `PATCH /settings/exam`; `components/history/PolicyHistory.tsx` drawer; audit actions `grading_scale.updated`, `grading_scale.reset`, `promotion_rules.updated`, `ca_config.updated`; a retention row.
+
+**Removed:** `PATCH /settings/grading-scales/:id` and `gradeService.updateGradeScale`. The settings screen was the only caller.
+
+**Behaviour:** a change writes the revision and the audit row in the same transaction as the change. Saving what is already in use writes neither. The screen saves changed rows from every exam type, not only the tab showing, and sends only the promotion and continuous-assessment fields that changed.
+
+**Rulings**
+
+| # | Ruling | Why | Cost if wrong |
+|---|---|---|---|
+| R22 | When the version in use is not the latest on file (first change ever, or a change made elsewhere), it is filed first with no author | Without it the scale replaced by the first change is lost | The first change shows two entries |
+| R23 | One batch save replaces the per-row save | One click made one request per row, so one save would have made many revisions | An old open tab gets 404 on save until reloaded |
+| R24 | Each changed row carries what was loaded; a mismatch answers 409 | One person's save must not silently undo another's | The second person reloads and types again |
+| R25 | All policy writes take one advisory lock | Each revision must be compared with the one really before it | A second save waits for the first |
+| R26 | `createdAt` is set by the service, at least 1 ms after the latest of its kind | Two rows written in one transaction would otherwise carry the same time | None known |
+| R27 | The unused server action `updateExamSettings` saves through the history too | No writer of these values should bypass it | None: nothing imports it |
+| R28 | The reason is optional | The roadmap asks for a field, not a rule | Some entries say nothing about why |
+
+**Deferred**
+
+- HC-2.1 must read the head revision, not `gradeService`'s cache, when it seals results: the cache is per server instance and lasts one hour.
+- The screen shows Save to `exam_officer`, and Reset to `high_rank`, though the server refuses both. `main` does the same.
+- A grade row accepts a lowest mark above its highest, and overlapping bands. `main` does the same.
+
+**Verification (on `main` `54d48b0` with HC-0, HC-1.1 and HC-1.2)**
+
+- Unit: 4,236 pass, 23 fail. The same 23 fail without this task's changes.
+- `typecheck` clean; `lint` 2 errors and 3 warnings, the same as without the changes.
+- `next build` (without migrations) passes. `hills:ratchets` exits 1 with the same findings as before.
+- The migration ran twice on local Postgres 16. Saves, reset, concurrent saves, rollback and the list ran there through Prisma's JavaScript query compiler.
+- Not run: the integration suite, the screen inside the running app, and the Neon adapter.
+- Review: self-review. The independent review stopped at a usage limit before reporting.

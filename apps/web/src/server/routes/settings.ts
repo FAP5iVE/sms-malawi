@@ -64,11 +64,13 @@ import { requireRole }       from '@/lib/verifyAuth'
 import { requireFinancePermission } from '@/server/middleware/verifyPermission'
 import {
   listGradingScales,
-  updateGradeScale,
+  updateGradeScales,
   resetToDefaults,
   invalidateGradeCache,
 }                            from '@/server/services/gradeService'
 import * as settingsService  from '@/server/services/settingsService'
+import { saveExamPolicy }    from '@/server/services/history/policyRevisions'
+import { GradeScaleSaveSchema, PolicyReasonSchema } from '@shared/schemas/history'
 import * as hrService          from '@/server/services/hrService'
 import * as auditService       from '@/server/services/auditService'
 import type { Prisma }         from '@prisma/client'
@@ -254,7 +256,10 @@ settingsRouter
     const body = req.body as {
       promotion_min_average?: number; promotion_required_passes?: number
       ca_aggregate_enabled?: boolean; ca_count?: number; ca_weights?: number[]
+      reason?: unknown
     }
+    const reason = PolicyReasonSchema.safeParse(body.reason)
+    if (!reason.success) return res.status(400).json({ error: reason.error.issues[0]?.message })
     const updates: Array<{ key: SettingKey; value: number | boolean | number[] }> = []
     if (body.promotion_min_average     !== undefined) updates.push({ key: SETTING_KEYS.PROMOTION_MIN_AVERAGE,     value: body.promotion_min_average })
     if (body.promotion_required_passes !== undefined) updates.push({ key: SETTING_KEYS.PROMOTION_REQUIRED_PASSES, value: body.promotion_required_passes })
@@ -293,7 +298,8 @@ settingsRouter
     }
 
     try {
-      await settingsService.setMany(updates, req.user!.uid)
+      // [HC-1.3] Saved through the policy history, so a change of promotion rules or continuous assessment is kept.
+      await saveExamPolicy(updates, { actor: { uid: req.user!.uid, role: req.user!.role }, reason: reason.data })
     } catch (err) {
       const e = err as Error & { validationErrors?: unknown }
       return sendError(res, err, { tags: { module: 'settings' }, extraFields: { validationErrors: e.validationErrors } })
@@ -309,21 +315,20 @@ settingsRouter.get('/grading-scales', async (_req, res) => {
   return res.json(await listGradingScales())
 })
 
+// [HC-1.3] One request for every changed row, so one save is one version in the policy history.
 settingsRouter.patch(
-  '/grading-scales/:id',
+  '/grading-scales',
   requireRole(['admin', 'high_rank']),
   async (req, res) => {
-    const schema = z.object({
-      minPercent: z.number().int().min(0).max(100),
-      maxPercent: z.number().int().min(0).max(100),
-      pass:       z.boolean(),
-      label:      z.string().optional(),
-    })
-    const parsed = schema.safeParse(req.body)
+    const parsed = GradeScaleSaveSchema.safeParse(req.body)
     if (!parsed.success) return res.status(400).json({ error: parsed.error.issues[0]?.message })
 
-    await updateGradeScale(String(req.params['id'] ?? ''), parsed.data, req.user!.uid)
-    return res.json({ ok: true })
+    try {
+      await updateGradeScales(parsed.data.changes, { actor: { uid: req.user!.uid, role: req.user!.role }, reason: parsed.data.reason })
+    } catch (err) {
+      return sendError(res, err, { tags: { module: 'settings', route: 'grading-scales' } })
+    }
+    return res.json(await listGradingScales())
   },
 )
 
@@ -331,7 +336,14 @@ settingsRouter.post(
   '/grading-scales/reset',
   requireRole(['admin']),
   async (req, res) => {
-    await resetToDefaults(req.user!.uid)
+    const reason = PolicyReasonSchema.safeParse((req.body as { reason?: unknown } | undefined)?.reason)
+    if (!reason.success) return res.status(400).json({ error: reason.error.issues[0]?.message })
+
+    try {
+      await resetToDefaults({ actor: { uid: req.user!.uid, role: req.user!.role }, reason: reason.data })
+    } catch (err) {
+      return sendError(res, err, { tags: { module: 'settings', route: 'grading-scales' } })
+    }
     invalidateGradeCache()
     return res.json(await listGradingScales())
   },

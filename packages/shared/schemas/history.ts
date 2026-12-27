@@ -167,3 +167,55 @@ export const StudentCorrectionsQuerySchema = z.object({
   year: AcademicYearKeySchema,
   term: z.enum(['1', '2', '3']).transform((t) => Number(t) as 1 | 2 | 3),
 })
+
+// ─── Academic policy history (HC-1.3) ───────────────────────────────────────
+
+export const POLICY_KINDS = ['GRADING_SCALE', 'PROMOTION_RULES', 'CA_CONFIG'] as const
+export type PolicyKind = (typeof POLICY_KINDS)[number]
+export const PolicyKindSchema = z.enum(POLICY_KINDS)
+
+export const POLICY_REASON_MAX = 300
+
+/** Optional. Blank is the same as not given. */
+export const PolicyReasonSchema = z
+  .string()
+  .trim()
+  .max(POLICY_REASON_MAX, `Keep the reason to ${POLICY_REASON_MAX} characters.`)
+  .optional()
+  .transform((value) => value || undefined)
+
+const MARK_RANGE = 'Enter marks from 0 to 100.'
+const MarkSchema = z.number().int('Marks are whole numbers.').min(0, MARK_RANGE).max(100, MARK_RANGE)
+const gradeValues = {
+  minPercent: MarkSchema,
+  maxPercent: MarkSchema,
+  pass: z.boolean(),
+  label: z.string().max(100, 'Keep each label to 100 characters.').nullable(),
+}
+
+/**
+ * Every changed row of every grading scale in one request, so one save is one version. `expected` is what the screen
+ * had loaded for that row, so that one person's save cannot silently undo another's.
+ */
+export const GradeScaleSaveSchema = z.object({
+  changes: z.array(z.object({ id: z.string().min(1), ...gradeValues, expected: z.object(gradeValues) })).min(1).max(100),
+  reason: PolicyReasonSchema,
+})
+export type GradeScaleChange = z.infer<typeof GradeScaleSaveSchema>['changes'][number]
+
+export interface PolicySection {
+  title: string
+  lines: string[]
+}
+
+export interface PolicyRevisionView {
+  id: string
+  at: string
+  /** null = this version was already in use when it was first put on file, so no author is known. */
+  byName: string | null
+  reason: string | null
+  /** Against the version before it; empty for the oldest one on file. */
+  changes: string[]
+  /** The whole of this version. */
+  sections: PolicySection[]
+}

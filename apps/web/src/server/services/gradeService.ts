@@ -49,6 +49,12 @@
 import 'server-only'
 import { prisma }  from '@/lib/prisma'
 import { logger }  from '@/lib/logger'
+import type { Prisma } from '@prisma/client'
+import type { GradeScaleChange } from '@shared/schemas/history'
+import {
+  lockAcademicPolicy, recordPolicyRevision, POLICY_TRANSACTION, type PolicyActor,
+} from '@/server/services/history/policyRevisions'
+import type { ScalePolicyRow } from '@/server/services/history/policyDescriptions'
 
 // ─────────────────────────────────────────────────────────────────────────────
 // TYPES
@@ -186,11 +192,11 @@ async function loadScales(): Promise<Map<ExamTypeKey, GradeRow[]>> {
 // reset previously had a delete path.
 // ─────────────────────────────────────────────────────────────────────────────
 
-async function pruneStaleGrades(): Promise<void> {
+async function pruneStaleGrades(db: Pick<Prisma.TransactionClient, 'gradingScale'> = prisma): Promise<void> {
   const validCombos = new Set(DEFAULT_GRADING_SCALES.map((s) => `${s.examType}:${s.grade}`))
   const examTypes = Array.from(new Set(DEFAULT_GRADING_SCALES.map((s) => s.examType)))
 
-  const existing = await prisma.gradingScale.findMany({
+  const existing = await db.gradingScale.findMany({
     where:  { examType: { in: examTypes } },
     select: { id: true, examType: true, grade: true },
   })
@@ -199,7 +205,7 @@ async function pruneStaleGrades(): Promise<void> {
     .map((r) => r.id)
 
   if (staleIds.length > 0) {
-    await prisma.gradingScale.deleteMany({ where: { id: { in: staleIds } } })
+    await db.gradingScale.deleteMany({ where: { id: { in: staleIds } } })
     logger.info(
       { event: 'grading.pruned_stale', count: staleIds.length },
       'Removed grade rows no longer present in the default scale',
@@ -266,46 +272,86 @@ export async function listGradingScales() {
   return prisma.gradingScale.findMany({ orderBy: [{ examType: 'asc' }, { displayOrder: 'asc' }] })
 }
 
-export interface UpdateGradeScaleInput {
-  minPercent: number
-  maxPercent: number
-  pass:       boolean
-  label?:     string
+// [HC-1.3] Both writers below record the version they replace and the one they make, in the same transaction as
+// the change (services/history/policyRevisions.ts), and write the audit entry these operations never had.
+
+export interface GradeScaleWriteOptions {
+  actor:   PolicyActor
+  reason?: string | null
 }
 
-export async function updateGradeScale(
-  id:          string,
-  input:       UpdateGradeScaleInput,
-  actorUid:    string,
-): Promise<void> {
-  await prisma.gradingScale.update({
-    where: { id },
-    data:  { ...input, updatedByUid: actorUid },
-  })
+type GradeValues = Pick<ScalePolicyRow, 'minPercent' | 'maxPercent' | 'pass' | 'label'>
+
+const sameValues = (a: GradeValues, b: GradeValues) =>
+  a.minPercent === b.minPercent && a.maxPercent === b.maxPercent && a.pass === b.pass && (a.label || null) === (b.label || null)
+
+const readScale = (tx: Prisma.TransactionClient) => tx.gradingScale.findMany()
+
+/** The whole scale set as history keeps it: no ids, times or people, and always in the same order. */
+function scalePolicy(rows: Awaited<ReturnType<typeof readScale>>): ScalePolicyRow[] {
+  return rows
+    .map((r) => ({
+      examType: r.examType, grade: r.grade, minPercent: r.minPercent, maxPercent: r.maxPercent,
+      pass: r.pass, label: r.label || null, displayOrder: r.displayOrder, isActive: r.isActive,
+    }))
+    .sort((a, b) => a.examType.localeCompare(b.examType) || a.displayOrder - b.displayOrder || a.grade.localeCompare(b.grade))
+}
+
+/** Change any number of rows at once. False when every value already was what was asked for. */
+export async function updateGradeScales(changes: GradeScaleChange[], options: GradeScaleWriteOptions): Promise<boolean> {
+  const { actor, reason } = options
+  const changed = await prisma.$transaction(async (tx) => {
+    await lockAcademicPolicy(tx)
+    const rows = await readScale(tx)
+    const byId = new Map(rows.map((r) => [r.id, r]))
+    if (changes.some((c) => { const row = byId.get(c.id); return !row || !sameValues(row, c.expected) })) {
+      throw Object.assign(new Error('Someone else changed the grading scale. Reload and try again.'), { status: 409 })
+    }
+    for (const c of changes) {
+      if (sameValues(byId.get(c.id)!, c)) continue
+      await tx.gradingScale.update({
+        where: { id: c.id },
+        data:  { minPercent: c.minPercent, maxPercent: c.maxPercent, pass: c.pass, label: c.label || null, updatedByUid: actor.uid },
+      })
+    }
+    return recordPolicyRevision(tx, {
+      kind: 'GRADING_SCALE', action: 'grading_scale.updated',
+      before: scalePolicy(rows), after: scalePolicy(await readScale(tx)), reason, actor,
+    })
+  }, POLICY_TRANSACTION)
   invalidateGradeCache()
-  logger.info({ event: 'grading.updated', id, actorUid })
+  if (changed) logger.info({ event: 'grading.updated', rows: changes.length, actorUid: actor.uid })
+  return changed
 }
 
-export async function resetToDefaults(actorUid: string): Promise<void> {
-  await pruneStaleGrades()
-  await prisma.$transaction(
-    DEFAULT_GRADING_SCALES.map((scale) =>
-      prisma.gradingScale.upsert({
+export async function resetToDefaults(options: GradeScaleWriteOptions): Promise<boolean> {
+  const { actor, reason } = options
+  const changed = await prisma.$transaction(async (tx) => {
+    await lockAcademicPolicy(tx)
+    const rows = await readScale(tx)
+    await pruneStaleGrades(tx)
+    for (const scale of DEFAULT_GRADING_SCALES) {
+      await tx.gradingScale.upsert({
         where: { examType_grade: { examType: scale.examType, grade: scale.grade } },
-        create: { ...scale, updatedByUid: actorUid },
+        create: { ...scale, updatedByUid: actor.uid },
         update: {
           minPercent:   scale.minPercent,
           maxPercent:   scale.maxPercent,
           pass:         scale.pass,
           label:        scale.label,
           displayOrder: scale.displayOrder,
-          updatedByUid: actorUid,
+          updatedByUid: actor.uid,
         },
-      }),
-    ),
-  )
+      })
+    }
+    return recordPolicyRevision(tx, {
+      kind: 'GRADING_SCALE', action: 'grading_scale.reset',
+      before: scalePolicy(rows), after: scalePolicy(await readScale(tx)), reason, actor,
+    })
+  }, POLICY_TRANSACTION)
   invalidateGradeCache()
-  logger.info({ event: 'grading.reset', actorUid })
+  logger.info({ event: 'grading.reset', changed, actorUid: actor.uid })
+  return changed
 }
 
 // ─────────────────────────────────────────────────────────────────────────────

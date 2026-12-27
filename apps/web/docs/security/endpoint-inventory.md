@@ -8,9 +8,9 @@ Every server entry point, extracted from source by `test/security/endpointInvent
 
 | Measure | Count |
 |---|---:|
-| Express endpoints (mounted under `/api`) | 869 |
+| Express endpoints (mounted under `/api`) | 870 |
 | — mutations (non-GET) | 428 |
-| — with a role/permission gate | 779 (397 mutations) |
+| — with a role/permission gate | 780 (397 mutations) |
 | — signed-in only, with a declared policy | 65 |
 | — public (no identity) | 25 |
 | — declared `cron-or-admin` | 1 |
@@ -833,6 +833,7 @@ Columns: **Client IDs** = path params plus `body` / `query` when the handler rea
 | M | Method | Path | Access | Declared policy | Client IDs |
 |:-:|---|---|---|---|---|
 |  | GET | `/api/attendance/corrections` | `requireAnyPermission([class.markAttendance, student.viewAttendance])` |  | query |
+|  | GET | `/api/grading/policy-revisions` | `requireRole([admin, high_rank, exam_officer])` |  | query |
 |  | GET | `/api/settings/academic-terms` | `requireRole([admin, high_rank])` |  | query |
 | ● | PUT | `/api/settings/academic-terms` | `requireRole([admin, high_rank])` |  | body, query |
 |  | GET | `/api/students/:studentId/attendance-corrections` | `requireAnyPermission([class.markAttendance, student.viewAttendance])` |  | :studentId, query |
@@ -1330,8 +1331,8 @@ Columns: **Client IDs** = path params plus `body` / `query` when the handler rea
 | ● | POST | `/api/settings/finance/rollout/:module/decision` | `requireRole([high_rank])` |  | :module, body |
 | ● | POST | `/api/settings/finance/rollout/propose` | `requireRole([finance])` |  | body |
 |  | GET | `/api/settings/grading-scales` | signed-in user | reference-data | — |
-| ● | PATCH | `/api/settings/grading-scales/:id` | `requireRole([admin, high_rank])` |  | :id, body |
-| ● | POST | `/api/settings/grading-scales/reset` | `requireRole([admin])` |  | — |
+| ● | PATCH | `/api/settings/grading-scales` | `requireRole([admin, high_rank])` |  | body |
+| ● | POST | `/api/settings/grading-scales/reset` | `requireRole([admin])` |  | body |
 |  | GET | `/api/settings/hr` | `requireRole([admin, hr, high_rank])` |  | — |
 | ● | PATCH | `/api/settings/hr` | `requireRole([admin, hr, high_rank])` |  | body |
 |  | GET | `/api/settings/id-numbers` | `requireRole([admin, hr, high_rank])` |  | — |

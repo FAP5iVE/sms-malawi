@@ -121,6 +121,7 @@ import {
   academicTermsRouter,                 // [HC-1.1]
   attendanceCorrectionsRouter,         // [HC-1.2]
   studentAttendanceCorrectionsRouter,  // [HC-1.2]
+  policyRevisionsRouter,               // [HC-1.3]
 } from '@/server/routes/history'
 import { signaturesRouter }    from '@/server/routes/signatures'
 import { auditRouter }         from '@/server/routes/audit'
@@ -284,6 +285,8 @@ export function createApiApp() {
   // [HC-1.1] Ahead of /settings: its GET /:key would answer 404 for this path.
   app.use('/settings/academic-terms', verifyAuth, academicTermsRouter)
   app.use('/settings',        verifyAuth, settingsRouter)
+  // [HC-1.3]
+  app.use('/grading/policy-revisions', verifyAuth, policyRevisionsRouter)
   app.use('/signatures',      verifyAuth, signaturesRouter)
   app.use('/audit',           auditRouter)
   app.use('/sessions',        sessionsRouter)

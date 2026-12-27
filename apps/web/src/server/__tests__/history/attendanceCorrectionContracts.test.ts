@@ -31,6 +31,7 @@ describe('IC-17 correction history that does not match the register', () => {
 describe('retention', () => {
   it('keeps corrections with the attendance they describe', async () => {
     const db = {
+      academicPolicyRevision: { count: async () => 0 },
       academicTerm: { count: async () => 0 },
       attendanceCorrection: { count: async () => 4 },
     } as unknown as HistoryDb
