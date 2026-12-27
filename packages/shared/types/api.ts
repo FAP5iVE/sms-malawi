@@ -90,6 +90,8 @@ export interface ApiStudent {
   riskFactors?: ApiRiskFactor[]
   /** Cross-module observations, e.g. "fee arrears together with absence…". */
   riskInsights?: string[]
+  /** Detail view only: when the record last changed. */
+  updatedAt?: string
 }
 
 /** Response shape of POST /applications/:id/convert and POST /students/from-application/:id */

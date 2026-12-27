@@ -219,3 +219,53 @@ export interface PolicyRevisionView {
   /** The whole of this version. */
   sections: PolicySection[]
 }
+
+// ─── Identity edit history (HC-1.4) ─────────────────────────────────────────
+
+/**
+ * The details that say who a student is and how to reach the family. Class, status and exit details are Student
+ * 360's record, not this one; the photo is a file key, which would mean nothing in a list of old and new values.
+ * The order is the order changes are listed in.
+ */
+export const IDENTITY_FIELD_LABELS = {
+  firstName:            'First name',
+  lastName:             'Last name',
+  otherNames:           'Other names',
+  dateOfBirth:          'Date of birth',
+  sex:                  'Sex',
+  nationality:          'Nationality',
+  nrbNumber:            'NRB number',
+  district:             'District',
+  traditionalAuthority: 'Traditional Authority',
+  village:              'Village',
+  religion:             'Religion',
+  homeLanguage:         'Home language',
+  address:              'Address',
+  physicalAddress:      'Physical address',
+  phone:                'Phone',
+  email:                'Email',
+  guardianName:         'Guardian name',
+  guardianRelation:     'Guardian relationship',
+  guardianPhone:        'Guardian phone',
+  admissionType:        'Admission type',
+  previousSchool:       'Previous school',
+  reasonForTransfer:    'Reason for transfer',
+} as const
+
+export type IdentityField = keyof typeof IDENTITY_FIELD_LABELS
+export const IDENTITY_FIELDS = Object.keys(IDENTITY_FIELD_LABELS) as IdentityField[]
+
+export interface IdentityChange {
+  field: IdentityField
+  label: string
+  /** null = nothing was recorded. Both are null for the NRB number, which is never copied. */
+  from: string | null
+  to: string | null
+}
+
+export interface IdentityRevisionView {
+  id: string
+  at: string
+  by: string
+  changes: IdentityChange[]
+}

@@ -180,3 +180,45 @@ With the suite running again: 3,816 tests pass and **23 fail in 10 files**. The 
 - The migration ran twice on local Postgres 16. Saves, reset, concurrent saves, rollback and the list ran there through Prisma's JavaScript query compiler.
 - Not run: the integration suite, the screen inside the running app, and the Neon adapter.
 - Review: self-review. The independent review stopped at a usage limit before reporting.
+
+## 2026-12-26: HC-1.4 identity edit history
+
+| Check | Result |
+|---|---|
+| HV-01 | `main` still at `54d48b0`. No Student 360 implementation on any branch. |
+| HV-12 | Reading uses the existing `student.edit` key (admin, high_rank, lower_rank). No key was added. |
+| HV-15 | HC migration is `20270117000000_hc_identity_revisions`, after HC-1.3's. All 94 migrations apply in order to an empty database with `psql`. |
+| HV-16 | The list route is called by the student profile page. |
+
+**Added:** `StudentIdentityRevision` model and migration; `services/history/identityHistory.ts`; `GET /students/:studentId/identity-revisions`; `components/history/IdentityEditHistory.tsx` on the student profile; a timeline source (chapter `records`) and a retention row; `HC-SEAM:identity` and `HC-SEAM:ui-identity`.
+
+**Behaviour:** the change and its revision commit together, and only fields that differ are kept. Saving the form unchanged writes nothing. A class or status change alone writes nothing. The `student.edit` audit entry now commits with the change too: if it cannot be written, the edit is undone.
+
+**Rulings**
+
+| # | Ruling | Why | Cost if wrong |
+|---|---|---|---|
+| R29 | Revisions are also written for the guardians card (which copies the primary guardian onto the student) and the first-login registration form, not only `studentService.update` | Both overwrite identity fields, and the acceptance asks that every editable identity field appears | Remove three marked lines |
+| R30 | The panel is on `students/[id]/page.tsx`, not `StudentIdentity.tsx` as Part 7 says | `StudentIdentity.tsx` is the signed-in student's own status line, not the staff record | Move one mount line |
+| R31 | `before` and `after` are nullable | Part 2 has redaction null them | None |
+| R32 | The photo is not recorded | The column is a file key, which says nothing in a list | A replaced photo leaves no entry |
+| R33 | The student row is locked (`FOR NO KEY UPDATE`) before it is read | Two edits at once would otherwise record the same "before" | A second save waits for the first |
+| R34 | The audit entry keeps the fields it had; it was not widened to match the revision | The revision holds the values, behind `student.edit` | The audit viewer still lists fewer fields |
+| R35 | An edit approved from a pending request is recorded under the approver | The approval path passes only the approver, as the audit does | The requester is read from Approvals |
+
+**Also fixed (from the HC-1.3 review):** when the exam settings could not be loaded, Settings, Exam and grading showed defaults and a save could write them over the real ones. It now shows the error and a reload button, with no form, Save or Reset until the real values load. `main` has the same fault.
+
+**Deferred**
+
+- The retention row reports nothing eligible: counting it needs the leaving date Student 360 records (INT-6).
+- IC-15..18 have no identity check.
+- Already on `main`, not changed: Edit student opens with the email box empty, and the form will not save until it is typed again (`mapStudentToFormValues` omits it).
+
+**Verification (on HC-1.3)**
+
+- Unit: 23 fail, the same 23 as before this task.
+- `typecheck` clean; `lint` 2 errors and 3 warnings, unchanged. `next build` (without migrations) passes.
+- `hills:test` and `hills:contrast` pass. `hills:ratchets` and `hills:inventory:check` fail with the same findings as before; the inventory also lists the new component.
+- The three writers ran against local Postgres 16 through Prisma's JavaScript query compiler: two edits at once, a failed revision write rolling the edit back, and two guardians made primary at once (one is refused, no deadlock).
+- Independent review found two faults, both fixed test-first. (1) A new deadlock: saving an NRB number while a primary guardian was added. Reproduced in 35 of 40 tries on Postgres; 0 of 40 after the guardian writers lock the student before any guardian row. (2) Reset stayed usable after a failed settings load.
+- Not run: the integration suite, the screen inside the running app, and the Neon adapter.

@@ -64,6 +64,7 @@ import type {
 import type { ApiStudentWelfare, ApiSupportNeed, ApiWelfareSummary } from '@shared/types/api'
 import * as algolia from '@/server/services/algoliaService'
 import * as guardianDirectorySync from '@/server/services/guardian/guardianDirectorySync'
+import * as identityHistory from '@/server/services/history/identityHistory' // HC-SEAM:identity
 import * as riskService from '@/server/services/riskService'
 import { sendEmail, getSchoolDisplayName } from '@/lib/email'
 import { generateTempPassword } from '@/lib/tempPassword'
@@ -455,7 +456,9 @@ export async function completeOwnRegistration(
   }
 
   try {
-    await prisma.student.update({ where: { id: student.id }, data })
+    // HC-SEAM:identity — what the student replaces is kept.
+    await prisma.$transaction((tx) => identityHistory.trackIdentity(tx, { studentId: student.id, actorUid: firebaseUid }, () =>
+      tx.student.update({ where: { id: student.id }, data })))
   } catch (err) {
     if (isNrbCollision(err)) {
       throw Object.assign(new Error('That NRB number is already recorded for another student.'), { status: 409 })
@@ -1145,12 +1148,26 @@ export async function update(
 
   const guardianTouched =
     input.guardianName !== undefined || input.guardianPhone !== undefined || input.guardianRelation !== undefined
+  // Diff what will be applied (normalised), not the raw request body. The NRB
+  // number is an identity number: the audit trail records THAT it changed, never
+  // the value itself.
+  const afterApplied: Record<string, unknown> = { ...before }
+  for (const key of Object.keys(before)) {
+    if (key in updateData) afterApplied[key] = (updateData as Record<string, unknown>)[key]
+  }
+  const maskNrb = (v: unknown) => (v ? '[recorded]' : null)
+  const changes = auditService.createDiff(
+    { ...before, nrbNumber: maskNrb(before.nrbNumber) } as Record<string, unknown>,
+    { ...afterApplied, nrbNumber: maskNrb(afterApplied['nrbNumber']) },
+  )
+
   try {
     await prisma.$transaction(async (tx) => {
-      await tx.student.update({
+      // HC-SEAM:identity — the values being replaced are kept with the change.
+      await identityHistory.trackIdentity(tx, { studentId: id, actorUid }, () => tx.student.update({
         where: { id },
         data:  updateData,
-      })
+      }))
       // The legacy columns ARE the primary guardian. Keep the primary row in
       // step so an edit made on the student form shows on the guardians card.
       if (guardianTouched) {
@@ -1160,6 +1177,18 @@ export async function update(
         if (input.guardianRelation !== undefined) primaryPatch.relation = input.guardianRelation
         await tx.studentGuardian.updateMany({ where: { studentId: id, isPrimary: true }, data: primaryPatch })
       }
+      // HC-SEAM:identity — the audit entry commits with the change or not at all.
+      await auditService.log({
+        action:     'student.edit',
+        entityType: 'Student',
+        entityId:   id,
+        actorUid,
+        actorRole,
+        metadata: {
+          before: { ...before, nrbNumber: maskNrb(before.nrbNumber) } as Record<string, unknown>,
+          changes,
+        },
+      }, tx)
     })
   } catch (err) {
     if (isNrbCollision(err)) {
@@ -1175,31 +1204,6 @@ export async function update(
   if (guardianTouched) {
     await guardianDirectorySync.syncAfterWrite(id, { uid: actorUid, role: actorRole }, 'STAFF')
   }
-
-  // Diff what was actually applied (normalised), not the raw request body. The
-  // NRB number is an identity number: the audit trail records THAT it changed,
-  // never the value itself.
-  const afterApplied: Record<string, unknown> = { ...before }
-  for (const key of Object.keys(before)) {
-    if (key in updateData) afterApplied[key] = (updateData as Record<string, unknown>)[key]
-  }
-  const maskNrb = (v: unknown) => (v ? '[recorded]' : null)
-  const changes = auditService.createDiff(
-    { ...before, nrbNumber: maskNrb(before.nrbNumber) } as Record<string, unknown>,
-    { ...afterApplied, nrbNumber: maskNrb(afterApplied['nrbNumber']) },
-  )
-
-await auditService.log({
-    action:     'student.edit',
-    entityType: 'Student',
-    entityId:   id,
-    actorUid,
-    actorRole,
-    metadata: {
-      before: { ...before, nrbNumber: maskNrb(before.nrbNumber) } as Record<string, unknown>,
-      changes,
-    },
-  })
 
   const updated = await getById(id) as ApiStudentDetail
   void algolia.updateStudent({
@@ -1904,6 +1908,7 @@ export async function addGuardian(
   actorRole: UserRole,
 ): Promise<ApiStudentGuardian> {
   const created = await prisma.$transaction(async (tx) => {
+    await identityHistory.lockStudent(tx, studentId) // HC-SEAM:identity — before any guardian row
     await assertStudentExists(tx, studentId)
     const existing = await tx.studentGuardian.count({ where: { studentId } })
     const makePrimary = input.isPrimary === true || existing === 0
@@ -1928,7 +1933,7 @@ export async function addGuardian(
       },
     })
     await assertGuardianRules(tx, studentId)
-    if (makePrimary) await mirrorPrimaryGuardian(tx, studentId)
+    if (makePrimary) await identityHistory.trackIdentity(tx, { studentId, actorUid }, () => mirrorPrimaryGuardian(tx, studentId)) // HC-SEAM:identity
     return row
   })
 
@@ -1954,6 +1959,7 @@ export async function updateGuardian(
   actorRole: UserRole,
 ): Promise<ApiStudentGuardian> {
   const updated = await prisma.$transaction(async (tx) => {
+    await identityHistory.lockStudent(tx, studentId) // HC-SEAM:identity — before any guardian row
     const current = await tx.studentGuardian.findFirst({ where: { id: guardianId, studentId } })
     if (!current) throw guardianError('Guardian not found.', 404)
 
@@ -1969,7 +1975,7 @@ export async function updateGuardian(
 
     const row = await tx.studentGuardian.update({ where: { id: guardianId }, data })
     await assertGuardianRules(tx, studentId)
-    if (row.isPrimary) await mirrorPrimaryGuardian(tx, studentId)
+    if (row.isPrimary) await identityHistory.trackIdentity(tx, { studentId, actorUid }, () => mirrorPrimaryGuardian(tx, studentId)) // HC-SEAM:identity
     return row
   })
 

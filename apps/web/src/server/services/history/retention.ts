@@ -14,4 +14,6 @@ export const retentionContribution: RetentionContribution = async (db) => [
   { table: 'academic_terms', rule: 'school configuration: kept', eligibleCount: 0, totalCount: await db.academicTerm.count() },
   // The free-text note on a correction is nulled by Student 360's redaction step, once that runbook exists.
   { table: 'attendance_corrections', rule: 'with attendance (academic record): kept', eligibleCount: 0, totalCount: await db.attendanceCorrection.count() },
+  // Nothing is eligible until Student 360 records when a student left for good; INT-6 counts them from that.
+  { table: 'student_identity_revisions', rule: 'with guardian contact cards: values removed 2 years after exit', eligibleCount: 0, totalCount: await db.studentIdentityRevision.count() },
 ]

@@ -14,12 +14,13 @@
 import 'server-only'
 import { Router } from 'express'
 import { requireRole } from '@/lib/verifyAuth'
-import { requireAnyPermission } from '@/server/middleware/verifyPermission'
+import { requireAnyPermission, requirePermission } from '@/server/middleware/verifyPermission'
 import { sendError } from '@/server/lib/sendError'
 import { resolveTermDateRange } from '@/server/services/attendanceService'
 import { getClassDayCorrections, getStudentCorrections } from '@/server/services/history/attendanceCorrections'
 import { getTermCalendar, saveTermCalendar } from '@/server/services/history/academicTerms'
 import { listPolicyRevisions } from '@/server/services/history/policyRevisions'
+import { listIdentityRevisions } from '@/server/services/history/identityHistory'
 import {
   AcademicTermsSaveSchema, AcademicYearKeySchema, ClassCorrectionsQuerySchema, PolicyKindSchema, StudentCorrectionsQuerySchema,
 } from '@shared/schemas/history'
@@ -91,5 +92,20 @@ policyRevisionsRouter.get('/', requireRole(['admin', 'high_rank', 'exam_officer'
     return res.json(await listPolicyRevisions(kind.data))
   } catch (err) {
     return sendError(res, err, { tags: { module: 'history', route: 'policy-revisions' } })
+  }
+})
+
+// ─── Identity edit history (HC-1.4) ─────────────────────────────────────────
+// The people who may edit a student record. It shows old addresses and phone numbers, so viewing the record alone
+// is not enough.
+
+export const identityRevisionsRouter = Router({ mergeParams: true })
+
+identityRevisionsRouter.get('/', requirePermission('student.edit'), async (req, res) => {
+  const { studentId } = req.params as { studentId: string }
+  try {
+    return res.json(await listIdentityRevisions(studentId))
+  } catch (err) {
+    return sendError(res, err, { tags: { module: 'history', route: 'identity-revisions' } })
   }
 })

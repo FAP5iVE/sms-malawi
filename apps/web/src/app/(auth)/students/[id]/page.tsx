@@ -48,6 +48,7 @@ import { RoleGuard } from '@/components/shared/RoleGuard'
 import { PermissionGuard } from '@/components/shared/PermissionGuard'
 import { GuardiansCard } from '@/components/students/GuardiansCard'
 import { WelfareCard } from '@/components/students/WelfareCard'
+import { IdentityEditHistory } from '@/components/history/IdentityEditHistory' // HC-SEAM:ui-identity
 import { useAuthStore } from '@/store/authStore'
 import { StudentForm } from '@/components/students/StudentForm'
 import { StudentRiskBadge } from '@/components/shared/StudentRiskBadge'
@@ -221,6 +222,9 @@ function ProfileContent() {
                   ]}
                 />
               </section>
+
+              {/* HC-SEAM:ui-identity — what these details were before each change. */}
+              {can('student.edit') && <IdentityEditHistory studentId={id} updatedAt={student.updatedAt ?? ''} />}
             </div>
 
             <div className="space-y-6 max-lg:border-t max-lg:border-base max-lg:pt-6 [&>*+*]:border-t [&>*+*]:border-base [&>*+*]:pt-6">

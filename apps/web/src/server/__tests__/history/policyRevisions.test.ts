@@ -76,6 +76,7 @@ vi.mock('@/lib/prisma', () => {
     },
     academicTerm: { count: async () => 0 },
     attendanceCorrection: { count: async () => 0 },
+    studentIdentityRevision: { count: async () => 0 },
     $queryRaw: async () => { state.events.push('lock'); return [{ held: 1 }] },
     $transaction: async (fn: (tx: unknown) => Promise<unknown>) => {
       const snapshot = structuredClone({ scales: state.scales, settings: state.settings, revisions: state.revisions })

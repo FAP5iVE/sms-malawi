@@ -105,6 +105,8 @@ export const PLACED_SEAMS: readonly PlacedSeam[] = [
   { id: 'att-range', file: `${WEB}/server/services/attendanceService.ts` },
   { id: 'att-upsert', file: `${WEB}/server/services/attendanceService.ts` },
   { id: 'ui-att', file: `${WEB}/components/classes/AttendanceSheet.tsx` },
+  { id: 'identity', file: `${WEB}/server/services/studentService.ts` },
+  { id: 'ui-identity', file: `${WEB}/app/(auth)/students/[id]/page.tsx` },
 ]
 
 const SEAM_MARKER = /HC-SEAM:([a-z][a-z-]*)/g

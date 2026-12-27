@@ -225,6 +225,7 @@ export function ExamGradingSettings() {
   const [confirmResetOpen, setConfirmResetOpen] = useState(false)
   const [error,        setError]        = useState<string | null>(null)
   const [conflict,     setConflict]     = useState(false)
+  const [loadFailed,   setLoadFailed]   = useState(false)
   /** What the server holds, to send only what differs from it. */
   const [loadedScales, setLoadedScales] = useState<GradeRow[]>([])
   const [loadedExam,   setLoadedExam]   = useState<ExamForm>({ promotionMin: 35, promotionPasses: 4, caEnabled: false, caCount: 2, caWeights: ['15', '15'] })
@@ -243,11 +244,7 @@ export function ExamGradingSettings() {
       apiFetch<{
         promotion_min_average: number; promotion_required_passes: number
         ca_aggregate_enabled?: boolean; ca_count?: number; ca_weights?: number[]
-      }>('/settings/exam')
-        .catch(() => ({ promotion_min_average: 35, promotion_required_passes: 4 } as {
-          promotion_min_average: number; promotion_required_passes: number
-          ca_aggregate_enabled?: boolean; ca_count?: number; ca_weights?: number[]
-        })),
+      }>('/settings/exam'),
     ])
       .then(([scaleData, examSettings]) => {
         const caStored = !!examSettings.ca_count && examSettings.ca_weights?.length === examSettings.ca_count
@@ -267,13 +264,18 @@ export function ExamGradingSettings() {
         setCaWeights(form.caWeights)
         setLoadedExam(form)
       })
-      .catch((e) => setError(e instanceof Error ? e.message : 'Failed to load settings'))
+      // No defaults in place of what could not be read: a save would then write them over the real settings.
+      .catch((e) => {
+        setLoadFailed(true)
+        setError(e instanceof Error ? e.message : 'Failed to load settings')
+      })
       .finally(() => setLoading(false))
   }, [attempt])
 
   function reload() {
     setError(null)
     setConflict(false)
+    setLoadFailed(false)
     setLoading(true)
     setAttempt((n) => n + 1)
   }
@@ -392,7 +394,7 @@ export function ExamGradingSettings() {
         <div role="alert" className="flex flex-wrap items-center gap-2 bg-brand-coral/8 border border-brand-coral/25 rounded-xl px-4 py-3 text-sm text-tone-coral">
           <AlertTriangle className="w-4 h-4 shrink-0" aria-hidden />
           {error}
-          {conflict && (
+          {(conflict || loadFailed) && (
             <button type="button" onClick={reload} className="min-h-11 text-sm font-heading font-semibold underline">
               Reload settings
             </button>
@@ -404,7 +406,7 @@ export function ExamGradingSettings() {
         <div className="flex items-center gap-2 text-muted text-sm">
           <Loader2 className="w-4 h-4 animate-spin" /> Loading settings…
         </div>
-      ) : (
+      ) : loadFailed ? null : ( // Nothing to edit or reset until the real values are on screen.
         <>
           {/* Exam type tabs */}
           <div className="flex gap-2 flex-wrap">

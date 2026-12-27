@@ -162,6 +162,30 @@ describe('saving', () => {
   })
 })
 
+describe('when the saved settings cannot be loaded', () => {
+  it('shows no made-up values, allows no change, and offers to try again', async () => {
+    let failing = true
+    h.apiFetch.mockImplementation(async (path: string, init?: { method?: string }) => {
+      if (init?.method) return onWrite(path)
+      if (path === '/settings/grading-scales') return SCALES
+      if (failing) throw new Error('Settings are unavailable.')
+      return EXAM
+    })
+    render(<ExamGradingSettings />)
+
+    expect((await screen.findByRole('alert')).textContent).toContain('Settings are unavailable.')
+    expect(screen.queryByRole('button', { name: 'Save Settings' })).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Reset to MANEB defaults' })).toBeNull()
+    expect(screen.queryAllByRole('spinbutton')).toHaveLength(0)
+
+    failing = false
+    fireEvent.click(screen.getByRole('button', { name: 'Reload settings' }))
+    await screen.findByLabelText('Grade 1 lowest mark')
+    expect((screen.getByRole('button', { name: 'Save Settings' }) as HTMLButtonElement).disabled).toBe(false)
+    expect(writes()).toHaveLength(0)
+  })
+})
+
 describe('Policy history', () => {
   const entries = [
     {

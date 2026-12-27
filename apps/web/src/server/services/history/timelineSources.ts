@@ -7,7 +7,7 @@
  *   appends this list to Student 360's. Nothing reads it before then.
  */
 import 'server-only'
-import { ATTENDANCE_REASON_LABELS } from '@shared/schemas/history'
+import { ATTENDANCE_REASON_LABELS, IDENTITY_FIELD_LABELS, type IdentityField } from '@shared/schemas/history'
 import { hasPermission } from '@shared/types/permissions'
 import type { TimelineSource } from './contracts'
 
@@ -42,4 +42,37 @@ const attendanceCorrections: TimelineSource = async ({ db, studentId, viewer, be
   })
 }
 
-export const historyTimelineSources: TimelineSource[] = [attendanceCorrections]
+/** "village, phone", keeping the capitals of names such as "NRB number". */
+const fieldName = (field: string) => {
+  const label = IDENTITY_FIELD_LABELS[field as IdentityField] ?? field
+  return /[A-Z].*[A-Z]/.test(label) ? label : label.toLowerCase()
+}
+
+/** HC-1.4. Field names only; the values are read on the student's page, under the same permission. */
+const identityRevisions: TimelineSource = async ({ db, studentId, viewer, before, limit }) => {
+  if (!hasPermission(viewer.role, 'student.edit')) return []
+  const rows = await db.studentIdentityRevision.findMany({
+    where: { studentId, ...(before ? { recordedAt: { lt: before } } : {}) },
+    orderBy: { recordedAt: 'desc' },
+    take: limit + 1,
+  })
+  if (rows.length === 0) return []
+  const staff = await db.staffProfile.findMany({
+    where: { uid: { in: [...new Set(rows.map((r) => r.changedByUid))] } },
+    select: { uid: true, role: true },
+  })
+  const roles = new Map(staff.map((s) => [s.uid, s.role]))
+  return rows.map((r) => {
+    const role = roles.get(r.changedByUid)
+    return {
+      id: `identityRevisions:${r.id}:edited`,
+      at: r.recordedAt,
+      chapter: 'records',
+      type: 'edited',
+      title: `Record updated: ${r.changedFields.map(fieldName).join(', ')}`,
+      ...(role ? { actor: { role } } : {}),
+    }
+  })
+}
+
+export const historyTimelineSources: TimelineSource[] = [attendanceCorrections, identityRevisions]
