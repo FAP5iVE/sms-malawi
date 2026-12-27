@@ -262,3 +262,37 @@ With the suite running again: 3,816 tests pass and **23 fail in 10 files**. The 
 - The services ran against local Postgres 16 through Prisma's JavaScript query compiler: twelve ends at once (one succeeds, one audit entry), a failed audit write rolling the end back, and twenty edit-against-end races with no deadlock.
 - The independent review stopped at a usage limit before reporting. A self-review found one fault, fixed test-first: after a refused end, the card still listed the need as current.
 - Not run: the integration suite, the screen inside the running app, and the Neon adapter.
+
+## 2026-12-27: HC-1.6 rejected and cancelled requests
+
+| Check | Result |
+|---|---|
+| HV-01 | `main` still at `54d48b0`. `hc/1.5-support-needs` (`db9e6f2`) matches the tree this was built on. `feat/student-360` (`e80f93d`), which contains SIS-2 to SIS-4, does not edit `pendingActionService` and adds no reader of `student_support_needs`. Part 7 §5.2 gives these two paths to HC, so there is no seam marker. |
+| HV-12 | Who may reject or cancel is unchanged. |
+| HV-15 | No migration. |
+| HV-16 | No new route or screen (Part 6 §1 exception). |
+
+**Behaviour:** rejecting or cancelling a request saves the decision and its audit entry together. If the entry cannot be written, the request stays pending. If someone else has decided it in the meantime, the answer is 409 and nothing changes. Cancel no longer queues its entry through `logAsync`.
+
+**Rulings**
+
+| # | Ruling | Why | Cost if wrong |
+|---|---|---|---|
+| R42 | Decision and entry share one transaction; the spec asked only for a synchronous `log` | A failed write would otherwise leave a decision with no entry | A failed audit write now fails the rejection |
+| R43 | Both paths update only a request that is still pending | A late rejection could mark an already applied change as rejected | None |
+| R44 | Cancel keeps the action name `student.pending_action_rejected` | The task keeps entries showing as before | The audit log reads a cancellation as a rejection; `cancelledBy` tells them apart |
+
+**Deferred**
+
+- `approve` writes its entry after the change is applied, not in one transaction with it: the change runs through other services.
+- The High Rank dashboard panel does not reload its list after a refused decision.
+- `logAsync` remains for signature printing and request logging, which record no change to a record.
+
+**Verification (on HC-1.5)**
+
+- The six new tests failed before the change and pass after it.
+- History tests: 314 pass. Unit: 23 fail, the same 23 as before this task.
+- `typecheck` clean; `lint` 2 errors and 3 warnings, unchanged.
+- Against local Postgres 16: forty reject-against-cancel races (one wins, one is refused, one entry), no rejection over a competing approval, and a failed audit insert rolling both paths back.
+- Not run: the integration suite, the screen inside the running app, and the Neon adapter.
+- Review was a self-review.
