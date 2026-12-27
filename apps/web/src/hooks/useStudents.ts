@@ -303,13 +303,3 @@ export function useUpdateSupportNeed(studentId: string) {
     onSuccess: invalidate,
   })
 }
-
-export function useDeleteSupportNeed(studentId: string) {
-  const invalidate = useWelfareInvalidation(studentId)
-  return useMutation({
-    meta: { successMessage: 'Special need removed', failureTitle: 'Could not remove special need' },
-    mutationFn: (needId: string) =>
-      apiFetch<{ ok: true }>(`/students/${studentId}/support-needs/${needId}`, { method: 'DELETE' }),
-    onSuccess: invalidate,
-  })
-}

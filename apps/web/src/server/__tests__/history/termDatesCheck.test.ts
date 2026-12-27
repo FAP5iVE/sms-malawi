@@ -13,6 +13,7 @@ const db = (attendanceDays: string[], enteredYears: string[]) => ({
   academicPolicyRevision: { count: async () => 0 },
   studentIdentityRevision: { count: async () => 0, findMany: async () => [] },
   attendanceCorrection: { count: async () => 0 },
+  studentSupportNeed: { count: async () => 0 },
   academicTerm: {
     findMany: vi.fn(async () => enteredYears.map((academicYear) => ({ academicYear }))),
     count: vi.fn(async () => enteredYears.length),

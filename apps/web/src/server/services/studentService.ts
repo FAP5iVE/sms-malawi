@@ -65,6 +65,7 @@ import type { ApiStudentWelfare, ApiSupportNeed, ApiWelfareSummary } from '@shar
 import * as algolia from '@/server/services/algoliaService'
 import * as guardianDirectorySync from '@/server/services/guardian/guardianDirectorySync'
 import * as identityHistory from '@/server/services/history/identityHistory' // HC-SEAM:identity
+import { activeSupportNeedWhere } from '@/server/services/history/supportNeeds' // HC-SEAM:support-need
 import * as riskService from '@/server/services/riskService'
 import { sendEmail, getSchoolDisplayName } from '@/lib/email'
 import { generateTempPassword } from '@/lib/tempPassword'
@@ -2077,7 +2078,7 @@ export async function getWelfare(studentId: string): Promise<ApiStudentWelfare> 
     select: {
       id: true, orphanStatus: true, isVulnerable: true, vulnerabilityNote: true,
       vulnerabilityReviewedAt: true, medicalAlert: true, exitNote: true,
-      supportNeeds: { orderBy: { createdAt: 'asc' } },
+      supportNeeds: { where: activeSupportNeedWhere, orderBy: { createdAt: 'asc' } },
     },
   })
   if (!row) throw Object.assign(new Error('Student not found.'), { status: 404 })
@@ -2155,7 +2156,7 @@ export async function updateSupportNeed(
   actorUid: string,
   actorRole: UserRole,
 ): Promise<ApiSupportNeed> {
-  const current = await prisma.studentSupportNeed.findFirst({ where: { id: needId, studentId } })
+  const current = await prisma.studentSupportNeed.findFirst({ where: { ...activeSupportNeedWhere, id: needId, studentId } })
   if (!current) throw Object.assign(new Error('Support need not found.'), { status: 404 })
 
   const data: Prisma.StudentSupportNeedUncheckedUpdateInput = {}
@@ -2164,21 +2165,14 @@ export async function updateSupportNeed(
   if (input.assistiveDevice !== undefined) data.assistiveDevice = blankToNull(input.assistiveDevice)
   if (input.identifiedAt    !== undefined) data.identifiedAt    = input.identifiedAt ? new Date(input.identifiedAt) : null
 
-  const row = await prisma.studentSupportNeed.update({ where: { id: needId }, data })
+  // [HC-1.5] The filter again: the need can be ended between the read above and this write.
+  const row = await prisma.studentSupportNeed.update({ where: { ...activeSupportNeedWhere, id: needId }, data }).catch((err) => {
+    throw (err as { code?: string }).code === 'P2025'
+      ? Object.assign(new Error('Support need not found.'), { status: 404 })
+      : err
+  })
   await auditWelfare(studentId, actorUid, actorRole, { change: 'supportNeedUpdated', supportNeedId: needId, fieldsChanged: Object.keys(input) })
   return toApiSupportNeed(row)
-}
-
-export async function deleteSupportNeed(
-  studentId: string,
-  needId: string,
-  actorUid: string,
-  actorRole: UserRole,
-): Promise<void> {
-  const current = await prisma.studentSupportNeed.findFirst({ where: { id: needId, studentId } })
-  if (!current) throw Object.assign(new Error('Support need not found.'), { status: 404 })
-  await prisma.studentSupportNeed.delete({ where: { id: needId } })
-  await auditWelfare(studentId, actorUid, actorRole, { change: 'supportNeedRemoved', supportNeedId: needId, type: current.type })
 }
 
 /**
@@ -2193,10 +2187,10 @@ export async function getWelfareSummary(): Promise<ApiWelfareSummary> {
     prisma.student.count({ where: { ...active, isVulnerable: true } }),
     prisma.studentSupportNeed.groupBy({
       by: ['type'],
-      where: { student: active },
+      where: { ...activeSupportNeedWhere, student: active },
       _count: { _all: true },
     }),
-    prisma.student.count({ where: { ...active, supportNeeds: { some: {} } } }),
+    prisma.student.count({ where: { ...active, supportNeeds: { some: activeSupportNeedWhere } } }),
   ])
 
   const orphanCount = (s: string) => byOrphan.find((r) => r.orphanStatus === s)?._count._all ?? 0

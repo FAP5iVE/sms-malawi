@@ -8,9 +8,9 @@ Every server entry point, extracted from source by `test/security/endpointInvent
 
 | Measure | Count |
 |---|---:|
-| Express endpoints (mounted under `/api`) | 871 |
+| Express endpoints (mounted under `/api`) | 872 |
 | — mutations (non-GET) | 428 |
-| — with a role/permission gate | 781 (397 mutations) |
+| — with a role/permission gate | 782 (397 mutations) |
 | — signed-in only, with a declared policy | 65 |
 | — public (no identity) | 25 |
 | — declared `cron-or-admin` | 1 |
@@ -1388,9 +1388,10 @@ Columns: **Client IDs** = path params plus `body` / `query` when the handler rea
 | ● | POST | `/api/students/:id/photo` | `requirePermission(student.edit)` |  | :id, body |
 | ● | POST | `/api/students/:id/photo/upload-ticket` | `requirePermission(student.edit)` |  | :id, body |
 | ● | PATCH | `/api/students/:id/status` | `requirePermission(student.edit)` |  | :id, body |
+|  | GET | `/api/students/:id/support-needs` | `requirePermission(student.viewWelfare)` |  | :id, query |
 | ● | POST | `/api/students/:id/support-needs` | `requirePermission(student.editWelfare)` |  | :id, body |
-| ● | DELETE | `/api/students/:id/support-needs/:needId` | `requirePermission(student.editWelfare)` |  | :id, :needId |
 | ● | PATCH | `/api/students/:id/support-needs/:needId` | `requirePermission(student.editWelfare)` |  | :id, :needId, body |
+| ● | POST | `/api/students/:id/support-needs/:needId/end` | `requirePermission(student.editWelfare)` |  | :id, :needId, body |
 |  | GET | `/api/students/:id/welfare` | `requirePermission(student.viewWelfare)` |  | :id |
 | ● | PATCH | `/api/students/:id/welfare` | `requirePermission(student.editWelfare)` |  | :id, body |
 |  | GET | `/api/students/at-risk` | `requirePermission(student.viewRiskStatus)` |  | query |

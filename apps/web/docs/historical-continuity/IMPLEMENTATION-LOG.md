@@ -222,3 +222,43 @@ With the suite running again: 3,816 tests pass and **23 fail in 10 files**. The 
 - The three writers ran against local Postgres 16 through Prisma's JavaScript query compiler: two edits at once, a failed revision write rolling the edit back, and two guardians made primary at once (one is refused, no deadlock).
 - Independent review found two faults, both fixed test-first. (1) A new deadlock: saving an NRB number while a primary guardian was added. Reproduced in 35 of 40 tries on Postgres; 0 of 40 after the guardian writers lock the student before any guardian row. (2) Reset stayed usable after a failed settings load.
 - Not run: the integration suite, the screen inside the running app, and the Neon adapter.
+
+## 2026-12-27: HC-1.5 special needs are ended, not deleted
+
+| Check | Result |
+|---|---|
+| HV-01 | `main` still at `54d48b0`. `feat/student-360-sis-2` (`c3228b2`) is not merged. It adds no reader of `student_support_needs`. |
+| HV-04 | Readers: `getWelfare`, `updateSupportNeed` and the two welfare summary queries, all now filtered. Writers: `addSupportNeed` and enrolment from an application (both create current rows), `updateSupportNeed`, and `deleteSupportNeed` (removed). Deleting a student still cascades. |
+| HV-10 | The routes sit on the students router. The screen is `WelfareCard` on the student profile. |
+| HV-12 | `student.editWelfare` ends a need, `student.viewWelfare` reads past ones. No key was added. |
+| HV-15 | HC migration is `20270118000000_hc_support_need_end`, after HC-1.4's. All 95 migrations apply in order to an empty database with `psql`. |
+| HV-16 | Both new routes have a screen that calls them. |
+
+**Added:** `endedAt`, `endedReason` and `endedByUid` on `StudentSupportNeed`; `services/history/supportNeeds.ts`; `GET /students/:id/support-needs?includeEnded=true` and `POST /students/:id/support-needs/:needId/end`; "End this need" and "Past needs" on the welfare card; a timeline source (chapter `care`) and a retention row; `HC-SEAM:support-need`. The DELETE route is gone.
+
+**Behaviour:** the end and its audit entry commit together. The reason is not written to the audit. Ending an ended need is refused, and so is editing one. An ended type can be added again. An ended need cannot be reopened or removed.
+
+**Rulings**
+
+| # | Ruling | Why | Cost if wrong |
+|---|---|---|---|
+| R36 | New seam id `support-need`, with its row in Part 7 §5.2 | `studentService.ts` is shared with Student 360, so the import line needs a marker | Remove one row |
+| R37 | A reason is required (up to 300 characters) | A past need with no reason says little | Make one field optional |
+| R38 | Screens and the timeline say "Special need", not "Support need" | The rest of the app already does | Rename the strings |
+| R39 | The two routes are in `routes/students.ts`, not `routes/history.ts` | They sit beside the other support-need routes and share their router | Move two handlers |
+| R40 | The edit's write filters on current needs, not only its read | An end can land between the two | None |
+| R41 | The retention row counts ended needs only | Current ones are not history | Change one filter |
+
+**Deferred**
+
+- The retention row reports nothing eligible: counting it needs the leaving date Student 360 records (INT-6).
+- A need entered by mistake can only be ended, so it stays under "Past needs" and on the timeline.
+
+**Verification (on HC-1.4)**
+
+- History tests: 308 pass. Unit: 23 fail, the same 23 as before this task.
+- `typecheck` clean; `lint` 2 errors and 3 warnings, unchanged. `next build` (without migrations) passes.
+- `hills:test` and `hills:contrast` pass. `hills:ratchets` and `hills:inventory:check` fail with the same findings as before; the inventory also lists the new and changed components.
+- The services ran against local Postgres 16 through Prisma's JavaScript query compiler: twelve ends at once (one succeeds, one audit entry), a failed audit write rolling the end back, and twenty edit-against-end races with no deadlock.
+- The independent review stopped at a usage limit before reporting. A self-review found one fault, fixed test-first: after a refused end, the card still listed the need as current.
+- Not run: the integration suite, the screen inside the running app, and the Neon adapter.

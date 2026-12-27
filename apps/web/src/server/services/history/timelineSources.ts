@@ -7,6 +7,7 @@
  *   appends this list to Student 360's. Nothing reads it before then.
  */
 import 'server-only'
+import { SUPPORT_NEED_LABELS } from '@shared/constants/malawi'
 import { ATTENDANCE_REASON_LABELS, IDENTITY_FIELD_LABELS, type IdentityField } from '@shared/schemas/history'
 import { hasPermission } from '@shared/types/permissions'
 import type { TimelineSource } from './contracts'
@@ -75,4 +76,32 @@ const identityRevisions: TimelineSource = async ({ db, studentId, viewer, before
   })
 }
 
-export const historyTimelineSources: TimelineSource[] = [attendanceCorrections, identityRevisions]
+/** HC-1.5. The type of need only: the accommodation, device and reason are read on the student's welfare card. */
+const supportNeedsEnded: TimelineSource = async ({ db, studentId, viewer, before, limit }) => {
+  if (!hasPermission(viewer.role, 'student.viewWelfare')) return []
+  const rows = await db.studentSupportNeed.findMany({
+    where: { studentId, endedAt: before ? { lt: before } : { not: null } },
+    orderBy: { endedAt: 'desc' },
+    take: limit + 1,
+    select: { id: true, type: true, endedAt: true, endedByUid: true },
+  })
+  if (rows.length === 0) return []
+  const staff = await db.staffProfile.findMany({
+    where: { uid: { in: [...new Set(rows.flatMap((r) => (r.endedByUid ? [r.endedByUid] : [])))] } },
+    select: { uid: true, role: true },
+  })
+  const roles = new Map(staff.map((s) => [s.uid, s.role]))
+  return rows.map((r) => {
+    const role = r.endedByUid ? roles.get(r.endedByUid) : undefined
+    return {
+      id: `supportNeedEnded:${r.id}:ended`,
+      at: r.endedAt!,
+      chapter: 'care',
+      type: 'ended',
+      title: `Special need ended: ${SUPPORT_NEED_LABELS[r.type]}`,
+      ...(role ? { actor: { role } } : {}),
+    }
+  })
+}
+
+export const historyTimelineSources: TimelineSource[] = [attendanceCorrections, identityRevisions, supportNeedsEnded]

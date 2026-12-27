@@ -102,6 +102,7 @@ describe('timeline', () => {
   const db = {
     attendanceCorrection: { findMany: async () => [] },
     studentIdentityRevision: { findMany: async () => [revision('r1', 'staff-1')] },
+    studentSupportNeed: { findMany: async () => [] },
     staffProfile: { findMany: async () => [{ uid: 'staff-1', role: 'high_rank' }] },
   }
 
@@ -124,7 +125,7 @@ describe('retention', () => {
     const none = { count: async () => 0 }
     const rows = await retentionContribution({
       academicPolicyRevision: none, academicTerm: none, attendanceCorrection: none,
-      studentIdentityRevision: { count: async () => 3 },
+      studentIdentityRevision: { count: async () => 3 }, studentSupportNeed: none,
     } as never)
 
     expect(rows).toContainEqual({

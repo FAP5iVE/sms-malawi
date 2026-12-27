@@ -38,6 +38,8 @@ import {
   StudentExitSchema,
   StudentSelfRegistrationSchema,
 } from '@shared/schemas/student'
+import { EndSupportNeedSchema } from '@shared/schemas/history'
+import { endSupportNeed, listSupportNeeds } from '@/server/services/history/supportNeeds'
 import type { StudentStatus, Sex }     from '@prisma/client'
 import { sendError } from '@/server/lib/sendError'
 import { parsePageParams } from '@/lib/requestLimits'
@@ -644,14 +646,29 @@ studentsRouter.patch(
   }
 )
 
-studentsRouter.delete(
-  '/:id/support-needs/:needId',
+// [HC-1.5] A need is ended, never deleted. Past needs are read with ?includeEnded=true.
+studentsRouter.get(
+  '/:id/support-needs',
+  requirePermission('student.viewWelfare'),
+  async (req: Request, res: Response) => {
+    const includeEnded = req.query['includeEnded'] === 'true'
+    res.json(await listSupportNeeds(String(req.params['id'] ?? ''), { includeEnded }))
+  }
+)
+
+studentsRouter.post(
+  '/:id/support-needs/:needId/end',
   requirePermission('student.editWelfare'),
   async (req: Request, res: Response) => {
     const { user } = req
     if (!user) { res.status(401).json({ error: 'Not authenticated.' }); return }
-    await studentService.deleteSupportNeed(
-      String(req.params['id'] ?? ''), String(req.params['needId'] ?? ''), user.uid, user.role,
+    const parsed = EndSupportNeedSchema.safeParse(req.body)
+    if (!parsed.success) {
+      res.status(400).json({ error: parsed.error.issues[0]?.message ?? 'Say why this need is ending.' })
+      return
+    }
+    await endSupportNeed(
+      String(req.params['id'] ?? ''), String(req.params['needId'] ?? ''), parsed.data, { uid: user.uid, role: user.role },
     )
     res.json({ ok: true })
   }

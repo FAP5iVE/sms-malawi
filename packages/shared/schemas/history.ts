@@ -6,6 +6,7 @@
  * [PURPOSE]: Request shapes and rules for Historical Continuity endpoints.
  */
 import { z } from 'zod'
+import type { SupportNeedTypeValue } from '../constants/malawi'
 import { getTermDatesForYear, parseAcademicYear, type TermNumber } from '../constants/malawi/academic'
 
 // ─── Term calendar ──────────────────────────────────────────────────────────
@@ -268,4 +269,31 @@ export interface IdentityRevisionView {
   at: string
   by: string
   changes: IdentityChange[]
+}
+
+// ─── Ending a special need (HC-1.5) ─────────────────────────────────────────
+
+export const SUPPORT_NEED_END_REASON_MAX = 300
+
+export const EndSupportNeedSchema = z.object({
+  endedReason: z
+    .string({ required_error: 'Say why this need is ending.', invalid_type_error: 'Say why this need is ending.' })
+    .trim()
+    .min(1, 'Say why this need is ending.')
+    .max(SUPPORT_NEED_END_REASON_MAX, `Keep the reason to ${SUPPORT_NEED_END_REASON_MAX} characters.`),
+})
+export type EndSupportNeedInput = z.infer<typeof EndSupportNeedSchema>
+
+/** A special need with how it ended. The three "ended" values are null while the need is current. */
+export interface SupportNeedRecord {
+  id: string
+  type: SupportNeedTypeValue
+  accommodation: string | null
+  assistiveDevice: string | null
+  identifiedAt: string | null
+  createdAt: string
+  endedAt: string | null
+  endedReason: string | null
+  /** The name of whoever ended it. */
+  endedBy: string | null
 }

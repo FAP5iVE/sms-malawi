@@ -14,7 +14,7 @@ const file = (text: string): SourceFile => ({ path, text })
 const reads = (text: string) => unfilteredSupportNeedReads([file(text)])
 
 describe('support-need readers', () => {
-  it('in the repository are only the ones HC-1.5 still has to filter', () => {
+  it('in the repository all leave ended needs out', () => {
     expect(pendingReaderViolations(unfilteredSupportNeedReads(productionFiles()), PENDING_READERS)).toEqual([])
   })
 

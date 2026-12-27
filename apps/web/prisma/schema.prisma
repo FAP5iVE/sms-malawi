@@ -108,6 +108,9 @@ model StudentSupportNeed {
   identifiedAt    DateTime?
   recordedByUid   String
   createdAt       DateTime        @default(now())
+  endedAt         DateTime?       // [HC-1.5] null = a current need. A need is ended, never deleted.
+  endedReason     String?         // [HC-1.5]
+  endedByUid      String?         // [HC-1.5]
 
   @@index([studentId])
   @@map("student_support_needs")

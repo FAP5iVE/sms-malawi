@@ -35,6 +35,7 @@ describe('retention', () => {
       studentIdentityRevision: { count: async () => 0, findMany: async () => [] },
       academicTerm: { count: async () => 0 },
       attendanceCorrection: { count: async () => 4 },
+      studentSupportNeed: { count: async () => 0 },
     } as unknown as HistoryDb
     await expect(retentionContribution(db)).resolves.toContainEqual(
       { table: 'attendance_corrections', rule: 'with attendance (academic record): kept', eligibleCount: 0, totalCount: 4 },
@@ -55,6 +56,7 @@ describe('timeline source', () => {
     db: {
       attendanceCorrection: { findMany },
       studentIdentityRevision: { findMany: async () => [] },
+      studentSupportNeed: { findMany: async () => [] },
       staffProfile: { findMany: async () => [{ uid: 'u2', role: 'academic' }] },
     } as unknown as HistoryDb,
     studentId: 's1', viewer: { uid: 'v', role }, limit: 20, ...(before ? { before } : {}),
