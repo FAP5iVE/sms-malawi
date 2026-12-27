@@ -45,6 +45,20 @@ export interface ExecutionResult {
 
 type Handler = (pa: ExecutablePendingAction, actor: ExecutionActor) => Promise<void>
 
+/** Something became outstanding after the request was made: only the requester can confirm they saw it. */
+async function applyExit(change: Promise<unknown>): Promise<void> {
+  try {
+    await change
+  } catch (err) {
+    const { code, clearance } = err as { code?: string; clearance?: { holds: string[] } }
+    if (code !== 'CLEARANCE_ACK_REQUIRED' || !clearance) throw err
+    throw Object.assign(
+      new Error(`This student now has outstanding items: ${clearance.holds.join('; ')}. Ask the requester to submit the request again.`),
+      { status: 409 },
+    )
+  }
+}
+
 function badRequest(message: string): Error & { status: number } {
   return Object.assign(new Error(message), { status: 400 })
 }
@@ -88,7 +102,7 @@ const HANDLERS: Readonly<Record<string, Handler>> = {
     if (!exit.success) {
       throw badRequest('This archive request has no exit reason or date. Ask the requester to submit it again.')
     }
-    await studentService.softDelete(pa.entityId, actor.uid, actor.role, exit.data)
+    await applyExit(studentService.softDelete(pa.entityId, actor.uid, actor.role, exit.data))
   },
 
   'student.statusChange': async (pa, actor) => {
@@ -99,11 +113,11 @@ const HANDLERS: Readonly<Record<string, Handler>> = {
     const exit = StudentExitSchema.safeParse(requireState(pa))
     // changeStatus refuses a request the student has moved on from since it was made.
     const note = StatusChangeNoteSchema.safeParse(requireState(pa))
-    await studentService.changeStatus(
+    await applyExit(studentService.changeStatus(
       pa.entityId, parsed.data, actor.uid, actor.role,
       exit.success ? exit.data : undefined,
       note.success ? note.data : {},
-    )
+    ))
   },
 
   'class.create': async (pa, actor) => {

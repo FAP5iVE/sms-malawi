@@ -70,6 +70,7 @@ import { describeMatch, duplicateError, findDuplicateStudents, lockPerson } from
 import { duplicateOptions } from '@shared/constants/admissions'
 import type { ApiDuplicateMatch } from '@shared/types/api'
 import * as enrollmentService from '@/server/services/enrollmentService'
+import * as studentAccessService from '@/server/services/studentAccessService'
 import * as lifecycleService from '@/server/services/lifecycleService'
 import * as riskService from '@/server/services/riskService'
 import { sendEmail, getSchoolDisplayName } from '@/lib/email'
@@ -1303,8 +1304,8 @@ export async function softDelete(
   actorUid:  string,
   actorRole: UserRole,
   exit:      StudentExitInput,
-): Promise<void> {
-  await lifecycleService.changeStatus({
+): Promise<{ loginSyncFailed: boolean }> {
+  const change = await lifecycleService.changeStatus({
     studentId:   id,
     to:          'ARCHIVED',
     actor:       { uid: actorUid, role: actorRole },
@@ -1315,6 +1316,7 @@ export async function softDelete(
   void algolia.deleteStudent(id)
 
   logger.info({ studentId: id, actorRole }, '[studentService] Student archived')
+  return { loginSyncFailed: change.loginSyncFailed === true }
 }
 
 // ─────────────────────────────────────────────────────────
@@ -1960,7 +1962,9 @@ async function reactivateFromApplication(args: {
   }
 
   // D-09: coming back always re-enables the login.
-  if (firebaseUid && !provisionedUid) await enableAuthAccount(firebaseUid, returnee.studentId)
+  if (firebaseUid && !provisionedUid) {
+    await studentAccessService.syncLogin(returnee.studentId, { uid: actorUid, role: actorRole })
+  }
 
   if (provisionedUid && tempPassword && email) {
     await sendStudentWelcomeEmail({ email, displayName: `${app.firstName} ${app.lastName}`, tempPassword })
@@ -1975,15 +1979,6 @@ async function reactivateFromApplication(args: {
   indexForSearch(detail)
 
   return { student: detail, firebaseUid, tempPassword, reactivated: true }
-}
-
-/** Best effort: the database change stands, and the log says which account needs attention. */
-async function enableAuthAccount(uid: string, studentId: string): Promise<void> {
-  try {
-    await admin.auth(getAdminApp()).updateUser(uid, { disabled: false })
-  } catch (err) {
-    logger.error({ err, studentId, uid }, '[studentService] could not re-enable the login of a returning student')
-  }
 }
 
 // ─────────────────────────────────────────────────────────

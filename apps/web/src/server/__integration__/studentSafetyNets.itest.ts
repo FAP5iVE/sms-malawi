@@ -21,6 +21,8 @@ const holder = vi.hoisted(() => ({
   settings: {} as Record<string, unknown>,
 }))
 const auth = vi.hoisted(() => ({
+  updateUser: vi.fn(async (_uid: string, _change: { disabled: boolean }) => {}),
+  revokeRefreshTokens: vi.fn(async (_uid: string) => {}),
   getUser: vi.fn(async (_uid: string) => ({ customClaims: { role: 'student', registrationPending: true } as Record<string, unknown> })),
   setCustomUserClaims: vi.fn(async (_uid: string, _claims: Record<string, unknown>) => {}),
 }))
@@ -41,7 +43,7 @@ vi.mock('@/lib/email', () => ({ sendEmail: vi.fn(), getSchoolDisplayName: vi.fn(
 vi.mock('@/lib/verifyAuth', () => ({ getAdminApp: () => ({}) }))
 vi.mock('firebase-admin', () => ({ auth: () => auth }))
 vi.mock('@/server/services/algoliaService', () => ({
-  indexStudent: vi.fn(), updateStudent: vi.fn(), deleteStudent: vi.fn(),
+  indexStudent: vi.fn(), updateStudent: vi.fn(), deleteStudent: vi.fn(), updateUserAccount: vi.fn(),
 }))
 vi.mock('@/server/services/guardian/guardianDirectorySync', () => ({ syncAfterWrite: vi.fn(async () => {}) }))
 vi.mock('@/server/services/manebRegistrationService', () => ({ registrationSummaryForStudent: vi.fn(async () => null) }))
@@ -161,7 +163,7 @@ describe.skipIf(!integrationEnabled())('Student 360 safety nets (SIS-0)', () => 
       const report = await runIntegrityReport()
       expect(report.academicYear).toBe(YEAR)
       expect(report.checks.map((c) => c.code)).toEqual(
-        ['IC-01', 'IC-02', 'IC-03', 'IC-04', 'IC-05', 'IC-06', 'IC-07', 'IC-08', 'IC-09', 'IC-10', 'IC-14'],
+        ['IC-01', 'IC-02', 'IC-03', 'IC-04', 'IC-05', 'IC-06', 'IC-07', 'IC-08', 'IC-09', 'IC-10', 'IC-11', 'IC-14'],
       )
       expect(report.checks.filter((c) => c.count > 0)).toEqual([])
     })
@@ -417,7 +419,7 @@ describe.skipIf(!integrationEnabled())('Student 360 safety nets (SIS-0)', () => 
         ],
       })
       const summary = await attendanceService.getAttendanceSummaryForTerm(s.id, YEAR, 1)
-      expect(summary).toEqual({ daysPresent: 1, daysAbsent: 0, daysLate: 0, totalDays: 1 })
+      expect(summary).toMatchObject({ daysPresent: 1, daysAbsent: 0, daysLate: 0, totalDays: 1 })
     })
   })
 

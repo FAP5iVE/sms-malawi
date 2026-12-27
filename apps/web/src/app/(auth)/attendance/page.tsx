@@ -29,6 +29,7 @@ import { ModuleSurface } from '@/components/shared/ModuleSurface'
 import { useStudentMe } from '@/hooks/useStudents'
 import { useEffectiveViewingPeriod } from '@/hooks/useViewingPeriod'
 import { useOwnAttendance } from '@/hooks/useAnalytics'
+import { formatCountedRange } from '@/lib/reportFormat'
 import { useStudentAttendance } from '@/hooks/useAttendance'
 import {
   startOfMonth, endOfMonth, eachDayOfInterval, format,
@@ -101,6 +102,9 @@ function AttendanceContent() {
             Term {activeTerm} · {defaultYear}
           </span>
         </div>
+        {summary && (
+          <p className="text-xs text-muted -mt-2 mb-4">{formatCountedRange(summary.periodStart, summary.periodEnd)}</p>
+        )}
         {summaryLoading ? (
           <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
             {[1, 2, 3, 4].map((i) => <div key={i} className="h-20 rounded-lg bg-page animate-pulse" />)}

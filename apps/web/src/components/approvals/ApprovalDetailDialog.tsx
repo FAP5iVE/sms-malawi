@@ -23,6 +23,8 @@ import {
 import {
   ACTION_BUTTON_CLASS, StatusBadge, formatDateTime, formatMwk, humanize, statusDetail,
 } from './approvalDisplay'
+import { ExitRequestClearance } from './ExitRequestClearance'
+import { useExitClearances } from '@/hooks/useStudents'
 
 interface Props {
   item: ApprovalItem | null
@@ -35,6 +37,8 @@ const BTN = 'inline-flex min-h-[44px] items-center justify-center gap-1.5 rounde
 export function ApprovalDetailDialog({ item, onClose, onAction }: Props) {
   const meta = item ? APPROVAL_SOURCE_META[item.source] : null
   const caps = item?.capabilities
+  const exits = item?.exitStudentId && caps?.canApprove ? [item] : []
+  const clearances = useExitClearances(exits.flatMap((i) => i.exitStudentId ?? []))
 
   return (
     <Dialog open={item !== null} onOpenChange={(open) => { if (!open) onClose() }}>
@@ -66,6 +70,8 @@ export function ApprovalDetailDialog({ item, onClose, onAction }: Props) {
                 ))}
               </dl>
             ) : null}
+
+            <ExitRequestClearance items={exits} clearances={clearances} />
 
             <section aria-label="Timeline">
               <h4 className="mb-2 font-heading text-sm font-semibold text-body">Timeline</h4>

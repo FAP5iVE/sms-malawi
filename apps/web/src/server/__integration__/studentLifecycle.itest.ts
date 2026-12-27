@@ -19,6 +19,8 @@ const holder = vi.hoisted(() => ({
   settings: {} as Record<string, unknown>,
 }))
 const auth = vi.hoisted(() => ({
+  updateUser: vi.fn(async (_uid: string, _change: { disabled: boolean }) => {}),
+  revokeRefreshTokens: vi.fn(async (_uid: string) => {}),
   getUser: vi.fn(async (_uid: string) => ({ customClaims: { role: 'student', registrationPending: true } as Record<string, unknown> })),
   setCustomUserClaims: vi.fn(async (_uid: string, _claims: Record<string, unknown>) => {}),
 }))
@@ -50,7 +52,7 @@ vi.mock('@/lib/verifyAuth', () => ({
 }))
 vi.mock('firebase-admin', () => ({ auth: () => auth }))
 vi.mock('@/server/services/algoliaService', () => ({
-  indexStudent: vi.fn(), updateStudent: vi.fn(), deleteStudent: vi.fn(),
+  indexStudent: vi.fn(), updateStudent: vi.fn(), deleteStudent: vi.fn(), updateUserAccount: vi.fn(),
 }))
 vi.mock('@/server/services/guardian/guardianDirectorySync', () => ({ syncAfterWrite: vi.fn(async () => {}) }))
 vi.mock('@/server/services/manebRegistrationService', () => ({ registrationSummaryForStudent: vi.fn(async () => null) }))

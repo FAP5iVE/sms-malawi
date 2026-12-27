@@ -183,8 +183,15 @@ export function toAttendanceDto(r: Row): AttendanceDto {
  * own summary (daysPresent / daysAbsent / daysLate / totalDays / attendanceRate), so a parent and
  * their child can never be shown different numbers for the same term.
  */
-export interface AttendanceSummaryDto { present: number; late: number; absent: number; recorded: number; attendanceRate: number | null }
+export interface AttendanceSummaryDto {
+  present: number; late: number; absent: number; recorded: number; attendanceRate: number | null
+  /** First and last day counted, "YYYY-MM-DD" (HC-1.1). */
+  periodStart?: string; periodEnd?: string
+}
 export function toAttendanceSummaryDto(r: Row): AttendanceSummaryDto {
   const n = (v: unknown) => Math.max(0, Math.trunc(num(v) ?? 0))
-  return { present: n(r.daysPresent), late: n(r.daysLate), absent: n(r.daysAbsent), recorded: n(r.totalDays), attendanceRate: num(r.attendanceRate) }
+  const range = typeof r.periodStart === 'string' && typeof r.periodEnd === 'string'
+    ? { periodStart: r.periodStart, periodEnd: r.periodEnd }
+    : {}
+  return { present: n(r.daysPresent), late: n(r.daysLate), absent: n(r.daysAbsent), recorded: n(r.totalDays), attendanceRate: num(r.attendanceRate), ...range }
 }

@@ -34,6 +34,7 @@
 // These do NOT need to match Prisma types exactly — just the fields the frontend uses
 
 /** Which module owns a risk factor — drives the deep link on the risk card. */
+import type { ApiExitRecord } from './clearance'
 export type ApiRiskDomain = 'FEES' | 'ACADEMICS' | 'ATTENDANCE' | 'LIBRARY'
 
 export interface ApiRiskFactor {
@@ -72,6 +73,10 @@ export interface ApiStudent {
   reasonForTransfer?: string | null
   exitReason?: 'TRANSFERRED_OUT' | 'DROPPED_OUT' | 'DISMISSED' | 'DECEASED' | 'WITHDRAWN' | 'OTHER' | null
   exitDate?: string | null
+  /** Detail view, archived students, staff only (SIS-4). */
+  exitRecord?: ApiExitRecord | null
+  /** Detail view, for those who can record an exit: the login did not follow the last status change. */
+  loginSyncFailed?: boolean
   yearOutcomes?: Array<{ academicYear: string; form: number; outcome: 'PROMOTED' | 'REPEATED' | 'GRADUATED' | 'AWAITING_MANEB' }>
   // Detail view only: the class as flat fields (the endpoints never return a nested `class`),
   // and the MANEB registration state for the exam this student's form sits.
@@ -2053,6 +2058,9 @@ export interface ApiOwnAttendanceSummary {
   daysLate:       number
   totalDays:      number
   attendanceRate: number
+  /** First and last day counted, "YYYY-MM-DD" (HC-1.1). */
+  periodStart:    string
+  periodEnd:      string
 }
 
 export interface ApiLibraryDigitalStats {
@@ -2460,6 +2468,8 @@ export interface ApiIntegrityCheck {
   count: number
   /** At most 20 of them. */
   samples: ApiIntegritySample[]
+  /** The check could not run (an outside service did not answer), so a count of 0 means nothing. */
+  unavailable?: boolean
 }
 export interface ApiIntegrityReport {
   generatedAt: string

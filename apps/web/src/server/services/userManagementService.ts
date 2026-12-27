@@ -285,6 +285,16 @@ export async function updateUserRole(uid: string, role: UserRole, actorUid: stri
 // ─── DISABLE / ENABLE USER ───────────────────────────────
 export async function toggleUserDisabled(uid: string, disabled: boolean, actorUid: string, actorIsSuperUser = false) {
   await assertAccountNotProtected(uid, actorIsSuperUser)
+  // Student 360 D-09: an archived student's login stays off; only reactivating the student restores it.
+  if (!disabled) {
+    const left = await prisma.student.findFirst({ where: { firebaseUid: uid, status: 'ARCHIVED' }, select: { id: true } })
+    if (left) {
+      throw Object.assign(
+        new Error('This student has left the school. Reactivate the student to restore the login.'),
+        { status: 409 },
+      )
+    }
+  }
   await getAuth().updateUser(uid, { disabled })
   if (disabled) {
     // Stop push notifications immediately for a disabled account rather

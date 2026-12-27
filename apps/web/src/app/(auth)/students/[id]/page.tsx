@@ -1,4 +1,8 @@
 /**
+ * [CHANGE TYPE]: TARGETED EDIT (Student 360 SIS-4.2 / 4.4)
+ * [PURPOSE]: An archived student shows an "Exit record" (reason, date, note, what was outstanding), which takes over
+ *   the two exit rows of "Home and admission". A login that did not follow the status shows a warning at the top.
+ *
  * [CHANGE TYPE]: TARGETED EDIT (2026-11-04, redundancy + layout)
  * [PURPOSE]: The primary guardian was shown twice: as Guardian / Relation / Guardian
  *   Phone under "Guardian & Status" and again in the Guardians section. The section is
@@ -49,6 +53,8 @@ import { PermissionGuard } from '@/components/shared/PermissionGuard'
 import { GuardiansCard } from '@/components/students/GuardiansCard'
 import { ClassHistoryCard, placementClass, placementDay } from '@/components/students/ClassHistoryCard'
 import { StudentStatusActions } from '@/components/students/StudentStatusActions'
+import { ExitRecordCard } from '@/components/students/ExitRecordCard'
+import { LoginSyncBanner } from '@/components/students/LoginSyncBanner'
 import { WelfareCard } from '@/components/students/WelfareCard'
 import { useAuthStore } from '@/store/authStore'
 import { StudentForm } from '@/components/students/StudentForm'
@@ -125,6 +131,8 @@ function ProfileContent() {
     )
   if (!student) return <p className="text-muted">Student not found.</p>
 
+  const exitRecord = student.status === 'ARCHIVED' ? student.exitRecord : null
+
   const actionBtn =
     'inline-flex min-h-11 items-center gap-1.5 rounded-xl border border-base px-3.5 text-sm font-medium text-body transition-colors hover:bg-page'
 
@@ -172,6 +180,8 @@ function ProfileContent() {
           </button>
         </div>
       </div>
+
+      {student.loginSyncFailed && <LoginSyncBanner studentId={id} />}
 
       <div ref={printRef}>
         {/* The same full-width surface every module page uses (edge to edge on a phone). Fee and
@@ -223,7 +233,8 @@ function ProfileContent() {
                           ['Year history', student.yearOutcomes.map((y) => `${y.academicYear} F${y.form} ${y.outcome === 'REPEATED' ? 'repeated' : y.outcome === 'PROMOTED' ? 'promoted' : y.outcome === 'AWAITING_MANEB' ? 'MANEB' : 'graduated'}`).join(', ')],
                         ] as const)
                       : []),
-                    ...(student.exitReason
+                    // An archived student's exit has its own card below.
+                    ...(student.exitReason && !exitRecord
                       ? ([
                           ['Reason for leaving', EXIT_REASON_LABELS[student.exitReason]],
                           ['Date left', student.exitDate ? new Date(student.exitDate).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' }) : null],
@@ -266,6 +277,8 @@ function ProfileContent() {
                   ]}
                 />
               </section>
+
+              {exitRecord && <ExitRecordCard record={exitRecord} />}
 
               {can('student.view') && <ClassHistoryCard studentId={id} />}
 

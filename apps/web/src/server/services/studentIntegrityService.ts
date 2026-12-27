@@ -11,7 +11,9 @@
 import 'server-only'
 
 import { prisma } from '@/lib/prisma'
+import { logger } from '@/lib/logger'
 import { missingPlacementWhere } from '@/server/services/enrollmentService'
+import * as studentAccessService from '@/server/services/studentAccessService'
 import * as settingsService from '@/server/services/settingsService'
 import { SETTING_KEYS } from '@shared/types/settings'
 import { parseAcademicYear } from '@shared/constants/malawi'
@@ -278,6 +280,18 @@ async function labelSamples(checks: ApiIntegrityCheck[]): Promise<void> {
   }
 }
 
+/** Asks Firebase, so it can fail on its own: it then says so and the other checks still report. */
+async function archivedWithWorkingLogin(): Promise<ApiIntegrityCheck> {
+  const description = 'Archived students whose login still works (open the student to sync it)'
+  try {
+    const rows = await studentAccessService.enabledArchivedStudents()
+    return check('IC-11', 'high', description, students(rows), rows.length)
+  } catch (err) {
+    logger.error({ err }, '[studentIntegrityService] IC-11 could not run')
+    return { ...check('IC-11', 'high', description, []), unavailable: true }
+  }
+}
+
 /**
  * Every check the report runs, in the order the page lists them. A later check
  * (from any plan) is added as one line here.
@@ -293,6 +307,7 @@ export const INTEGRITY_CHECKS: ReadonlyArray<(ctx: { academicYear: string }) => 
   () => sharedNrbNumbers(),
   () => sameNameAndBirthDate(),
   () => guardiansWithoutOnePrimary(),
+  () => archivedWithWorkingLogin(),
   () => graduatedWithoutOutcome(),
 ]
 

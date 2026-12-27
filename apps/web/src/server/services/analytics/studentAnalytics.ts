@@ -19,7 +19,7 @@ import type {
 import { checkBalanceGate } from '@/server/services/feeService'
 import { publicationKey, publishedTermKeys } from '@/server/services/termPublication'
 import { getPassMarkThreshold } from '@/server/services/gradeService'
-import { getTermDateRange } from '@/server/services/attendanceService'
+import { getTermDateRange, resolveTermDateRange } from '@/server/services/attendanceService'
 import { classForPeriod } from '@/server/services/enrollmentService'
 import { aggregateWeeks, attendanceRate } from './attendanceLogic'
 import { destinationNames } from './studentPlacementLogic'
@@ -161,7 +161,7 @@ export async function getStudentAssignments(studentId: string, academicYear: str
 }
 
 export async function getStudentAttendance(studentId: string, academicYear: string, term: number): Promise<ApiStudentAttendance> {
-  const { start, end } = getTermDateRange(academicYear, term)
+  const { start, end } = await resolveTermDateRange(academicYear, term)
   const records = await prisma.attendance.findMany({
     where: { studentId, date: { gte: start, lte: end } },
     select: { date: true, status: true },

@@ -36,7 +36,11 @@
  *   The sheet now also renders failures INLINE instead of letting them
  *   escape: a 403 shows a clear "restricted" panel, anything else a retry
  *   button, and the page around it keeps working.
- * [DEPENDS ON]: apps/web/src/hooks/useAttendance.ts
+ * [HC-1.2] Changing a mark on a past day asks for a reason, and a changed mark is
+ *   marked "Edited" with its history. Both live in components/history
+ *   (useRegisterHistory); this file only calls them (HC-SEAM:ui-att).
+ * [DEPENDS ON]: apps/web/src/hooks/useAttendance.ts,
+ *   apps/web/src/components/history/useRegisterHistory.tsx
  */
 'use client'
 
@@ -48,6 +52,7 @@ import { format, addDays, subDays, isToday as isTodayFn } from 'date-fns'
 import type { ApiAttendanceRecord } from '@shared/types/api'
 import { ApiError, queryKeys } from '@/lib/api-client'
 import { Button } from '@/components/ui/button'
+import { useRegisterHistory } from '@/components/history/useRegisterHistory' // HC-SEAM:ui-att
 
 // Stable fallback for "no data yet". MUST be a module-level constant, never an
 // inline `= []` default: a fresh array each render defeats the reference
@@ -75,6 +80,16 @@ interface AttendanceSheetProps {
 
 type Status = 'PRESENT' | 'ABSENT' | 'LATE'
 type AttendanceRecord = Record<string, Status>
+
+/** The register as the server has it. */
+function savedMarks(students: Student[], fetched: ApiAttendanceRecord[]): AttendanceRecord {
+  const marks: AttendanceRecord = {}
+  for (const student of students) {
+    const existing = fetched.find((r) => r.studentId === student.id)
+    if (existing) marks[student.id] = existing.status
+  }
+  return marks
+}
 
 const STATUS_CONFIG: Record<Status, { icon: typeof CheckCircle2; label: string; short: string }> = {
   PRESENT: { icon: CheckCircle2, label: 'Present', short: 'P' },
@@ -143,12 +158,10 @@ export function AttendanceSheet({ classId, students, readOnly = false, classTeac
     setPrevFetched(fetched)
     setPrevStudents(students)
     setPrevDateStr(dateStr)
-    const seeded: AttendanceRecord = {}
+    const seeded = savedMarks(students, fetched)
     for (const student of students) {
-      const existing = fetched.find((r) => r.studentId === student.id)
       const kept = unsaved?.byDate[dateStr]?.[student.id]
-      const status = kept ?? existing?.status
-      if (status) seeded[student.id] = status
+      if (kept) seeded[student.id] = kept
     }
     setRecord(seeded)
     setSaveError(null)
@@ -169,35 +182,53 @@ export function AttendanceSheet({ classId, students, readOnly = false, classTeac
     })
   }
 
+  /** Holds marks the server refused because the class list had changed. */
+  function hold(date: string, marks: AttendanceRecord, named: string[]) {
+    setUnsaved((held) => ({
+      byDate: { ...held?.byDate, [date]: { ...held?.byDate[date], ...marks } },
+      refused: { ...held?.refused, [date]: named },
+      reloaded: false,
+    }))
+  }
+
+  // The one path to the server, for a tap and for an answered reason question. A class-list
+  // refusal is held here (SIS-1.5); anything else goes back to the caller.
+  async function send(request: Parameters<typeof markAttendance>[0]) {
+    const marks: AttendanceRecord = Object.fromEntries(request.entries.map((e) => [e.studentId, e.status]))
+    try {
+      await markAttendance(request)
+    } catch (err: unknown) {
+      if (!(err instanceof ApiError && err.status === 409)) throw err
+      hold(request.date, marks, offendersIn(err))
+      return
+    }
+    release(request.date, marks)
+  }
+
+  const history = useRegisterHistory({ // HC-SEAM:ui-att
+    classId, date: dateStr, students, hasMarks: fetched.length > 0, save: send,
+    // Keeping the old marks also gives up any held marks of that day.
+    onDiscard: (date) => { release(date, unsaved?.byDate[date] ?? {}); setRecord(savedMarks(students, fetched)); void refetch() },
+  })
+
   /** Saves some marks for a date; `previous` is what the screen showed before them. */
   function save(marks: AttendanceRecord, previous: AttendanceRecord, date: string = dateStr) {
     const entries = Object.entries(marks).map(([studentId, status]) => ({ studentId, status }))
-    markAttendance({ classId, date, entries }).then(
-      () => release(date, marks),
-      (err: unknown) => {
-        if (err instanceof ApiError && err.status === 409) {
-          const named = offendersIn(err)
-          setUnsaved((held) => ({
-            byDate: { ...held?.byDate, [date]: { ...held?.byDate[date], ...marks } },
-            refused: { ...held?.refused, [date]: named },
-            reloaded: false,
-          }))
-          return
+    // history.record() resolves when saved, or when it has to ask for a reason first.
+    history.record(entries, date).catch(() => {
+      setSaveError('Failed to save attendance. Please try again.')
+      if (shownDate.current !== date) return
+      // Put back only what this save changed; other saves stand on their own.
+      setRecord((current) => {
+        const next = { ...current }
+        for (const id of Object.keys(marks)) {
+          const before = previous[id]
+          if (before) next[id] = before
+          else delete next[id]
         }
-        setSaveError('Failed to save attendance. Please try again.')
-        if (shownDate.current !== date) return
-        // Put back only what this save changed; other saves stand on their own.
-        setRecord((current) => {
-          const next = { ...current }
-          for (const id of Object.keys(marks)) {
-            const before = previous[id]
-            if (before) next[id] = before
-            else delete next[id]
-          }
-          return next
-        })
-      },
-    )
+        return next
+      })
+    })
   }
 
   async function reloadClassList() {
@@ -359,6 +390,8 @@ export function AttendanceSheet({ classId, students, readOnly = false, classTeac
           )}
         </div>
       )}
+      {history.notice}
+      {history.dialog}
 
       {/* ── Bulk action ──────────────────────────────────────────────── */}
       {!readOnly && students.length > 0 && (
@@ -388,49 +421,52 @@ export function AttendanceSheet({ classId, students, readOnly = false, classTeac
           {students.map((student) => {
             const status = record[student.id]
             return (
-              <div
-                key={student.id}
-                className="flex items-center justify-between gap-3 px-2 -mx-2 py-3 rounded-lg hover:bg-page transition-colors flex-wrap sm:flex-nowrap"
-              >
-                <p className="text-sm font-medium text-body min-w-0 flex-1">
-                  {student.firstName} {student.lastName}
-                </p>
+              <div key={student.id}>
+                <div
+                  className="flex items-center justify-between gap-3 px-2 -mx-2 py-3 rounded-lg hover:bg-page transition-colors flex-wrap sm:flex-nowrap"
+                >
+                  <p className="text-sm font-medium text-body min-w-0 flex-1">
+                    {student.firstName} {student.lastName}
+                    {history.marker(student.id)}
+                  </p>
 
-                {readOnly ? (
-                  status ? (
-                    <span className={`inline-flex items-center gap-1.5 text-xs font-semibold shrink-0 ${BADGE_CLS[status]}`}>
-                      {STATUS_CONFIG[status].label}
-                    </span>
+                  {readOnly ? (
+                    status ? (
+                      <span className={`inline-flex items-center gap-1.5 text-xs font-semibold shrink-0 ${BADGE_CLS[status]}`}>
+                        {STATUS_CONFIG[status].label}
+                      </span>
+                    ) : (
+                      <span className="text-xs text-muted shrink-0">Not marked</span>
+                    )
                   ) : (
-                    <span className="text-xs text-muted shrink-0">Not marked</span>
-                  )
-                ) : (
-                  // [FINDING-07] Segmented, always-visible controls — each
-                  // status is its own button, tap the one you want
-                  // directly. Replaces the old single cycling button that
-                  // required repeated taps to reach a specific status.
-                  <div className="flex items-center gap-1.5 shrink-0" role="group" aria-label={`Attendance for ${student.firstName} ${student.lastName}`}>
-                    {(Object.keys(STATUS_CONFIG) as Status[]).map((s) => {
-                      const { icon: Icon, label, short } = STATUS_CONFIG[s]
-                      const active = status === s
-                      return (
-                        <button
-                          key={s}
-                          type="button"
-                          onClick={() => setStatus(student.id, s)}
-                          aria-pressed={active}
-                          aria-label={`Mark ${student.firstName} ${student.lastName} as ${label}`}
-                          className={`min-h-11 min-w-11 px-2.5 rounded-lg border flex items-center justify-center gap-1 text-xs font-semibold transition-colors
-                            ${active ? ACTIVE_CLS[s] : 'bg-page border-base text-muted hover:border-brand-teal/40 hover:text-body'}`}
-                        >
-                          <Icon className="w-3.5 h-3.5" aria-hidden />
-                          <span className="hidden sm:inline">{label}</span>
-                          <span className="sm:hidden">{short}</span>
-                        </button>
-                      )
-                    })}
-                  </div>
-                )}
+                    // [FINDING-07] Segmented, always-visible controls — each
+                    // status is its own button, tap the one you want
+                    // directly. Replaces the old single cycling button that
+                    // required repeated taps to reach a specific status.
+                    <div className="flex items-center gap-1.5 shrink-0" role="group" aria-label={`Attendance for ${student.firstName} ${student.lastName}`}>
+                      {(Object.keys(STATUS_CONFIG) as Status[]).map((s) => {
+                        const { icon: Icon, label, short } = STATUS_CONFIG[s]
+                        const active = status === s
+                        return (
+                          <button
+                            key={s}
+                            type="button"
+                            onClick={() => setStatus(student.id, s)}
+                            aria-pressed={active}
+                            aria-label={`Mark ${student.firstName} ${student.lastName} as ${label}`}
+                            className={`min-h-11 min-w-11 px-2.5 rounded-lg border flex items-center justify-center gap-1 text-xs font-semibold transition-colors
+                              ${active ? ACTIVE_CLS[s] : 'bg-page border-base text-muted hover:border-brand-teal/40 hover:text-body'}`}
+                          >
+                            <Icon className="w-3.5 h-3.5" aria-hidden />
+                            <span className="hidden sm:inline">{label}</span>
+                            <span className="sm:hidden">{short}</span>
+                          </button>
+                        )
+                      })}
+                    </div>
+                  )}
+                </div>
+                {history.panel(student.id)}
               </div>
             )
           })}

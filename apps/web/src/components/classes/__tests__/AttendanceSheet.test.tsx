@@ -36,6 +36,7 @@ vi.mock('@/lib/api-client', async (importOriginal) => {
 })
 
 import { ApiError } from '@/lib/api-client'
+import { ATTENDANCE_REASON_LABELS } from '@shared/schemas/history'
 import { AttendanceSheet } from '../AttendanceSheet'
 
 const STUDENTS = [
@@ -165,5 +166,54 @@ describe('AttendanceSheet — a student who was not in the class on that date', 
 
     fireEvent.click(await screen.findByRole('button', { name: 'Dismiss message' }))
     await waitFor(() => expect(screen.queryByRole('alert')).not.toBeInTheDocument())
+  })
+})
+
+// SIS-1.5 with HC-1.2: marks held after a class-list refusal are sent again, and a past day may then ask why.
+describe('AttendanceSheet — held marks of an earlier day that then need a reason', () => {
+  type Post = { date: string; reasonCode?: string; entries: Array<{ studentId: string }> }
+
+  /** Marks yesterday, is refused for the class list, comes back to today and reloads the list. */
+  async function holdYesterday() {
+    const posts: Post[] = []
+    fetchImpl = (_path, init) => {
+      if (init?.method !== 'POST') return Promise.resolve([])
+      const body = JSON.parse(String(init.body)) as Post
+      posts.push(body)
+      if (posts.length === 1) return Promise.reject(new ApiError('The class list changed. Reload to continue.', 409))
+      if (body.reasonCode) return Promise.resolve({})
+      return Promise.reject(new ApiError('A reason is needed.', 422, {
+        code: 'REASON_REQUIRED',
+        changes: [{ studentId: 'st1', from: 'ABSENT', to: 'PRESENT' }],
+      }))
+    }
+    wrap(<AttendanceSheet classId="c1" students={STUDENTS} />)
+    fireEvent.click(screen.getByRole('button', { name: /previous day/i }))
+    fireEvent.click(await screen.findByRole('button', { name: /mark all present/i }))
+    await screen.findByRole('button', { name: 'Reload class list' })
+    fireEvent.click(screen.getByRole('button', { name: 'Today' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Reload class list' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Save marks' }))
+    await screen.findByRole('button', { name: /keep it as it was/i })
+    return posts
+  }
+
+  it('saves them for their own day once the reason is given', async () => {
+    const posts = await holdYesterday()
+    fireEvent.click(screen.getByRole('button', { name: ATTENDANCE_REASON_LABELS.MARKED_IN_ERROR }))
+
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'Save marks' })).not.toBeInTheDocument())
+    expect(posts).toHaveLength(3)
+    expect(new Set(posts.map((p) => p.date)).size).toBe(1)
+    expect(posts[2]!.reasonCode).toBe('MARKED_IN_ERROR')
+  })
+
+  it('gives them up when the old marks are kept', async () => {
+    const posts = await holdYesterday()
+    fireEvent.click(screen.getByRole('button', { name: /keep it as it was/i }))
+
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'Save marks' })).not.toBeInTheDocument())
+    expect(screen.queryByText(/not saved yet/)).not.toBeInTheDocument()
+    expect(posts).toHaveLength(2)
   })
 })

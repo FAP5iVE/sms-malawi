@@ -172,7 +172,6 @@ export function WelfareCard({ studentId, canEdit }: { studentId: string; canEdit
             ? ([['Vulnerability note', welfare.vulnerabilityNote], ['Last reviewed', formatDate(welfare.vulnerabilityReviewedAt)]] as const)
             : []),
           ['Health / medical alert', welfare.medicalAlert ?? 'None recorded'],
-          ...(welfare.exitNote ? ([['Exit note', welfare.exitNote]] as const) : []),
         ]}
       />
 

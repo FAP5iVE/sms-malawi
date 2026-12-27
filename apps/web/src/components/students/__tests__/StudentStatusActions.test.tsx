@@ -1,6 +1,7 @@
 /**
  * StudentStatusActions.test.tsx
- * Student 360 SIS-2.10 (manifest row 6A-2): the profile's "Change status" menu and its dialogs.
+ * Student 360 SIS-2.10 and SIS-4.2 (manifest rows 6A-2, 6A-3): the profile's "Change status" menu, its dialogs and
+ * the "Leave school" button. The Leave school dialog itself is tested in LeaveSchoolDialog.test.tsx.
  */
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { render, screen, fireEvent, waitFor } from '@testing-library/react'
@@ -8,8 +9,17 @@ import { render, screen, fireEvent, waitFor } from '@testing-library/react'
 const mutateAsync = vi.fn()
 let role = 'high_rank'
 let mayEdit = true
+let clearance: unknown
 
-vi.mock('@/hooks/useStudents', () => ({ useChangeStudentStatus: () => ({ mutateAsync, isPending: false }) }))
+vi.mock('@/hooks/useStudents', () => ({
+  useChangeStudentStatus: () => ({ mutateAsync, isPending: false }),
+  useExitClearances: (ids: string[]) => ids.map(() => ({ data: clearance })),
+}))
+vi.mock('@/components/students/LeaveSchoolDialog', () => ({
+  LeaveSchoolDialog: ({ students }: { students: { id: string; name: string }[] }) => (
+    <div data-testid="leave-dialog">{students.map((s) => `${s.id}:${s.name}`).join()}</div>
+  ),
+}))
 vi.mock('@/hooks/useClasses', () => ({
   useClasses: () => ({ data: [{ id: 'c2', name: 'Form 3 B', academicYear: '2026/2027' }] }),
 }))
@@ -39,6 +49,7 @@ describe('Change status', () => {
     mutateAsync.mockReset().mockResolvedValue({ id: 's1' })
     role = 'high_rank'
     mayEdit = true
+    clearance = undefined
   })
 
   it.each([
@@ -82,22 +93,42 @@ describe('Change status', () => {
     expect((await screen.findByRole('alert')).textContent).toBe('This student is already graduated. Allowed now: Active.')
   })
 
-  it('gives a lower_rank user only "Request exit", sent for approval', async () => {
-    role = 'lower_rank'
-    mutateAsync.mockResolvedValue({ message: 'Status change submitted for approval.', pendingActionId: 'p1' })
-    render(<StudentStatusActions student={student} />)
-    expect(screen.queryByRole('button', { name: /change status/i })).toBeNull()
-    fireEvent.click(screen.getByRole('button', { name: 'Request exit' }))
-    fireEvent.click(screen.getByRole('button', { name: 'Request approval' }))
-    expect(screen.getByRole('alert').textContent).toBe('Choose the reason for leaving.')
-    fireEvent.change(screen.getByLabelText('Reason for leaving'), { target: { value: 'TRANSFERRED_OUT' } })
-    fireEvent.click(screen.getByRole('button', { name: 'Request approval' }))
-    await waitFor(() =>
-      expect(mutateAsync).toHaveBeenCalledWith(expect.objectContaining({ status: 'ARCHIVED', exitReason: 'TRANSFERRED_OUT' })),
-    )
+  it('shows what was left open when reactivating', async () => {
+    clearance = {
+      clear: false,
+      fees: { outstanding: '45000.00', openInvoices: 2, unappliedCredit: '0.00' },
+      schol: { activeScholarships: 0, sponsorBalances: '0.00' },
+      library: { activeLoans: [], unpaidFines: 0, unpaidFineAmount: '0.00' },
+    }
+    render(<StudentStatusActions student={{ ...student, status: 'ARCHIVED' }} />)
+    await choose('Reactivate')
+    expect(screen.getByText('Still outstanding')).toBeTruthy()
+    expect(screen.getByText(/in unpaid fees \(2 invoices\)/)).toBeTruthy()
   })
 
-  it('shows nothing to someone who may not edit students', () => {
+  it.each([
+    ['high_rank', 'Leave school'],
+    ['admin', 'Leave school'],
+    ['lower_rank', 'Request exit'],
+  ])('gives %s a "%s" button that opens the dialog for this student', (who, label) => {
+    role = who
+    render(<StudentStatusActions student={student} />)
+    fireEvent.click(screen.getByRole('button', { name: label }))
+    expect(screen.getByTestId('leave-dialog').textContent).toBe('s1:Ada Phiri')
+  })
+
+  it('gives a lower_rank user no status menu', () => {
+    role = 'lower_rank'
+    render(<StudentStatusActions student={student} />)
+    expect(screen.queryByRole('button', { name: /change status/i })).toBeNull()
+  })
+
+  it.each(['GRADUATED', 'ARCHIVED'])('does not offer leaving to a %s student', (status) => {
+    render(<StudentStatusActions student={{ ...student, status }} />)
+    expect(screen.queryByRole('button', { name: 'Leave school' })).toBeNull()
+  })
+
+  it('shows nothing to someone who may not edit or archive students', () => {
     mayEdit = false
     const { container } = render(<StudentStatusActions student={student} />)
     expect(container.textContent).toBe('')

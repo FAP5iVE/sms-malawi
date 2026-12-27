@@ -25,6 +25,8 @@ vi.mock('@/lib/prisma', () => ({
     attendance:   { findMany: vi.fn() },
     borrowing:    { findMany: vi.fn() },
     libraryFine:  { findMany: vi.fn() },
+    // No term dates entered, so the default dates apply. A plain function: the shared setup resets vi.fn mocks.
+    academicTerm: { findUnique: async () => null },
   },
 }))
 

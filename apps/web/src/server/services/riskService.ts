@@ -53,7 +53,7 @@
  *   Thresholds come from the admin settings (RISK_*), not constants.
  *
  * [DEPENDS ON]: gradeService.getPassMarkThreshold, settingsService,
- *   attendanceService.getTermDateRange
+ *   attendanceService.resolveTermDateRange
  */
 
 import 'server-only'
@@ -61,7 +61,7 @@ import { prisma }               from '@/lib/prisma'
 import { fineOutstanding, OPEN_FINE_STATUSES } from '@shared/schemas/finance'
 import { logger }               from '@/lib/logger'
 import { getPassMarkThreshold } from '@/server/services/gradeService'
-import { getTermDateRange }     from '@/server/services/attendanceService'
+import { resolveTermDateRange } from '@/server/services/attendanceService'
 import * as settingsService     from '@/server/services/settingsService'
 import { SETTING_KEYS }         from '@shared/types/settings'
 import { formatMWK }            from '@shared/constants/malawi'
@@ -448,7 +448,7 @@ async function gatherFacts(ids: string[], period: RiskPeriod): Promise<{
   passMarkByStudent: Map<string, number>
 }> {
   const { academicYear, term } = period
-  const { start, end } = getTermDateRange(academicYear, term)
+  const { start, end } = await resolveTermDateRange(academicYear, term)
   const now = new Date()
   const facts = new Map<string, RiskFacts>(ids.map((id) => [id, emptyFacts(id)]))
   const passMarkByStudent = new Map<string, number>()

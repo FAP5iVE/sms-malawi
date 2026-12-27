@@ -375,6 +375,8 @@ export const queryKeys = {
     integrity: () => ['students', 'integrity'] as const,
     /** SIS-2 — the placement ledger of one student. */
     placements: (id: string) => ['students', id, 'placements'] as const,
+    /** SIS-4 — what a student still has outstanding, read before they leave. */
+    exitClearance: (id: string) => ['students', id, 'exit-clearance'] as const,
     /** R15 — student-role self-lookup (GET /students/me, useStudentMe). */
     me: (period?: { academicYear?: string; term?: number }) =>
       (period ? ['students', 'me', period] : ['students', 'me']) as readonly unknown[],

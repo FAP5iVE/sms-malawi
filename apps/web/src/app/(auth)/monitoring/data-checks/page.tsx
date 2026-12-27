@@ -21,6 +21,7 @@ import { useReconcilePlacements, useStudentIntegrityReport } from '@/hooks/useSt
 import type { ApiIntegrityCheck, ApiIntegritySample } from '@shared/types/api'
 
 function statusOf(check: ApiIntegrityCheck): { tone: StatusTone; word: string } {
+  if (check.unavailable) return { tone: 'warning', word: 'Not checked' }
   if (check.count === 0) return { tone: 'success', word: 'Clear' }
   return check.severity === 'high'
     ? { tone: 'danger', word: 'High priority' }
@@ -42,7 +43,7 @@ function CheckRow({ check }: { check: ApiIntegrityCheck }) {
           <p className="font-semibold text-brand-navy">{check.description}</p>
           <p className="mt-1 flex flex-wrap items-center gap-3 text-sm text-muted">
             <span>{check.code}</span>
-            <span>{check.count === 1 ? '1 record' : `${check.count} records`}</span>
+            {!check.unavailable && <span>{check.count === 1 ? '1 record' : `${check.count} records`}</span>}
             <StatusText tone={status.tone}>{status.word}</StatusText>
           </p>
         </div>
@@ -105,13 +106,15 @@ function DataChecks() {
   }
 
   const failing = data.checks.filter((c) => c.count > 0).length
+  const notRun = data.checks.filter((c) => c.unavailable).length
   return (
     <>
       <div className="flex flex-wrap items-center justify-between gap-3">
         <p className="text-sm text-muted" aria-live="polite">
           {failing === 0
-            ? 'No problems found.'
+            ? (notRun === 0 ? 'No problems found.' : 'No problems found in the checks that ran.')
             : `${failing === 1 ? '1 check needs' : `${failing} checks need`} attention.`}{' '}
+          {notRun > 0 && `${notRun === 1 ? '1 check' : `${notRun} checks`} could not run. `}
           Checked {new Date(data.generatedAt).toLocaleString('en-GB')} for {data.academicYear}.
         </p>
         <div className="flex flex-wrap gap-2">

@@ -7,6 +7,8 @@
  *   transaction: status, placement ledger, graduation outcome and audit entry all happen, or none does.
  *   The list, the profile, the edit route and the approvals executor all end here. Admitting a returnee
  *   (SIS-3.5) makes the same change inside its own transaction through changeStatusInTx.
+ *   An exit (SIS-4) carries the clearance snapshot: it must have been acknowledged when something is
+ *   outstanding, and is kept on the closing enrollment row and in the audit entry. A death is never held up.
  */
 import 'server-only'
 
@@ -15,6 +17,10 @@ import { prisma } from '@/lib/prisma'
 import * as auditService from '@/server/services/auditService'
 import * as settingsService from '@/server/services/settingsService'
 import * as enrollmentService from '@/server/services/enrollmentService'
+import * as studentClearanceService from '@/server/services/studentClearanceService'
+import * as studentAccessService from '@/server/services/studentAccessService'
+import { logger } from '@/lib/logger'
+import type { ClearanceSnapshot } from '@shared/types/clearance'
 import { SETTING_KEYS } from '@shared/types/settings'
 import { STUDENT_STATUS_LABELS, type StudentExitInput } from '@shared/schemas/student'
 import { ALLOWED_STATUS_CHANGES } from '@shared/constants/studentLifecycle'
@@ -116,14 +122,56 @@ function assertMayChange(input: StatusChangeInput, from: StudentStatus, form: nu
 export interface StatusChangeResult {
   from: StudentStatus
   to: StudentStatus
+  /** The login could not be disabled or re-enabled; the profile shows it and an admin can re-sync. */
+  loginSyncFailed?: boolean
+}
+
+const needsAcknowledgement = (exit: StudentExitInput, clearance: ClearanceSnapshot | null) =>
+  exit.exitReason !== 'DECEASED' && clearance !== null && !clearance.clear && exit.clearanceAck !== true
+
+/** The clearance an exit is decided on. For a death it may be missing: a failed read never holds it up (D-08). */
+async function clearanceForExit(studentId: string, exit: StudentExitInput): Promise<ClearanceSnapshot | null> {
+  try {
+    return await studentClearanceService.compute(studentId)
+  } catch (err) {
+    if (exit.exitReason !== 'DECEASED' || (err as { status?: number }).status === 404) throw err
+    logger.error({ err, studentId }, '[lifecycleService] clearance could not be read; the exit goes ahead')
+    return null
+  }
+}
+
+/** Refuses, with the snapshot, when something is outstanding and the person has not confirmed they saw it. */
+function assertAcknowledged(exit: StudentExitInput, clearance: ClearanceSnapshot | null): void {
+  if (!needsAcknowledgement(exit, clearance)) return
+  throw fail(409, `This student still has outstanding items: ${clearance!.holds.join('; ')}. Confirm you have seen them.`, {
+    code: 'CLEARANCE_ACK_REQUIRED',
+    clearance,
+  })
+}
+
+/** For a request that waits for approval: the requester sees and confirms the outstanding items now. */
+export async function checkExitClearance(studentId: string, exit: StudentExitInput): Promise<ClearanceSnapshot | null> {
+  const clearance = await clearanceForExit(studentId, exit)
+  assertAcknowledged(exit, clearance)
+  return clearance
 }
 
 export async function changeStatus(input: StatusChangeInput): Promise<StatusChangeResult> {
-  return prisma.$transaction((tx) => changeStatusInTx(tx, input), { timeout: 15_000 })
+  // Read before the transaction: a failed read inside it would abort the whole change.
+  const clearance = input.to === 'ARCHIVED' && input.exit ? await clearanceForExit(input.studentId, input.exit) : null
+  const result = await prisma.$transaction((tx) => changeStatusInTx(tx, input, clearance), { timeout: 15_000 })
+  // D-09: after the commit, access is taken away on an exit and given back on a return.
+  if (result.to !== 'ARCHIVED' && result.from !== 'ARCHIVED') return result
+  const login = await studentAccessService.syncLogin(input.studentId, input.actor)
+  return login.ok ? result : { ...result, loginSyncFailed: true }
 }
 
-/** The same change inside a transaction the caller already holds. */
-export async function changeStatusInTx(tx: Tx, input: StatusChangeInput): Promise<StatusChangeResult> {
+/** The same change inside a transaction the caller already holds. An exit must go through changeStatus. */
+export async function changeStatusInTx(
+  tx: Tx,
+  input: StatusChangeInput,
+  clearance: ClearanceSnapshot | null = null,
+): Promise<StatusChangeResult> {
   const { studentId, to, actor, exit } = input
 
   const student = await tx.student.findUnique({
@@ -135,6 +183,7 @@ export async function changeStatusInTx(tx: Tx, input: StatusChangeInput): Promis
   const from = student.status
   const form = student.class?.form ?? null
   assertMayChange(input, from, form)
+  if (to === 'ARCHIVED' && exit) assertAcknowledged(exit, clearance)
 
   // Where the student goes when they become active again.
   let classId = student.classId
@@ -179,6 +228,7 @@ export async function changeStatusInTx(tx: Tx, input: StatusChangeInput): Promis
       endDate:    enrollmentService.dateOnly(exit.exitDate),
       exitReason: exit.exitReason,
       exitNote:   exit.exitNote?.trim() || null,
+      ...(clearance ? { exitSnapshot: clearance as unknown as Prisma.InputJsonValue } : {}),
     })
   } else if (to === 'GRADUATED') {
     await close({ reason: 'GRADUATED' })
@@ -214,6 +264,9 @@ export async function changeStatusInTx(tx: Tx, input: StatusChangeInput): Promis
         registrationNo: student.registrationNo,
         ...(reason ? { reason } : {}),
         ...(input.applicationId ? { applicationId: input.applicationId } : {}),
+        ...(to === 'ARCHIVED' && clearance
+          ? { clearance, clearanceAcknowledged: !clearance.clear && exit?.clearanceAck === true }
+          : {}),
       },
     },
   }, tx)

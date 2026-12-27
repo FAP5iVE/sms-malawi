@@ -71,7 +71,7 @@ const isHcModule = (target: string) => HC_PUBLIC.some((dir) => target === dir ||
 /** Student 360's new services (its Part 4 §1). */
 const SIS_MODULES = new Set([
   'enrollmentService', 'lifecycleService', 'studentClearanceService', 'studentTimelineService', 'student360Service',
-  'studentDuplicateService',
+  'studentDuplicateService', 'studentAccessService',
   'resultPublication', 'studentIntegrityService', 'studentCaseService', 'retentionReportService',
 ])
 const moduleName = (p: string) => path.posix.basename(p).replace(/\.tsx?$/, '')
@@ -102,7 +102,11 @@ export type SeamId = (typeof SEAM_IDS)[number]
 export interface PlacedSeam { id: SeamId; file: string }
 
 /** Add one entry in the same change that writes the `// HC-SEAM:<id>` line. None exist until HC-1. */
-export const PLACED_SEAMS: readonly PlacedSeam[] = []
+export const PLACED_SEAMS: readonly PlacedSeam[] = [
+  { id: 'att-range', file: `${WEB}/server/services/attendanceService.ts` },
+  { id: 'att-upsert', file: `${WEB}/server/services/attendanceService.ts` },
+  { id: 'ui-att', file: `${WEB}/components/classes/AttendanceSheet.tsx` },
+]
 
 const SEAM_MARKER = /HC-SEAM:([a-z][a-z-]*)/g
 

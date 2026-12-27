@@ -15,7 +15,8 @@ const report = await runIntegrityReport()
 
 console.log(`Student integrity report, ${report.generatedAt}, academic year ${report.academicYear}`)
 for (const check of report.checks) {
-  console.log(`${check.code}  ${check.severity.padEnd(6)}  ${String(check.count).padStart(5)}  ${check.description}`)
+  const count = check.unavailable ? '  n/a' : String(check.count).padStart(5)
+  console.log(`${check.code}  ${check.severity.padEnd(6)}  ${count}  ${check.description}`)
   for (const sample of check.samples) console.log(`         ${sample.entity} ${sample.id}`)
 }
 

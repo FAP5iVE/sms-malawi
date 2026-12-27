@@ -24,6 +24,7 @@
  * [DEPENDS ON]: none
  */
 import { z } from 'zod'
+import { checkCorrectionReason, correctionReasonFields } from './history'
 import {
   MALAWI_SUBJECTS,
   ADMISSION_TYPES,
@@ -115,6 +116,8 @@ export const StudentExitSchema = z.object({
     .regex(/^\d{4}-\d{2}-\d{2}$/, 'Use the format YYYY-MM-DD')
     .refine((v) => new Date(`${v}T00:00:00Z`).getTime() <= Date.now() + 24 * 60 * 60 * 1000, 'Exit date cannot be in the future'),
   exitNote: z.string().trim().max(500).optional(),
+  /** The person confirmed they saw what is still outstanding (SIS-4). Not needed when nothing is, or for a death. */
+  clearanceAck: z.boolean().optional(),
 })
 export type StudentExitInput = z.infer<typeof StudentExitSchema>
 
@@ -496,10 +499,13 @@ export const AttendanceEntrySchema = z.object({
   status: AttendanceStatusSchema,
 })
 
-export const MarkAttendanceSchema = z.object({
-  date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Use YYYY-MM-DD format'),
-  entries: z.array(AttendanceEntrySchema).min(1, 'At least one attendance entry is required'),
-})
+export const MarkAttendanceSchema = z
+  .object({
+    date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Use YYYY-MM-DD format'),
+    entries: z.array(AttendanceEntrySchema).min(1, 'At least one attendance entry is required'),
+    ...correctionReasonFields, // HC-1.2: why a past day's mark is being changed
+  })
+  .superRefine(checkCorrectionReason)
 
 // ─── INFERRED TYPES ──────────────────────────────────────
 export type CreateStudentInput = z.infer<typeof CreateStudentSchema>

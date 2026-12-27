@@ -44,7 +44,7 @@ vi.mock('@/lib/verifyAuth', () => ({
 }))
 vi.mock('firebase-admin', () => ({ auth: () => ({}) }))
 vi.mock('@/server/services/algoliaService', () => ({
-  indexStudent: vi.fn(), updateStudent: vi.fn(), deleteStudent: vi.fn(),
+  indexStudent: vi.fn(), updateStudent: vi.fn(), deleteStudent: vi.fn(), updateUserAccount: vi.fn(),
 }))
 vi.mock('@/server/services/guardian/guardianDirectorySync', () => ({ syncAfterWrite: vi.fn(async () => {}) }))
 vi.mock('@/server/services/manebRegistrationService', () => ({ registrationSummaryForStudent: vi.fn(async () => null) }))

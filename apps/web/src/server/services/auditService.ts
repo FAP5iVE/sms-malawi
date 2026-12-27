@@ -83,6 +83,8 @@ export const ACTION_SEVERITY: Readonly<Record<string, Severity>> = {
   'student.exit_recorded':        SEVERITY.MEDIUM,
   'student.archive':              SEVERITY.HIGH,
   'student.status_changed':       SEVERITY.HIGH,
+  'student.auth_sync_failed':     SEVERITY.HIGH,     // the login no longer matches the record (SIS-4.4)
+  'student.auth_synced':          SEVERITY.MEDIUM,
   'student.class_changed':        SEVERITY.MEDIUM,
   'student.placements_reconciled':SEVERITY.MEDIUM,
   'student.promoted':             SEVERITY.HIGH,
@@ -311,6 +313,9 @@ export const ACTION_SEVERITY: Readonly<Record<string, Severity>> = {
   'report.pdf_generated':         SEVERITY.LOW,
   'report.xlsx_exported':         SEVERITY.LOW,
   'report.transcript_generated':  SEVERITY.MEDIUM,
+
+  // ===== HC =====
+  'academic_terms.updated':       SEVERITY.MEDIUM,
 }
 
 function resolveSeverity(action: string): Severity {

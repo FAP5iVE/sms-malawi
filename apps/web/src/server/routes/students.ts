@@ -27,6 +27,9 @@ import { convertApplication, sendDuplicateAware } from '@/server/lib/admissionRo
 import { describeMatch } from '@/server/services/studentDuplicateService'
 import type { ApiDuplicateMatch } from '@shared/types/api'
 import * as studentService             from '@/server/services/studentService'
+import * as studentClearanceService    from '@/server/services/studentClearanceService'
+import * as lifecycleService           from '@/server/services/lifecycleService'
+import * as studentAccessService       from '@/server/services/studentAccessService'
 import * as riskService                from '@/server/services/riskService'
 import * as classService               from '@/server/services/classService'
 import * as pendingActionService       from '@/server/services/pendingActionService'
@@ -98,6 +101,17 @@ function maskFigures<T extends { feeBalance?: number; currentBorrowings?: number
   if (!hasPermission(user.role, 'student.viewFeeStatus', superUser)) delete masked.feeBalance
   if (!hasPermission(user.role, 'student.viewLibraryStatus', superUser)) delete masked.currentBorrowings
   return masked
+}
+
+/** The snapshot goes with the refusal, so the screen can show what has to be confirmed. */
+function exitRefusalFields(err: unknown): Record<string, unknown> {
+  const { code, clearance } = err as { code?: unknown; clearance?: unknown }
+  return code === 'CLEARANCE_ACK_REQUIRED' ? { code, clearance } : {}
+}
+
+/** Tells the approver what the requester confirmed. */
+function outstandingNote(clearance: { holds: string[] } | null): string {
+  return clearance && clearance.holds.length > 0 ? ` — outstanding: ${clearance.holds.join('; ')}` : ''
 }
 
 // ─────────────────────────────────────────────────────────
@@ -353,7 +367,59 @@ studentsRouter.get(
       return
     }
 
-    res.json(maskFigures(req.user!, detail))
+    // Why an archived student left, and what was outstanding. Staff only; each part needs its permission.
+    const exitRecord = detail.status === 'ARCHIVED' && user && user.role !== 'student'
+      ? await studentClearanceService.exitRecord(id, {
+          seesFees:    hasPermission(user.role, 'student.viewFeeStatus', user.superUser === true),
+          seesLibrary: hasPermission(user.role, 'student.viewLibraryStatus', user.superUser === true),
+          seesNote:    hasPermission(user.role, 'student.viewWelfare', user.superUser === true),
+        })
+      : null
+
+    // Those who can record an exit are told when the login did not follow it (SIS-4.4).
+    const loginSyncFailed = user && hasPermission(user.role, 'student.softDelete', user.superUser === true)
+      ? await studentAccessService.loginNeedsAttention(id)
+      : false
+
+    res.json({
+      ...maskFigures(req.user!, detail),
+      ...(exitRecord ? { exitRecord } : {}),
+      ...(loginSyncFailed ? { loginSyncFailed } : {}),
+    })
+  }
+)
+
+// GET /students/:id/exit-clearance (SIS-4.1): what is still open, read live, for whoever can record an exit.
+studentsRouter.get(
+  '/:id/exit-clearance',
+  requirePermission('student.softDelete'),
+  async (req: Request, res: Response) => {
+    try {
+      res.json(await studentClearanceService.compute(String(req.params['id'] ?? '')))
+    } catch (err) {
+      return sendError(res, err, { tags: { module: 'students', route: 'exit-clearance' } })
+    }
+  }
+)
+
+// POST /students/:id/auth-resync (SIS-4.4): sets the login to what the current status implies. Admin only.
+studentsRouter.post(
+  '/:id/auth-resync',
+  requirePermission('student.edit'),
+  requireRole(['admin']),
+  async (req: Request, res: Response) => {
+    try {
+      const login = await studentAccessService.syncLogin(
+        String(req.params['id'] ?? ''), { uid: req.user!.uid, role: req.user!.role },
+      )
+      if (!login.ok) {
+        res.status(502).json({ error: 'The login could not be updated. Try again in a few minutes.' })
+        return
+      }
+      res.json({ hasLogin: login.hasLogin, disabled: login.disabled })
+    } catch (err) {
+      return sendError(res, err, { tags: { module: 'students', route: 'auth-resync' } })
+    }
   }
 )
 
@@ -621,26 +687,32 @@ studentsRouter.delete(
       return
     }
 
-    if (user.role === 'lower_rank') {
-      const pendingAction = await pendingActionService.create({
-        entityType:     'Student',
-        entityId:       id,
-        action:         'student.softDelete',
-        description:    `Archive student record ${id}`,
-        requestedByUid: user.uid,
-        requestedByRole:user.role,
-        targetState:    { action: 'archive', ...exit.data },
-      })
+    try {
+      if (user.role === 'lower_rank') {
+        const clearance = await lifecycleService.checkExitClearance(id, exit.data)
+        const label = await studentService.describeStudent(id)
+        const pendingAction = await pendingActionService.create({
+          entityType:     'Student',
+          entityId:       id,
+          action:         'student.softDelete',
+          description:    `Archive student record ${label ?? id}${outstandingNote(clearance)}`,
+          requestedByUid: user.uid,
+          requestedByRole:user.role,
+          targetState:    { action: 'archive', ...exit.data },
+        })
 
-      res.status(202).json({
-        message:         'Student archival submitted for approval.',
-        pendingActionId: pendingAction.id,
-      })
-      return
+        res.status(202).json({
+          message:         'Student archival submitted for approval.',
+          pendingActionId: pendingAction.id,
+        })
+        return
+      }
+
+      const { loginSyncFailed } = await studentService.softDelete(id, user.uid, user.role, exit.data)
+      res.json({ ok: true, archived: id, ...(loginSyncFailed ? { loginSyncFailed } : {}) })
+    } catch (err) {
+      return sendError(res, err, { tags: { module: 'students', route: 'archive' }, extraFields: exitRefusalFields(err) })
     }
-
-    await studentService.softDelete(id, user.uid, user.role, exit.data)
-    res.json({ ok: true, archived: id })
   }
 )
 
@@ -697,11 +769,19 @@ studentsRouter.patch(
         res.status(404).json({ error: 'Student not found.' })
         return
       }
+      let outstanding = ''
+      if (exit) {
+        try {
+          outstanding = outstandingNote(await lifecycleService.checkExitClearance(id, exit))
+        } catch (err) {
+          return sendError(res, err, { tags: { module: 'students', route: 'status' }, extraFields: exitRefusalFields(err) })
+        }
+      }
       const pendingAction = await pendingActionService.create({
         entityType:      'Student',
         entityId:        id,
         action:          'student.statusChange',
-        description:     `Change the status of ${label} to ${STUDENT_STATUS_LABELS[status]}`,
+        description:     `Change the status of ${label} to ${STUDENT_STATUS_LABELS[status]}${outstanding}`,
         requestedByUid:  user.uid,
         requestedByRole: user.role,
         targetState:     { status, ...(exit ?? {}), ...note.data },
@@ -718,7 +798,10 @@ studentsRouter.patch(
     } catch (err) {
       // A refused transition says which states are allowed, so the screen can offer them.
       const allowed = (err as { allowed?: unknown }).allowed
-      return sendError(res, err, { tags: { module: 'students', route: 'status' }, ...(allowed ? { extraFields: { allowed } } : {}) })
+      return sendError(res, err, {
+        tags: { module: 'students', route: 'status' },
+        extraFields: { ...(allowed ? { allowed } : {}), ...exitRefusalFields(err) },
+      })
     }
   }
 )

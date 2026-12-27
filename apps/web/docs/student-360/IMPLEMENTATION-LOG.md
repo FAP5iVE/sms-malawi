@@ -260,3 +260,47 @@ SELECT "convertedStudentId", count(*) FROM applications
 SELECT a.id, a."convertedStudentId" FROM applications a LEFT JOIN students s ON s.id = a."convertedStudentId"
  WHERE a."convertedStudentId" IS NOT NULL AND s.id IS NULL;
 ```
+
+## 2026-12-27: SIS-4 exit, clearance, access
+
+Built on SIS-3 (itself on the SIS-2 branch), with HC-1.1 and HC-1.2 merged in. No migration.
+
+### Tasks
+| Task | Outcome |
+|---|---|
+| 4.1 | `studentClearanceService` and `GET /students/:id/exit-clearance`: unpaid fees, unused credit, scholarships, sponsor balances, library loans and fines. |
+| 4.2 | One "Leave school" dialog for the list (one or many) and the profile, with the clearance read live, one confirmation when something is outstanding (none for a death), "Request approval" for a clerk, and refused students listed by name. Archived profiles show an Exit record. |
+| 4.3 | The clearance is saved on the closing placement row and in the audit entry, in the exit's transaction. |
+| 4.4 | The login is disabled and signed out on exit and re-enabled on return. A failure keeps the exit, is audited, shows a warning on the profile and can be re-synced by an admin. IC-11 lists archived students whose login works. |
+
+### Choices made where the plan was silent or differs
+- **Differs:** IC-11 runs with the other data checks. It has no separate "Run logins check" button (Part 5 §4.9).
+  If Firebase cannot be asked it shows "Not checked". The owner left the choice to the author (2026-12-27): kept,
+  because it asks Firebase 100 accounts at a time and runs without anyone having to remember it.
+- A death is recorded even when the clearance cannot be read.
+- Sponsor balances are shown but do not count as outstanding: the student does not owe them.
+- A staff account linked to a student by mistake is never switched off; the profile shows the warning.
+- User management now refuses to enable the login of an archived student.
+- The warning also shows for an archived login that is on although no sync failed, so IC-11 always has a button.
+- Bulk exits are sent one at a time.
+
+### Review
+No separate reviewer: the owner asked for the author to check the work. Found and fixed in that pass: names lost
+for students selected on another page, user management able to switch a left student's login back on, no Re-sync
+for a login no sync had touched, "Not recorded" shown to staff who may not see the clearance, two missing module
+links, and an earlier reading shown while a new one loaded.
+
+### Added after review with the owner (2026-12-27)
+An approver first saw a clerk's outstanding items only as text in the request, fixed at the time it was made. The
+approval details and the approve step (one or several) now show what is outstanding now, and say when approval
+will be refused because the requester never confirmed it.
+
+### Known limits
+- If the clerk confirmed, items that appear before approval are recorded without a new confirmation.
+
+### Verification
+- Unit: 4,264 pass, 21 fail, the same number as without the SIS-4 screens, all in files this phase does not touch.
+- Integration, on a local Postgres stand-in: the student files pass (82 tests). The whole suite has 50 failures,
+  none new against the earlier baseline.
+- `typecheck` and `next build` (without migrations) pass. `hills:contrast` passes; `hills:ratchets` fails as before.
+- Not run: any screen in a browser, anything against Neon, Firebase or production.

@@ -48,6 +48,14 @@ export function formatDate(value: string | Date | null | undefined): string {
   return d.toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' })
 }
 
+/** The dates an attendance summary counted (HC-1.1), or null when unknown. UTC, so the day never shifts. */
+export function formatCountedRange(start: string | undefined, end: string | undefined): string | null {
+  if (!start || !end) return null
+  const day = (iso: string) =>
+    new Date(`${iso}T00:00:00.000Z`).toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric', timeZone: 'UTC' })
+  return `Counted from ${day(start)} to ${day(end)}`
+}
+
 export function formatScore(value: number | null | undefined): string {
   if (value === null || value === undefined || !Number.isFinite(value)) return NA
   return String(Number(value.toFixed(1)))

@@ -35,6 +35,9 @@ import { notInClassOn } from '@/server/services/enrollmentService'
 import { ACADEMIC_TERMS, parseAcademicYear } from '@shared/constants/malawi'
 import type { AttendanceEntryInput } from '@shared/schemas/student'
 import type { UserRole } from '@shared/types/roles'
+import { findTermRange } from '@/server/services/history/academicTerms' // HC-SEAM:att-range
+import { recordMarks } from '@/server/services/history/attendanceCorrections' // HC-SEAM:att-upsert
+import type { CorrectionReason } from '@shared/schemas/history'
 
 /** Truncates a YYYY-MM-DD string to a midnight-UTC Date — attendance is
  *  day-granularity, matching the Attendance.date column's convention. */
@@ -44,10 +47,11 @@ function toDateOnly(dateStr: string): Date {
 
 // ─────────────────────────────────────────────────────────
 //  MARK ATTENDANCE
-//  One or many students, one class, one day. Each entry is upserted
-//  independently — re-marking the same student/class/day updates the
-//  existing row (matching the old Firestore setDoc({merge: true}) UX)
-//  rather than erroring on the unique constraint.
+//  One or many students, one class, one day. Re-marking the same
+//  student/class/day updates the existing row (matching the old Firestore
+//  setDoc({merge: true}) UX) rather than erroring on the unique constraint.
+//  The rows are written by history/attendanceCorrections.ts, which keeps
+//  each changed mark and asks for a reason on a past day (HC-1.2).
 // ─────────────────────────────────────────────────────────
 
 /** The register holds students who were not in the class on that date. Nothing was written. */
@@ -64,7 +68,8 @@ export async function markAttendance(
   date:      string,
   entries:   AttendanceEntryInput[],
   markedBy:  string,
-  actorRole: UserRole
+  actorRole: UserRole,
+  reason?:   CorrectionReason
 ): Promise<void> {
   const day = toDateOnly(date)
 
@@ -74,30 +79,7 @@ export async function markAttendance(
   const offenders = await notInClassOn(classId, day, submitted)
   if (offenders.length > 0) throw new RosterChangedError(offenders)
 
-  await prisma.$transaction(
-    entries.map((entry) =>
-      prisma.attendance.upsert({
-        where: {
-          studentId_classId_date: {
-            studentId: entry.studentId,
-            classId,
-            date: day,
-          },
-        },
-        create: {
-          studentId: entry.studentId,
-          classId,
-          date:      day,
-          status:    entry.status,
-          markedBy,
-        },
-        update: {
-          status:   entry.status,
-          markedBy,
-        },
-      })
-    )
-  )
+  await recordMarks(classId, date, entries, markedBy, reason) // HC-SEAM:att-upsert
 
   await auditService.log({
     action:     'attendance.marked',
@@ -151,6 +133,17 @@ export interface TermAttendanceSummary {
   daysAbsent:  number
   daysLate:    number
   totalDays:   number
+  /** First and last day counted, "YYYY-MM-DD". */
+  periodStart: string
+  periodEnd:   string
+}
+
+/** The days that make up a term: the dates the school entered for that year (HC-1.1), else the default dates.
+ *  Every attendance count goes through here, so two screens never count different days for the same term.
+ *  getTermDateRange() supplies the defaults and rejects a year or term that does not exist. */
+export async function resolveTermDateRange(academicYear: string, term: number): Promise<{ start: Date; end: Date }> {
+  const defaults = getTermDateRange(academicYear, term)
+  return (await findTermRange(academicYear, term)) ?? defaults // HC-SEAM:att-range
 }
 
 /** Resolves an academicYear ("2025/2026") + term (1|2|3) to a real
@@ -207,7 +200,7 @@ export async function getAttendanceSummaryForTerm(
   academicYear: string,
   term:         number,
 ): Promise<TermAttendanceSummary> {
-  const { start, end } = getTermDateRange(academicYear, term)
+  const { start, end } = await resolveTermDateRange(academicYear, term)
 
   // SIS-1.6: a day counts once. A class change on the day leaves one row per
   // class; the strongest evidence of attending wins (present, then late, then
@@ -233,5 +226,7 @@ export async function getAttendanceSummaryForTerm(
     daysAbsent,
     daysLate,
     totalDays: daysPresent + daysAbsent + daysLate,
+    periodStart: start.toISOString().slice(0, 10),
+    periodEnd: end.toISOString().slice(0, 10),
   }
 }

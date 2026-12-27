@@ -8,9 +8,9 @@ Every server entry point, extracted from source by `test/security/endpointInvent
 
 | Measure | Count |
 |---|---:|
-| Express endpoints (mounted under `/api`) | 869 |
-| — mutations (non-GET) | 428 |
-| — with a role/permission gate | 779 (397 mutations) |
+| Express endpoints (mounted under `/api`) | 875 |
+| — mutations (non-GET) | 430 |
+| — with a role/permission gate | 785 (399 mutations) |
 | — signed-in only, with a declared policy | 65 |
 | — public (no identity) | 25 |
 | — declared `cron-or-admin` | 1 |
@@ -829,6 +829,15 @@ Columns: **Client IDs** = path params plus `body` / `query` when the handler rea
 |  | GET | `/api/health` | `requireRole([admin])` |  | — |
 |  | GET | `/api/health/ping` | **none (public)** | public-site | — |
 
+### history
+
+| M | Method | Path | Access | Declared policy | Client IDs |
+|:-:|---|---|---|---|---|
+|  | GET | `/api/attendance/corrections` | `requireAnyPermission([class.markAttendance, student.viewAttendance])` |  | query |
+|  | GET | `/api/settings/academic-terms` | `requireRole([admin, high_rank])` |  | query |
+| ● | PUT | `/api/settings/academic-terms` | `requireRole([admin, high_rank])` |  | body, query |
+|  | GET | `/api/students/:studentId/attendance-corrections` | `requireAnyPermission([class.markAttendance, student.viewAttendance])` |  | :studentId, query |
+
 ### holidays
 
 | M | Method | Path | Access | Declared policy | Client IDs |
@@ -1369,6 +1378,8 @@ Columns: **Client IDs** = path params plus `body` / `query` when the handler rea
 | ● | DELETE | `/api/students/:id` | `requirePermission(student.softDelete)` |  | :id, body |
 |  | GET | `/api/students/:id` | `requireAnyPermission([student.view, student.viewOwn])` |  | :id |
 | ● | PATCH | `/api/students/:id` | `requirePermission(student.edit)` |  | :id, body |
+| ● | POST | `/api/students/:id/auth-resync` | `requirePermission(student.edit)` + `requireRole([admin])` |  | :id |
+|  | GET | `/api/students/:id/exit-clearance` | `requirePermission(student.softDelete)` |  | :id |
 |  | GET | `/api/students/:id/fee-gate` | `requireAnyPermission([student.viewFeeStatus, student.viewOwn])` |  | :id, query |
 |  | GET | `/api/students/:id/guardians` | `requirePermission(student.view)` |  | :id |
 | ● | POST | `/api/students/:id/guardians` | `requirePermission(student.edit)` |  | :id, body |

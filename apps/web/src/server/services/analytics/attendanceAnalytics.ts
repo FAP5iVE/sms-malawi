@@ -16,7 +16,7 @@ import type {
   ApiAttendanceReport,
   ApiChronicAbsentee,
 } from '@shared/types/reporting-attendance'
-import { getTermDateRange } from '@/server/services/attendanceService'
+import { resolveTermDateRange } from '@/server/services/attendanceService'
 import { getTeacherSubjectAssignments } from '@/server/services/classService'
 import {
   CHRONIC_ABSENCE_PCT, CHRONIC_MIN_DAYS, aggregateWeekdays, aggregateWeeks, attendanceRate, findChronic,
@@ -59,7 +59,7 @@ async function termRate(
   term: number,
   classIds: string[] | null,
 ): Promise<number | null> {
-  const { start, end } = getTermDateRange(academicYear, term)
+  const { start, end } = await resolveTermDateRange(academicYear, term)
   const grouped = await prisma.attendance.groupBy({
     by: ['status'],
     where: { date: { gte: start, lte: end }, ...(classIds ? { classId: { in: classIds } } : {}) },
@@ -74,7 +74,7 @@ export async function getAttendanceReport(
   term: number,
   scope: AttendanceScope,
 ): Promise<ApiAttendanceReport> {
-  const { start, end } = getTermDateRange(academicYear, term)
+  const { start, end } = await resolveTermDateRange(academicYear, term)
   const prev = previousPeriod(academicYear, term)
   const classIds = await scopedClassIds(scope, academicYear)
   const inScope = classIds ? { classId: { in: classIds } } : {}
@@ -179,8 +179,8 @@ export async function getAttendanceReport(
 }
 
 /** Classes whose register has gone quiet while the term is in progress. */
-function staleClasses(report: ApiAttendanceReport, now: Date): ApiAttendanceClassRow[] {
-  const { start, end } = getTermDateRange(report.academicYear, report.term)
+async function staleClasses(report: ApiAttendanceReport, now: Date): Promise<ApiAttendanceClassRow[]> {
+  const { start, end } = await resolveTermDateRange(report.academicYear, report.term)
   if (now < start || now > end) return []
   const cutoff = now.getTime() - STALE_MARKING_DAYS * DAY_MS
   // A class that has never been marked is only "stale" once the term is old enough.
@@ -198,7 +198,7 @@ export async function getAttendanceOverview(
   const r = await getAttendanceReport(academicYear, term, scope)
   const now = new Date()
   const low = r.byClass.filter((c) => c.attendanceRate !== null && c.attendanceRate < THRESHOLDS.attendanceRate.critical)
-  const stale = staleClasses(r, now)
+  const stale = await staleClasses(r, now)
 
   const kpis = [
     thresholdKpi('attendanceRate', {
@@ -263,7 +263,7 @@ export async function getAttendanceAttention(
 ): Promise<AttentionItem[]> {
   const r = await getAttendanceReport(academicYear, term, scope)
   const low = r.byClass.filter((c) => c.attendanceRate !== null && c.attendanceRate < THRESHOLDS.attendanceRate.critical)
-  const stale = staleClasses(r, new Date())
+  const stale = await staleClasses(r, new Date())
   const items: AttentionItem[] = [
     { key: 'classes-low-attendance', severity: 'critical', label: 'Classes below 85% attendance', count: low.length, href: '/reports?tab=attendance' },
     { key: 'chronic-absentees', severity: 'watch', label: 'Chronic absentees', count: r.chronic.length, href: '/reports?tab=attendance' },
