@@ -1,6 +1,9 @@
 'use client'
 
 /**
+ * [CHANGE TYPE]: TARGETED EDIT (Historical Continuity HC-1.5): a special need is ended, not removed. "End this
+ *   need" asks for a reason, and "Past needs" lists what has ended.
+ *
  * [CHANGE TYPE]: TARGETED EDIT (2026-11-04): "Support needs" is "Special needs" everywhere
  *   the user reads it (the stored enum/table names are unchanged); the medical alert,
  *   exit note and each special need are plain rows on the profile surface instead of
@@ -20,15 +23,15 @@
 
 import { FactList } from '@/components/students/FactList'
 import { useState, type FormEvent } from 'react'
-import { ShieldAlert, Pencil, Plus, Trash2, Loader2 } from 'lucide-react'
+import { ShieldAlert, Pencil, Plus, Loader2 } from 'lucide-react'
 import { Modal } from '@/components/shared/Modal'
-import ConfirmDialog from '@/components/shared/ConfirmDialog'
+import { EndSupportNeedDialog } from '@/components/history/EndSupportNeedDialog'
+import { PastSupportNeeds } from '@/components/history/PastSupportNeeds'
 import {
   useStudentWelfare,
   useUpdateWelfare,
   useAddSupportNeed,
   useUpdateSupportNeed,
-  useDeleteSupportNeed,
 } from '@/hooks/useStudents'
 import { UpdateWelfareSchema, SupportNeedInputSchema } from '@shared/schemas/student'
 import {
@@ -57,7 +60,6 @@ export function WelfareCard({ studentId, canEdit }: { studentId: string; canEdit
   const updateWelfare = useUpdateWelfare(studentId)
   const addNeed = useAddSupportNeed(studentId)
   const updateNeed = useUpdateSupportNeed(studentId)
-  const deleteNeed = useDeleteSupportNeed(studentId)
 
   // ── Welfare modal state ────────────────────────────────────────────────────
   const [editingWelfare, setEditingWelfare] = useState(false)
@@ -74,7 +76,7 @@ export function WelfareCard({ studentId, canEdit }: { studentId: string; canEdit
   const [device, setDevice] = useState('')
   const [identifiedAt, setIdentifiedAt] = useState('')
   const [needError, setNeedError] = useState<string | null>(null)
-  const [needDeleting, setNeedDeleting] = useState<ApiSupportNeed | null>(null)
+  const [needEnding, setNeedEnding] = useState<ApiSupportNeed | null>(null)
 
   function openWelfare() {
     if (!welfare) return
@@ -195,25 +197,31 @@ export function WelfareCard({ studentId, canEdit }: { studentId: string; canEdit
             {welfare.supportNeeds.map((n) => (
               <div key={n.id} className="py-2.5 first:pt-0 last:pb-0 flex items-start justify-between gap-2">
                 <div className="min-w-0 text-sm">
-                  <p className="font-semibold text-body">{SUPPORT_NEED_LABELS[n.type]}</p>
+                  <p id={`need-${n.id}`} className="font-semibold text-body">{SUPPORT_NEED_LABELS[n.type]}</p>
                   {n.accommodation && <p className="text-xs text-muted">Accommodation: {n.accommodation}</p>}
                   {n.assistiveDevice && <p className="text-xs text-muted">Device: {n.assistiveDevice}</p>}
                   {n.identifiedAt && <p className="text-xs text-muted">Identified {formatDate(n.identifiedAt)}</p>}
+                  {canEdit && (
+                    <button
+                      type="button"
+                      onClick={() => setNeedEnding(n)}
+                      aria-describedby={`need-${n.id}`}
+                      className="min-h-11 text-sm font-heading font-semibold text-tone-teal underline"
+                    >
+                      End this need
+                    </button>
+                  )}
                 </div>
                 {canEdit && (
-                  <div className="flex gap-1 shrink-0">
-                    <button type="button" onClick={() => openNeed(n)} aria-label="Edit special need" className="grid h-11 w-11 place-items-center rounded-xl hover:bg-page text-muted">
-                      <Pencil className="w-3.5 h-3.5" />
-                    </button>
-                    <button type="button" onClick={() => setNeedDeleting(n)} aria-label="Remove special need" className="grid h-11 w-11 place-items-center rounded-xl hover:bg-page text-tone-coral">
-                      <Trash2 className="w-3.5 h-3.5" />
-                    </button>
-                  </div>
+                  <button type="button" onClick={() => openNeed(n)} aria-label="Edit special need" className="grid h-11 w-11 shrink-0 place-items-center rounded-xl hover:bg-page text-muted">
+                    <Pencil className="w-3.5 h-3.5" />
+                  </button>
                 )}
               </div>
             ))}
           </div>
         )}
+        <PastSupportNeeds studentId={studentId} />
       </div>
 
       {editingWelfare && (
@@ -302,19 +310,7 @@ export function WelfareCard({ studentId, canEdit }: { studentId: string; canEdit
         </Modal>
       )}
 
-      <ConfirmDialog
-        open={needDeleting !== null}
-        title="Remove special need?"
-        description={needDeleting ? `${SUPPORT_NEED_LABELS[needDeleting.type]} will be removed from this student's record.` : ''}
-        confirmLabel="Remove"
-        destructive
-        confirming={deleteNeed.isPending}
-        onConfirm={() => {
-          if (!needDeleting) return
-          deleteNeed.mutate(needDeleting.id, { onSuccess: () => setNeedDeleting(null), onError: () => setNeedDeleting(null) })
-        }}
-        onCancel={() => setNeedDeleting(null)}
-      />
+      {needEnding && <EndSupportNeedDialog studentId={studentId} need={needEnding} onClose={() => setNeedEnding(null)} />}
     </div>
   )
 }

@@ -10,7 +10,10 @@ import type { HistoryDb } from '@/server/services/history/contracts'
 
 const db = (attendanceDays: string[], enteredYears: string[]) => ({
   attendance: { groupBy: vi.fn(async () => attendanceDays.map((d) => ({ date: new Date(`${d}T00:00:00.000Z`) }))) },
+  academicPolicyRevision: { count: async () => 0 },
+  studentIdentityRevision: { count: async () => 0, findMany: async () => [] },
   attendanceCorrection: { count: async () => 0 },
+  studentSupportNeed: { count: async () => 0 },
   academicTerm: {
     findMany: vi.fn(async () => enteredYears.map((academicYear) => ({ academicYear }))),
     count: vi.fn(async () => enteredYears.length),

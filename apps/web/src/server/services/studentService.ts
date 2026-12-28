@@ -72,6 +72,8 @@ import type { ApiDuplicateMatch } from '@shared/types/api'
 import * as enrollmentService from '@/server/services/enrollmentService'
 import * as studentAccessService from '@/server/services/studentAccessService'
 import * as lifecycleService from '@/server/services/lifecycleService'
+import * as identityHistory from '@/server/services/history/identityHistory' // HC-SEAM:identity
+import { activeSupportNeedWhere } from '@/server/services/history/supportNeeds' // HC-SEAM:support-need
 import * as riskService from '@/server/services/riskService'
 import { sendEmail, getSchoolDisplayName } from '@/lib/email'
 import { generateTempPassword } from '@/lib/tempPassword'
@@ -441,7 +443,9 @@ export async function completeOwnRegistration(
   }
 
   try {
-    await prisma.student.update({ where: { id: student.id }, data })
+    // HC-SEAM:identity — what the student replaces is kept.
+    await prisma.$transaction((tx) => identityHistory.trackIdentity(tx, { studentId: student.id, actorUid: firebaseUid }, () =>
+      tx.student.update({ where: { id: student.id }, data })))
   } catch (err) {
     if (isNrbCollision(err)) {
       throw Object.assign(new Error('That NRB number is already recorded for another student.'), { status: 409 })
@@ -1210,10 +1214,26 @@ export async function update(
 
   const guardianTouched =
     input.guardianName !== undefined || input.guardianPhone !== undefined || input.guardianRelation !== undefined
+  // Diff what will be applied (normalised), not the raw request body. The NRB
+  // number is an identity number: the audit trail records THAT it changed, never
+  // the value itself.
+  const afterApplied: Record<string, unknown> = { ...before }
+  for (const key of Object.keys(before)) {
+    if (key in updateData) afterApplied[key] = (updateData as Record<string, unknown>)[key]
+  }
+  if (toClassId) afterApplied['classId'] = toClassId
+  const maskNrb = (v: unknown) => (v ? '[recorded]' : null)
+  const changes = auditService.createDiff(
+    { ...before, nrbNumber: maskNrb(before.nrbNumber) } as Record<string, unknown>,
+    { ...afterApplied, nrbNumber: maskNrb(afterApplied['nrbNumber']) },
+  )
+
   let feeStructureDiffers = false
   try {
     await prisma.$transaction(async (tx) => {
       if (toClassId) {
+        // HC-SEAM:identity — lock first: the new placement row holds a share of the student's key.
+        await identityHistory.lockStudent(tx, id)
         const moved = await enrollmentService.changeClass(tx, {
           studentId: id,
           toClassId,
@@ -1222,10 +1242,11 @@ export async function update(
         })
         feeStructureDiffers = moved.feeStructureDiffers
       }
-      await tx.student.update({
+      // HC-SEAM:identity — the values being replaced are kept with the change.
+      await identityHistory.trackIdentity(tx, { studentId: id, actorUid }, () => tx.student.update({
         where: { id },
         data:  updateData,
-      })
+      }))
       // The legacy columns ARE the primary guardian. Keep the primary row in
       // step so an edit made on the student form shows on the guardians card.
       if (guardianTouched) {
@@ -1235,6 +1256,18 @@ export async function update(
         if (input.guardianRelation !== undefined) primaryPatch.relation = input.guardianRelation
         await tx.studentGuardian.updateMany({ where: { studentId: id, isPrimary: true }, data: primaryPatch })
       }
+      // HC-SEAM:identity — the audit entry commits with the change or not at all.
+      await auditService.log({
+        action:     'student.edit',
+        entityType: 'Student',
+        entityId:   id,
+        actorUid,
+        actorRole,
+        metadata: {
+          before: { ...before, nrbNumber: maskNrb(before.nrbNumber) } as Record<string, unknown>,
+          changes,
+        },
+      }, tx)
     })
   } catch (err) {
     if (isNrbCollision(err)) {
@@ -1248,32 +1281,6 @@ export async function update(
   if (guardianTouched) {
     await guardianDirectorySync.syncAfterWrite(id, { uid: actorUid, role: actorRole }, 'STAFF')
   }
-
-  // Diff what was actually applied (normalised), not the raw request body. The
-  // NRB number is an identity number: the audit trail records THAT it changed,
-  // never the value itself.
-  const afterApplied: Record<string, unknown> = { ...before }
-  for (const key of Object.keys(before)) {
-    if (key in updateData) afterApplied[key] = (updateData as Record<string, unknown>)[key]
-  }
-  if (toClassId) afterApplied['classId'] = toClassId
-  const maskNrb = (v: unknown) => (v ? '[recorded]' : null)
-  const changes = auditService.createDiff(
-    { ...before, nrbNumber: maskNrb(before.nrbNumber) } as Record<string, unknown>,
-    { ...afterApplied, nrbNumber: maskNrb(afterApplied['nrbNumber']) },
-  )
-
-await auditService.log({
-    action:     'student.edit',
-    entityType: 'Student',
-    entityId:   id,
-    actorUid,
-    actorRole,
-    metadata: {
-      before: { ...before, nrbNumber: maskNrb(before.nrbNumber) } as Record<string, unknown>,
-      changes,
-    },
-  })
 
   const updated = await getById(id) as ApiStudentDetail
   void algolia.updateStudent({
@@ -1905,6 +1912,7 @@ async function reactivateFromApplication(args: {
   try {
     await prisma.$transaction(async (tx) => {
       await claimApplication(tx, app.id, actorUid)
+      await identityHistory.lockStudent(tx, returnee.studentId) // HC-SEAM:identity — before the placement row
       await lifecycleService.changeStatusInTx(tx, {
         studentId:     returnee.studentId,
         to:            'ACTIVE',
@@ -1915,7 +1923,8 @@ async function reactivateFromApplication(args: {
         alsoYear:      applicationYear,
         applicationId: app.id,
       })
-      await tx.student.update({
+      // HC-SEAM:identity — a returnee can gain an NRB number here.
+      await identityHistory.trackIdentity(tx, { studentId: returnee.studentId, actorUid }, () => tx.student.update({
         where: { id: returnee.studentId },
         data:  {
           admissionType: 'RETURNEE',
@@ -1923,7 +1932,7 @@ async function reactivateFromApplication(args: {
           ...(provisionedUid ? { firebaseUid: provisionedUid } : {}),
         },
         select: { id: true },
-      })
+      }))
       // 'RETURNEE' on the application keeps it outside the one-first-admission index.
       await tx.application.update({
         where:  { id: app.id },
@@ -2115,6 +2124,7 @@ export async function addGuardian(
   actorRole: UserRole,
 ): Promise<ApiStudentGuardian> {
   const write = prisma.$transaction(async (tx) => {
+    await identityHistory.lockStudent(tx, studentId) // HC-SEAM:identity — before any guardian row
     await assertStudentExists(tx, studentId)
     const existing = await tx.studentGuardian.count({ where: { studentId } })
     const makePrimary = input.isPrimary === true || existing === 0
@@ -2139,7 +2149,7 @@ export async function addGuardian(
       },
     })
     await assertGuardianRules(tx, studentId)
-    if (makePrimary) await mirrorPrimaryGuardian(tx, studentId)
+    if (makePrimary) await identityHistory.trackIdentity(tx, { studentId, actorUid }, () => mirrorPrimaryGuardian(tx, studentId)) // HC-SEAM:identity
     return row
   })
   const created = await write.catch(asOnePrimaryConflict)
@@ -2166,6 +2176,7 @@ export async function updateGuardian(
   actorRole: UserRole,
 ): Promise<ApiStudentGuardian> {
   const write = prisma.$transaction(async (tx) => {
+    await identityHistory.lockStudent(tx, studentId) // HC-SEAM:identity — before any guardian row
     const current = await tx.studentGuardian.findFirst({ where: { id: guardianId, studentId } })
     if (!current) throw guardianError('Guardian not found.', 404)
 
@@ -2181,7 +2192,7 @@ export async function updateGuardian(
 
     const row = await tx.studentGuardian.update({ where: { id: guardianId }, data })
     await assertGuardianRules(tx, studentId)
-    if (row.isPrimary) await mirrorPrimaryGuardian(tx, studentId)
+    if (row.isPrimary) await identityHistory.trackIdentity(tx, { studentId, actorUid }, () => mirrorPrimaryGuardian(tx, studentId)) // HC-SEAM:identity
     return row
   })
   const updated = await write.catch(asOnePrimaryConflict)
@@ -2284,7 +2295,7 @@ export async function getWelfare(studentId: string): Promise<ApiStudentWelfare> 
     select: {
       id: true, orphanStatus: true, isVulnerable: true, vulnerabilityNote: true,
       vulnerabilityReviewedAt: true, medicalAlert: true, exitNote: true,
-      supportNeeds: { orderBy: { createdAt: 'asc' } },
+      supportNeeds: { where: activeSupportNeedWhere, orderBy: { createdAt: 'asc' } },
     },
   })
   if (!row) throw Object.assign(new Error('Student not found.'), { status: 404 })
@@ -2362,7 +2373,7 @@ export async function updateSupportNeed(
   actorUid: string,
   actorRole: UserRole,
 ): Promise<ApiSupportNeed> {
-  const current = await prisma.studentSupportNeed.findFirst({ where: { id: needId, studentId } })
+  const current = await prisma.studentSupportNeed.findFirst({ where: { ...activeSupportNeedWhere, id: needId, studentId } })
   if (!current) throw Object.assign(new Error('Support need not found.'), { status: 404 })
 
   const data: Prisma.StudentSupportNeedUncheckedUpdateInput = {}
@@ -2371,21 +2382,14 @@ export async function updateSupportNeed(
   if (input.assistiveDevice !== undefined) data.assistiveDevice = blankToNull(input.assistiveDevice)
   if (input.identifiedAt    !== undefined) data.identifiedAt    = input.identifiedAt ? new Date(input.identifiedAt) : null
 
-  const row = await prisma.studentSupportNeed.update({ where: { id: needId }, data })
+  // [HC-1.5] The filter again: the need can be ended between the read above and this write.
+  const row = await prisma.studentSupportNeed.update({ where: { ...activeSupportNeedWhere, id: needId }, data }).catch((err) => {
+    throw (err as { code?: string }).code === 'P2025'
+      ? Object.assign(new Error('Support need not found.'), { status: 404 })
+      : err
+  })
   await auditWelfare(studentId, actorUid, actorRole, { change: 'supportNeedUpdated', supportNeedId: needId, fieldsChanged: Object.keys(input) })
   return toApiSupportNeed(row)
-}
-
-export async function deleteSupportNeed(
-  studentId: string,
-  needId: string,
-  actorUid: string,
-  actorRole: UserRole,
-): Promise<void> {
-  const current = await prisma.studentSupportNeed.findFirst({ where: { id: needId, studentId } })
-  if (!current) throw Object.assign(new Error('Support need not found.'), { status: 404 })
-  await prisma.studentSupportNeed.delete({ where: { id: needId } })
-  await auditWelfare(studentId, actorUid, actorRole, { change: 'supportNeedRemoved', supportNeedId: needId, type: current.type })
 }
 
 /**
@@ -2400,10 +2404,10 @@ export async function getWelfareSummary(): Promise<ApiWelfareSummary> {
     prisma.student.count({ where: { ...active, isVulnerable: true } }),
     prisma.studentSupportNeed.groupBy({
       by: ['type'],
-      where: { student: active },
+      where: { ...activeSupportNeedWhere, student: active },
       _count: { _all: true },
     }),
-    prisma.student.count({ where: { ...active, supportNeeds: { some: {} } } }),
+    prisma.student.count({ where: { ...active, supportNeeds: { some: activeSupportNeedWhere } } }),
   ])
 
   const orphanCount = (s: string) => byOrphan.find((r) => r.orphanStatus === s)?._count._all ?? 0

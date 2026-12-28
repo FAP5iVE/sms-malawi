@@ -96,6 +96,7 @@ const SHARED_FILES = new Set([
 /** The seam ids named in Part 7 §5.2. */
 export const SEAM_IDS = [
   'att-upsert', 'att-range', 'identity', 'reportcard', 'transcript', 'doc-serve', 'ui-versions', 'ui-att', 'ui-identity',
+  'support-need',
 ] as const
 export type SeamId = (typeof SEAM_IDS)[number]
 
@@ -106,6 +107,9 @@ export const PLACED_SEAMS: readonly PlacedSeam[] = [
   { id: 'att-range', file: `${WEB}/server/services/attendanceService.ts` },
   { id: 'att-upsert', file: `${WEB}/server/services/attendanceService.ts` },
   { id: 'ui-att', file: `${WEB}/components/classes/AttendanceSheet.tsx` },
+  { id: 'identity', file: `${WEB}/server/services/studentService.ts` },
+  { id: 'support-need', file: `${WEB}/server/services/studentService.ts` },
+  { id: 'ui-identity', file: `${WEB}/app/(auth)/students/[id]/page.tsx` },
 ]
 
 const SEAM_MARKER = /HC-SEAM:([a-z][a-z-]*)/g
@@ -226,14 +230,10 @@ export function unfilteredSupportNeedReads(files: readonly SourceFile[]): Suppor
 }
 
 /**
- * The readers that existed before needs could be ended (`endedAt` arrives in HC-1.5, so they cannot filter yet).
- * HC-1.5 filters them and empties this list. The counts must match exactly: a new reader fails, and so does a fixed
- * one that was left on the list.
+ * Readers that may stay unfiltered, by file. HC-1.5 added `endedAt` and filtered every reader, so this is empty and
+ * stays empty: the counts must match exactly, and a new unfiltered reader fails.
  */
-export const PENDING_READERS: Readonly<Record<string, number>> = {
-  // getWelfare, updateSupportNeed, deleteSupportNeed, and getWelfareSummary's groupBy and `some` count.
-  [`${WEB}/server/services/studentService.ts`]: 5,
-}
+export const PENDING_READERS: Readonly<Record<string, number>> = {}
 
 export function pendingReaderViolations(
   found: readonly SupportNeedRead[],

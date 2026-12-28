@@ -138,3 +138,161 @@ With the suite running again: 3,816 tests pass and **23 fail in 10 files**. The 
 - Not run: the integration suite, and the screen inside the running app.
 - Review: self-review only. The independent review stopped at a usage limit before reporting. The self-review found two faults in the register (a late answer dropped, and two days' marks mixed into one question); both are fixed with tests that failed first.
 
+
+## 2026-12-26: HC-1.3 grading scale and academic policy history
+
+| Check | Result |
+|---|---|
+| HV-01 | `main` at `54d48b0` (the two finance inserts now set `updatedAt`). No Student 360 implementation on any branch. |
+| HV-05 | Promotion rules and continuous-assessment weights are stored in `system_settings`, so HD-09 covers them: `PROMOTION_RULES` and `CA_CONFIG` revisions are recorded. |
+| HV-15 | HC migration is `20270116000000_hc_policy_revisions`, after HC-1.2's. All 93 migrations now apply in order to an empty database with `psql`. |
+| HV-16 | The list route and the batch save are both called by Settings, Exam and grading. No permission key was added. |
+
+**Added:** `AcademicPolicyRevision` model, `PolicyKind` enum and migration; `services/history/` `policyRevisions.ts`, `policyDescriptions.ts`, `canonical.ts`; `GET /grading/policy-revisions?kind=`; `PATCH /settings/grading-scales` (all changed rows at once); optional `reason` on that, on the reset and on `PATCH /settings/exam`; `components/history/PolicyHistory.tsx` drawer; audit actions `grading_scale.updated`, `grading_scale.reset`, `promotion_rules.updated`, `ca_config.updated`; a retention row.
+
+**Removed:** `PATCH /settings/grading-scales/:id` and `gradeService.updateGradeScale`. The settings screen was the only caller.
+
+**Behaviour:** a change writes the revision and the audit row in the same transaction as the change. Saving what is already in use writes neither. The screen saves changed rows from every exam type, not only the tab showing, and sends only the promotion and continuous-assessment fields that changed.
+
+**Rulings**
+
+| # | Ruling | Why | Cost if wrong |
+|---|---|---|---|
+| R22 | When the version in use is not the latest on file (first change ever, or a change made elsewhere), it is filed first with no author | Without it the scale replaced by the first change is lost | The first change shows two entries |
+| R23 | One batch save replaces the per-row save | One click made one request per row, so one save would have made many revisions | An old open tab gets 404 on save until reloaded |
+| R24 | Each changed row carries what was loaded; a mismatch answers 409 | One person's save must not silently undo another's | The second person reloads and types again |
+| R25 | All policy writes take one advisory lock | Each revision must be compared with the one really before it | A second save waits for the first |
+| R26 | `createdAt` is set by the service, at least 1 ms after the latest of its kind | Two rows written in one transaction would otherwise carry the same time | None known |
+| R27 | The unused server action `updateExamSettings` saves through the history too | No writer of these values should bypass it | None: nothing imports it |
+| R28 | The reason is optional | The roadmap asks for a field, not a rule | Some entries say nothing about why |
+
+**Deferred**
+
+- HC-2.1 must read the head revision, not `gradeService`'s cache, when it seals results: the cache is per server instance and lasts one hour.
+- The screen shows Save to `exam_officer`, and Reset to `high_rank`, though the server refuses both. `main` does the same.
+- A grade row accepts a lowest mark above its highest, and overlapping bands. `main` does the same.
+
+**Verification (on `main` `54d48b0` with HC-0, HC-1.1 and HC-1.2)**
+
+- Unit: 4,236 pass, 23 fail. The same 23 fail without this task's changes.
+- `typecheck` clean; `lint` 2 errors and 3 warnings, the same as without the changes.
+- `next build` (without migrations) passes. `hills:ratchets` exits 1 with the same findings as before.
+- The migration ran twice on local Postgres 16. Saves, reset, concurrent saves, rollback and the list ran there through Prisma's JavaScript query compiler.
+- Not run: the integration suite, the screen inside the running app, and the Neon adapter.
+- Review: self-review. The independent review stopped at a usage limit before reporting.
+
+## 2026-12-26: HC-1.4 identity edit history
+
+| Check | Result |
+|---|---|
+| HV-01 | `main` still at `54d48b0`. No Student 360 implementation on any branch. |
+| HV-12 | Reading uses the existing `student.edit` key (admin, high_rank, lower_rank). No key was added. |
+| HV-15 | HC migration is `20270117000000_hc_identity_revisions`, after HC-1.3's. All 94 migrations apply in order to an empty database with `psql`. |
+| HV-16 | The list route is called by the student profile page. |
+
+**Added:** `StudentIdentityRevision` model and migration; `services/history/identityHistory.ts`; `GET /students/:studentId/identity-revisions`; `components/history/IdentityEditHistory.tsx` on the student profile; a timeline source (chapter `records`) and a retention row; `HC-SEAM:identity` and `HC-SEAM:ui-identity`.
+
+**Behaviour:** the change and its revision commit together, and only fields that differ are kept. Saving the form unchanged writes nothing. A class or status change alone writes nothing. The `student.edit` audit entry now commits with the change too: if it cannot be written, the edit is undone.
+
+**Rulings**
+
+| # | Ruling | Why | Cost if wrong |
+|---|---|---|---|
+| R29 | Revisions are also written for the guardians card (which copies the primary guardian onto the student) and the first-login registration form, not only `studentService.update` | Both overwrite identity fields, and the acceptance asks that every editable identity field appears | Remove three marked lines |
+| R30 | The panel is on `students/[id]/page.tsx`, not `StudentIdentity.tsx` as Part 7 says | `StudentIdentity.tsx` is the signed-in student's own status line, not the staff record | Move one mount line |
+| R31 | `before` and `after` are nullable | Part 2 has redaction null them | None |
+| R32 | The photo is not recorded | The column is a file key, which says nothing in a list | A replaced photo leaves no entry |
+| R33 | The student row is locked (`FOR NO KEY UPDATE`) before it is read | Two edits at once would otherwise record the same "before" | A second save waits for the first |
+| R34 | The audit entry keeps the fields it had; it was not widened to match the revision | The revision holds the values, behind `student.edit` | The audit viewer still lists fewer fields |
+| R35 | An edit approved from a pending request is recorded under the approver | The approval path passes only the approver, as the audit does | The requester is read from Approvals |
+
+**Also fixed (from the HC-1.3 review):** when the exam settings could not be loaded, Settings, Exam and grading showed defaults and a save could write them over the real ones. It now shows the error and a reload button, with no form, Save or Reset until the real values load. `main` has the same fault.
+
+**Deferred**
+
+- The retention row reports nothing eligible: counting it needs the leaving date Student 360 records (INT-6).
+- IC-15..18 have no identity check.
+- Already on `main`, not changed: Edit student opens with the email box empty, and the form will not save until it is typed again (`mapStudentToFormValues` omits it).
+
+**Verification (on HC-1.3)**
+
+- Unit: 23 fail, the same 23 as before this task.
+- `typecheck` clean; `lint` 2 errors and 3 warnings, unchanged. `next build` (without migrations) passes.
+- `hills:test` and `hills:contrast` pass. `hills:ratchets` and `hills:inventory:check` fail with the same findings as before; the inventory also lists the new component.
+- The three writers ran against local Postgres 16 through Prisma's JavaScript query compiler: two edits at once, a failed revision write rolling the edit back, and two guardians made primary at once (one is refused, no deadlock).
+- Independent review found two faults, both fixed test-first. (1) A new deadlock: saving an NRB number while a primary guardian was added. Reproduced in 35 of 40 tries on Postgres; 0 of 40 after the guardian writers lock the student before any guardian row. (2) Reset stayed usable after a failed settings load.
+- Not run: the integration suite, the screen inside the running app, and the Neon adapter.
+
+## 2026-12-27: HC-1.5 special needs are ended, not deleted
+
+| Check | Result |
+|---|---|
+| HV-01 | `main` still at `54d48b0`. `feat/student-360-sis-2` (`c3228b2`) is not merged. It adds no reader of `student_support_needs`. |
+| HV-04 | Readers: `getWelfare`, `updateSupportNeed` and the two welfare summary queries, all now filtered. Writers: `addSupportNeed` and enrolment from an application (both create current rows), `updateSupportNeed`, and `deleteSupportNeed` (removed). Deleting a student still cascades. |
+| HV-10 | The routes sit on the students router. The screen is `WelfareCard` on the student profile. |
+| HV-12 | `student.editWelfare` ends a need, `student.viewWelfare` reads past ones. No key was added. |
+| HV-15 | HC migration is `20270118000000_hc_support_need_end`, after HC-1.4's. All 95 migrations apply in order to an empty database with `psql`. |
+| HV-16 | Both new routes have a screen that calls them. |
+
+**Added:** `endedAt`, `endedReason` and `endedByUid` on `StudentSupportNeed`; `services/history/supportNeeds.ts`; `GET /students/:id/support-needs?includeEnded=true` and `POST /students/:id/support-needs/:needId/end`; "End this need" and "Past needs" on the welfare card; a timeline source (chapter `care`) and a retention row; `HC-SEAM:support-need`. The DELETE route is gone.
+
+**Behaviour:** the end and its audit entry commit together. The reason is not written to the audit. Ending an ended need is refused, and so is editing one. An ended type can be added again. An ended need cannot be reopened or removed.
+
+**Rulings**
+
+| # | Ruling | Why | Cost if wrong |
+|---|---|---|---|
+| R36 | New seam id `support-need`, with its row in Part 7 §5.2 | `studentService.ts` is shared with Student 360, so the import line needs a marker | Remove one row |
+| R37 | A reason is required (up to 300 characters) | A past need with no reason says little | Make one field optional |
+| R38 | Screens and the timeline say "Special need", not "Support need" | The rest of the app already does | Rename the strings |
+| R39 | The two routes are in `routes/students.ts`, not `routes/history.ts` | They sit beside the other support-need routes and share their router | Move two handlers |
+| R40 | The edit's write filters on current needs, not only its read | An end can land between the two | None |
+| R41 | The retention row counts ended needs only | Current ones are not history | Change one filter |
+
+**Deferred**
+
+- The retention row reports nothing eligible: counting it needs the leaving date Student 360 records (INT-6).
+- A need entered by mistake can only be ended, so it stays under "Past needs" and on the timeline.
+
+**Verification (on HC-1.4)**
+
+- History tests: 308 pass. Unit: 23 fail, the same 23 as before this task.
+- `typecheck` clean; `lint` 2 errors and 3 warnings, unchanged. `next build` (without migrations) passes.
+- `hills:test` and `hills:contrast` pass. `hills:ratchets` and `hills:inventory:check` fail with the same findings as before; the inventory also lists the new and changed components.
+- The services ran against local Postgres 16 through Prisma's JavaScript query compiler: twelve ends at once (one succeeds, one audit entry), a failed audit write rolling the end back, and twenty edit-against-end races with no deadlock.
+- The independent review stopped at a usage limit before reporting. A self-review found one fault, fixed test-first: after a refused end, the card still listed the need as current.
+- Not run: the integration suite, the screen inside the running app, and the Neon adapter.
+
+## 2026-12-27: HC-1.6 rejected and cancelled requests
+
+| Check | Result |
+|---|---|
+| HV-01 | `main` still at `54d48b0`. `hc/1.5-support-needs` (`db9e6f2`) matches the tree this was built on. `feat/student-360` (`e80f93d`), which contains SIS-2 to SIS-4, does not edit `pendingActionService` and adds no reader of `student_support_needs`. Part 7 §5.2 gives these two paths to HC, so there is no seam marker. |
+| HV-12 | Who may reject or cancel is unchanged. |
+| HV-15 | No migration. |
+| HV-16 | No new route or screen (Part 6 §1 exception). |
+
+**Behaviour:** rejecting or cancelling a request saves the decision and its audit entry together. If the entry cannot be written, the request stays pending. If someone else has decided it in the meantime, the answer is 409 and nothing changes. Cancel no longer queues its entry through `logAsync`.
+
+**Rulings**
+
+| # | Ruling | Why | Cost if wrong |
+|---|---|---|---|
+| R42 | Decision and entry share one transaction; the spec asked only for a synchronous `log` | A failed write would otherwise leave a decision with no entry | A failed audit write now fails the rejection |
+| R43 | Both paths update only a request that is still pending | A late rejection could mark an already applied change as rejected | None |
+| R44 | Cancel keeps the action name `student.pending_action_rejected` | The task keeps entries showing as before | The audit log reads a cancellation as a rejection; `cancelledBy` tells them apart |
+
+**Deferred**
+
+- `approve` writes its entry after the change is applied, not in one transaction with it: the change runs through other services.
+- The High Rank dashboard panel does not reload its list after a refused decision.
+- `logAsync` remains for signature printing and request logging, which record no change to a record.
+
+**Verification (on HC-1.5)**
+
+- The six new tests failed before the change and pass after it.
+- History tests: 314 pass. Unit: 23 fail, the same 23 as before this task.
+- `typecheck` clean; `lint` 2 errors and 3 warnings, unchanged.
+- Against local Postgres 16: forty reject-against-cancel races (one wins, one is refused, one entry), no rejection over a competing approval, and a failed audit insert rolling both paths back.
+- Not run: the integration suite, the screen inside the running app, and the Neon adapter.
+- Review was a self-review.

@@ -344,6 +344,9 @@ describe.skipIf(!integrationEnabled())('Student 360 admissions (SIS-3)', () => {
       expect(auth.updateUser).toHaveBeenCalledWith('uid-old', { disabled: false })
       const change = await db.prisma.auditLog.findFirstOrThrow({ where: { action: 'student.status_changed' } })
       expect(change.metadata).toMatchObject({ context: { applicationId: app.id } })
+      // HC-1.4: what the returnee's record said before is kept; the NRB number itself is never copied.
+      expect(await db.prisma.studentIdentityRevision.findMany({ where: { studentId: gone.id } }))
+        .toMatchObject([{ changedFields: ['nrbNumber', 'admissionType'], nrbChanged: true }])
     })
 
     it('with no class chosen, leaves them unplaced rather than in the old class', async () => {

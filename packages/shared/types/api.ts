@@ -98,6 +98,8 @@ export interface ApiStudent {
   riskFactors?: ApiRiskFactor[]
   /** Cross-module observations, e.g. "fee arrears together with absence…". */
   riskInsights?: string[]
+  /** Detail view only: when the record last changed. */
+  updatedAt?: string
 }
 
 /** One stretch of time in one class. It covers [startDate, endDate); endDate is null while it is open. */

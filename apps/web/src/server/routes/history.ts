@@ -2,24 +2,27 @@
  * apps/web/src/server/routes/history.ts
  *
  * [CHANGE TYPE]: NEW FILE
- * [PLAN]: Historical Continuity HC-1.1 and HC-1.2; permissions in docs/historical-continuity/04-timeline-ui-and-permissions.md §2.
+ * [PLAN]: Historical Continuity HC-1.1 to HC-1.3; permissions in docs/historical-continuity/04-timeline-ui-and-permissions.md §2.
  * [PURPOSE]: Routes owned by Historical Continuity.
  *
  * Mounted in lib/api-app.ts, ahead of /settings (whose GET /:key would otherwise answer 404 for this path):
  *   app.use('/settings/academic-terms', verifyAuth, academicTermsRouter)
  *   app.use('/attendance/corrections', verifyAuth, attendanceCorrectionsRouter)
  *   app.use('/students/:studentId/attendance-corrections', verifyAuth, studentAttendanceCorrectionsRouter)
+ *   app.use('/grading/policy-revisions', verifyAuth, policyRevisionsRouter)
  */
 import 'server-only'
 import { Router } from 'express'
 import { requireRole } from '@/lib/verifyAuth'
-import { requireAnyPermission } from '@/server/middleware/verifyPermission'
+import { requireAnyPermission, requirePermission } from '@/server/middleware/verifyPermission'
 import { sendError } from '@/server/lib/sendError'
 import { resolveTermDateRange } from '@/server/services/attendanceService'
 import { getClassDayCorrections, getStudentCorrections } from '@/server/services/history/attendanceCorrections'
 import { getTermCalendar, saveTermCalendar } from '@/server/services/history/academicTerms'
+import { listPolicyRevisions } from '@/server/services/history/policyRevisions'
+import { listIdentityRevisions } from '@/server/services/history/identityHistory'
 import {
-  AcademicTermsSaveSchema, AcademicYearKeySchema, ClassCorrectionsQuerySchema, StudentCorrectionsQuerySchema,
+  AcademicTermsSaveSchema, AcademicYearKeySchema, ClassCorrectionsQuerySchema, PolicyKindSchema, StudentCorrectionsQuerySchema,
 } from '@shared/schemas/history'
 
 export const academicTermsRouter = Router()
@@ -74,5 +77,35 @@ studentAttendanceCorrectionsRouter.get('/', readCorrections, async (req, res) =>
     return res.json(await getStudentCorrections(studentId, range))
   } catch (err) {
     return sendError(res, err, { tags: { module: 'history', route: 'student-attendance-corrections' } })
+  }
+})
+
+// ─── Academic policy history (HC-1.3) ───────────────────────────────────────
+// The roles that can open Settings > Exam and grading.
+
+export const policyRevisionsRouter = Router()
+
+policyRevisionsRouter.get('/', requireRole(['admin', 'high_rank', 'exam_officer']), async (req, res) => {
+  const kind = PolicyKindSchema.safeParse(req.query['kind'])
+  if (!kind.success) return res.status(400).json({ error: 'Choose which history to show.' })
+  try {
+    return res.json(await listPolicyRevisions(kind.data))
+  } catch (err) {
+    return sendError(res, err, { tags: { module: 'history', route: 'policy-revisions' } })
+  }
+})
+
+// ─── Identity edit history (HC-1.4) ─────────────────────────────────────────
+// The people who may edit a student record. It shows old addresses and phone numbers, so viewing the record alone
+// is not enough.
+
+export const identityRevisionsRouter = Router({ mergeParams: true })
+
+identityRevisionsRouter.get('/', requirePermission('student.edit'), async (req, res) => {
+  const { studentId } = req.params as { studentId: string }
+  try {
+    return res.json(await listIdentityRevisions(studentId))
+  } catch (err) {
+    return sendError(res, err, { tags: { module: 'history', route: 'identity-revisions' } })
   }
 })

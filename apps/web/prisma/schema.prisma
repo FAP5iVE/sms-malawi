@@ -111,6 +111,9 @@ model StudentSupportNeed {
   identifiedAt    DateTime?
   recordedByUid   String
   createdAt       DateTime        @default(now())
+  endedAt         DateTime?       // [HC-1.5] null = a current need. A need is ended, never deleted.
+  endedReason     String?         // [HC-1.5]
+  endedByUid      String?         // [HC-1.5]
 
   @@index([studentId])
   @@map("student_support_needs")
@@ -5941,4 +5944,41 @@ enum AttendanceCorrectionReason {
   ARRIVED_LATE
   ABSENCE_EXPLAINED
   OTHER
+}
+
+// [HC-1.3] Every version of the grading scale, the promotion rules and the continuous-assessment settings.
+model AcademicPolicyRevision {
+  id           String     @id @default(cuid())
+  kind         PolicyKind
+  payload      Json
+  contentHash  String
+  reason       String?
+  createdByUid String?
+  createdAt    DateTime   @default(now())
+
+  @@index([kind, createdAt])
+  @@map("academic_policy_revisions")
+}
+
+enum PolicyKind {
+  GRADING_SCALE
+  PROMOTION_RULES
+  CA_CONFIG
+}
+
+// [HC-1.4] What a student's identity details were before each change: the changed fields only. The NRB number is
+// never copied, only that it changed. studentId is deliberately not a relation, so the history outlives the row.
+model StudentIdentityRevision {
+  id            String    @id @default(cuid())
+  studentId     String
+  changedFields String[]
+  before        Json? // null once redacted
+  after         Json?
+  nrbChanged    Boolean   @default(false)
+  changedByUid  String
+  recordedAt    DateTime  @default(now())
+  redactedAt    DateTime?
+
+  @@index([studentId, recordedAt])
+  @@map("student_identity_revisions")
 }

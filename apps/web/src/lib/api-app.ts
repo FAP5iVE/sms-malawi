@@ -122,6 +122,8 @@ import {
   academicTermsRouter,                 // [HC-1.1]
   attendanceCorrectionsRouter,         // [HC-1.2]
   studentAttendanceCorrectionsRouter,  // [HC-1.2]
+  policyRevisionsRouter,               // [HC-1.3]
+  identityRevisionsRouter,             // [HC-1.4]
 } from '@/server/routes/history'
 import { signaturesRouter }    from '@/server/routes/signatures'
 import { auditRouter }         from '@/server/routes/audit'
@@ -247,6 +249,7 @@ export function createApiApp() {
 
   // ── 6. Domain routers ─────────────────────────────────────────────────────
   app.use('/students/:studentId/attendance-corrections', verifyAuth, studentAttendanceCorrectionsRouter) // [HC-1.2]
+  app.use('/students/:studentId/identity-revisions', verifyAuth, identityRevisionsRouter) // [HC-1.4]
   app.use('/students',        studentsRouter)
   app.use('/parent',          parentRouter)       // guardian (parent) API: role 'parent' only; fenced in verifyAuth
   app.use('/guardian-claim',  guardianClaimRouter) // PUBLIC: code -> account. See routes/guardianClaim.ts
@@ -286,6 +289,8 @@ export function createApiApp() {
   // [HC-1.1] Ahead of /settings: its GET /:key would answer 404 for this path.
   app.use('/settings/academic-terms', verifyAuth, academicTermsRouter)
   app.use('/settings',        verifyAuth, settingsRouter)
+  // [HC-1.3]
+  app.use('/grading/policy-revisions', verifyAuth, policyRevisionsRouter)
   app.use('/signatures',      verifyAuth, signaturesRouter)
   app.use('/audit',           auditRouter)
   app.use('/sessions',        sessionsRouter)

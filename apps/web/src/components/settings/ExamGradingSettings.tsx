@@ -35,6 +35,13 @@
  *   - Results release policy (auto vs manual)
  */
 /*
+ * [CHANGE TYPE]: TARGETED EDIT
+ * [PLAN]: Historical Continuity HC-1.3.
+ * [PURPOSE]: One save is one version in the policy history: every changed row of every exam type goes in one
+ *   request (before, only the tab showing was saved and each row was its own request), only the promotion and
+ *   continuous-assessment fields that changed are sent, with an optional reason. Adds the Policy history drawer.
+ */
+/*
  * [MAINT 2026-10-22 — Continuous Assessment]: adds the "Continuous
  *   Assessment" section — an on/off switch for aggregating continuous
  *   assessments into the end-of-term result, how many there are, and each
@@ -56,9 +63,12 @@
  */
 
 import { useState, useEffect }   from 'react'
+import { PolicyHistory }         from '@/components/history/PolicyHistory'
+import { MotionBottomSheet }     from '@/components/shared/MotionBottomSheet'
 import { StatusText } from '@/components/shared/StatusText'
-import { Loader2, Save, RotateCcw, AlertTriangle } from 'lucide-react'
-import { apiFetch }              from '@/lib/api-client'
+import { Loader2, Save, RotateCcw, AlertTriangle, History } from 'lucide-react'
+import { ApiError, apiFetch }    from '@/lib/api-client'
+import { POLICY_REASON_MAX }     from '@shared/schemas/history'
 import ConfirmDialog             from '@/components/shared/ConfirmDialog'
 import {
   EXAM_TYPE_LABELS, type ExamTypeKey,
@@ -80,6 +90,45 @@ interface GradeRow {
   displayOrder: number
 }
 
+interface ExamForm {
+  promotionMin:    number
+  promotionPasses: number
+  caEnabled:       boolean
+  caCount:         number
+  caWeights:       string[]
+}
+
+const gradeValues = (r: GradeRow) => ({ minPercent: r.minPercent, maxPercent: r.maxPercent, pass: r.pass, label: r.label || null })
+
+/** The rows that differ from what was loaded, each with what was loaded. */
+function gradeChanges(rows: GradeRow[], loaded: GradeRow[]) {
+  const before = new Map(loaded.map((r) => [r.id, r]))
+  return rows.flatMap((r) => {
+    const was = before.get(r.id)
+    if (!was || JSON.stringify(gradeValues(was)) === JSON.stringify(gradeValues(r))) return []
+    return [{ examType: r.examType, change: { id: r.id, ...gradeValues(r), expected: gradeValues(was) } }]
+  })
+}
+
+/** Only the exam settings that differ from what was loaded, so a save cannot undo someone else's other fields. */
+function examChanges(now: ExamForm, was: ExamForm) {
+  const weights = now.caWeights.map((w) => (w.trim() === '' ? NaN : Number(w)))
+  const promotion = {
+    ...(now.promotionMin !== was.promotionMin ? { promotion_min_average: now.promotionMin } : {}),
+    ...(now.promotionPasses !== was.promotionPasses ? { promotion_required_passes: now.promotionPasses } : {}),
+  }
+  const switched = now.caEnabled !== was.caEnabled
+  const edited = now.caCount !== was.caCount || now.caWeights.join() !== was.caWeights.join()
+  // count/weights are only sent when valid, so a half-edited (but switched-off) form can never overwrite the stored
+  // good values. Switching on sends them too: what is on the screen is what takes effect.
+  const sendWeights = (edited || (switched && now.caEnabled)) && !validateCaConfig({ count: now.caCount, weights })
+  const ca = {
+    ...(switched ? { ca_aggregate_enabled: now.caEnabled } : {}),
+    ...(sendWeights ? { ca_count: now.caCount, ca_weights: weights } : {}),
+  }
+  return { promotion, ca }
+}
+
 
 // ─────────────────────────────────────────────────────────────────────────────
 // GRADE SCALE TABLE (editable)
@@ -95,7 +144,7 @@ function GradeScaleTable({
   if (rows.length === 0) return null
 
   return (
-    <div className="overflow-hidden">
+    <div className="overflow-x-auto">
       <table className="w-full text-sm border-collapse">
         <thead>
           <tr className="bg-page border-b border-base">
@@ -115,6 +164,7 @@ function GradeScaleTable({
                   type="number"
                   min={0} max={100}
                   value={row.minPercent}
+                  aria-label={`Grade ${row.grade} lowest mark`}
                   onChange={(e) => onUpdate(row.id, 'minPercent', Number(e.target.value))}
                   className="w-16 min-h-9 border border-base rounded-lg px-2 text-sm bg-page text-body focus:outline-none focus:ring-2 focus:ring-brand-teal/25"
                 />
@@ -124,6 +174,7 @@ function GradeScaleTable({
                   type="number"
                   min={0} max={100}
                   value={row.maxPercent}
+                  aria-label={`Grade ${row.grade} highest mark`}
                   onChange={(e) => onUpdate(row.id, 'maxPercent', Number(e.target.value))}
                   className="w-16 min-h-9 border border-base rounded-lg px-2 text-sm bg-page text-body focus:outline-none focus:ring-2 focus:ring-brand-teal/25"
                 />
@@ -131,6 +182,7 @@ function GradeScaleTable({
               <td className="px-3 py-2">
                 <input
                   value={row.label ?? ''}
+                  aria-label={`Grade ${row.grade} label`}
                   onChange={(e) => onUpdate(row.id, 'label', e.target.value)}
                   className="w-28 min-h-9 border border-base rounded-lg px-2 text-sm bg-page text-body focus:outline-none focus:ring-2 focus:ring-brand-teal/25"
                 />
@@ -168,10 +220,19 @@ export function ExamGradingSettings() {
   const [caWeights, setCaWeights] = useState<string[]>(['15', '15'])
   const [loading,      setLoading]      = useState(true)
   const [saving,       setSaving]       = useState(false)
-  const [saved,        setSaved]        = useState(false)
+  const [notice,       setNotice]       = useState<'saved' | 'unchanged' | null>(null)
   const [resetting,    setResetting]    = useState(false)
   const [confirmResetOpen, setConfirmResetOpen] = useState(false)
   const [error,        setError]        = useState<string | null>(null)
+  const [conflict,     setConflict]     = useState(false)
+  const [loadFailed,   setLoadFailed]   = useState(false)
+  /** What the server holds, to send only what differs from it. */
+  const [loadedScales, setLoadedScales] = useState<GradeRow[]>([])
+  const [loadedExam,   setLoadedExam]   = useState<ExamForm>({ promotionMin: 35, promotionPasses: 4, caEnabled: false, caCount: 2, caWeights: ['15', '15'] })
+  const [reason,       setReason]       = useState('')
+  const [historyOpen,  setHistoryOpen]  = useState(false)
+  /** Bumped by "Reload settings". */
+  const [attempt,      setAttempt]      = useState(0)
 
   // R19 — `loading` now starts `true` above (the effect below always fetches
   // immediately on mount), so no setState is needed before starting the
@@ -183,25 +244,41 @@ export function ExamGradingSettings() {
       apiFetch<{
         promotion_min_average: number; promotion_required_passes: number
         ca_aggregate_enabled?: boolean; ca_count?: number; ca_weights?: number[]
-      }>('/settings/exam')
-        .catch(() => ({ promotion_min_average: 35, promotion_required_passes: 4 } as {
-          promotion_min_average: number; promotion_required_passes: number
-          ca_aggregate_enabled?: boolean; ca_count?: number; ca_weights?: number[]
-        })),
+      }>('/settings/exam'),
     ])
       .then(([scaleData, examSettings]) => {
-        setScales(scaleData)
-        setPromotionMin(examSettings.promotion_min_average)
-        setPromotionPasses(examSettings.promotion_required_passes)
-        setCaEnabled(examSettings.ca_aggregate_enabled ?? false)
-        if (examSettings.ca_count && examSettings.ca_weights?.length === examSettings.ca_count) {
-          setCaCount(examSettings.ca_count)
-          setCaWeights(examSettings.ca_weights.map(String))
+        const caStored = !!examSettings.ca_count && examSettings.ca_weights?.length === examSettings.ca_count
+        const form: ExamForm = {
+          promotionMin:    examSettings.promotion_min_average,
+          promotionPasses: examSettings.promotion_required_passes,
+          caEnabled:       examSettings.ca_aggregate_enabled ?? false,
+          caCount:         caStored ? examSettings.ca_count! : 2,
+          caWeights:       caStored ? examSettings.ca_weights!.map(String) : ['15', '15'],
         }
+        setScales(scaleData)
+        setLoadedScales(scaleData)
+        setPromotionMin(form.promotionMin)
+        setPromotionPasses(form.promotionPasses)
+        setCaEnabled(form.caEnabled)
+        setCaCount(form.caCount)
+        setCaWeights(form.caWeights)
+        setLoadedExam(form)
       })
-      .catch((e) => setError(e instanceof Error ? e.message : 'Failed to load settings'))
+      // No defaults in place of what could not be read: a save would then write them over the real settings.
+      .catch((e) => {
+        setLoadFailed(true)
+        setError(e instanceof Error ? e.message : 'Failed to load settings')
+      })
       .finally(() => setLoading(false))
-  }, [])
+  }, [attempt])
+
+  function reload() {
+    setError(null)
+    setConflict(false)
+    setLoadFailed(false)
+    setLoading(true)
+    setAttempt((n) => n + 1)
+  }
 
   function updateRow(
     id:    string,
@@ -226,45 +303,57 @@ export function ExamGradingSettings() {
     setCaWeights((prev) => Array.from({ length: n }, (_, i) => prev[i] ?? String(Math.max(1, Math.floor(30 / n)))))
   }
 
+  const examForm: ExamForm = { promotionMin, promotionPasses, caEnabled, caCount, caWeights }
+  const changedRows = gradeChanges(scales, loadedScales)
+  const changedExam = examChanges(examForm, loadedExam)
+  const unsaved = [
+    ...(Object.entries(EXAM_TYPE_LABELS) as [ExamTypeKey, string][])
+      .filter(([key]) => changedRows.some((r) => r.examType === key))
+      .map(([, label]) => label),
+    ...(Object.keys(changedExam.ca).length ? ['Continuous assessment'] : []),
+    ...(Object.keys(changedExam.promotion).length ? ['Promotion thresholds'] : []),
+  ]
+
+  function announce(next: 'saved' | 'unchanged') {
+    setNotice(next)
+    setTimeout(() => setNotice(null), 3000)
+  }
+
   async function handleSave() {
     // Block a save that would be rejected (or worse, accepted but unusable).
     if (caEnabled && caProblem) {
       setError(caProblem)
       return
     }
-    setSaving(true)
     setError(null)
-    setSaved(false)
+    setConflict(false)
+    setNotice(null)
+    const changes = changedRows.map((r) => r.change)
+    const exam = { ...changedExam.promotion, ...changedExam.ca }
+    if (changes.length === 0 && Object.keys(exam).length === 0) {
+      announce('unchanged')
+      return
+    }
+    const why = reason.trim() || undefined
+    setSaving(true)
     try {
-      const dirtyRows = scales.filter((r) => r.examType === activeType)
-      await Promise.all([
-        ...dirtyRows.map((r) =>
-          apiFetch(`/settings/grading-scales/${r.id}`, {
-            method: 'PATCH',
-            body:   JSON.stringify({
-              minPercent: r.minPercent,
-              maxPercent: r.maxPercent,
-              pass:       r.pass,
-              label:      r.label,
-            }),
-          }),
-        ),
-        apiFetch('/settings/exam', {
+      if (changes.length) {
+        const fresh = await apiFetch<GradeRow[]>('/settings/grading-scales', {
           method: 'PATCH',
-          body:   JSON.stringify({
-            promotion_min_average:      promotionMin,
-            promotion_required_passes:  promotionPasses,
-            ca_aggregate_enabled:       caEnabled,
-            // count/weights are only sent when valid, so a half-edited (but
-            // switched-off) form can never overwrite the stored good values.
-            ...(caProblem ? {} : { ca_count: caCount, ca_weights: caWeightNums }),
-          }),
-        }),
-      ])
-      setSaved(true)
-      setTimeout(() => setSaved(false), 3000)
+          body:   JSON.stringify({ changes, reason: why }),
+        })
+        setScales(fresh)
+        setLoadedScales(fresh)
+      }
+      if (Object.keys(exam).length) {
+        await apiFetch('/settings/exam', { method: 'PATCH', body: JSON.stringify({ ...exam, reason: why }) })
+        setLoadedExam(examForm)
+      }
+      setReason('')
+      announce('saved')
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Failed to save settings')
+      setConflict(e instanceof ApiError && e.status === 409)
     } finally {
       setSaving(false)
     }
@@ -275,9 +364,16 @@ export function ExamGradingSettings() {
     // opens it, and this runs only from the dialog's onConfirm.
     setConfirmResetOpen(false)
     setResetting(true)
+    setError(null)
+    setNotice(null)
     try {
-      const fresh = await apiFetch<GradeRow[]>('/settings/grading-scales/reset', { method: 'POST' })
+      const fresh = await apiFetch<GradeRow[]>('/settings/grading-scales/reset', {
+        method: 'POST',
+        body:   JSON.stringify({ reason: reason.trim() || undefined }),
+      })
       setScales(fresh)
+      setLoadedScales(fresh)
+      setReason('')
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Reset failed')
     } finally {
@@ -295,9 +391,14 @@ export function ExamGradingSettings() {
       </div>
 
       {error && (
-        <div className="flex items-center gap-2 bg-brand-coral/8 border border-brand-coral/25 rounded-xl px-4 py-3 text-sm text-tone-coral">
-          <AlertTriangle className="w-4 h-4 shrink-0" />
+        <div role="alert" className="flex flex-wrap items-center gap-2 bg-brand-coral/8 border border-brand-coral/25 rounded-xl px-4 py-3 text-sm text-tone-coral">
+          <AlertTriangle className="w-4 h-4 shrink-0" aria-hidden />
           {error}
+          {(conflict || loadFailed) && (
+            <button type="button" onClick={reload} className="min-h-11 text-sm font-heading font-semibold underline">
+              Reload settings
+            </button>
+          )}
         </div>
       )}
 
@@ -305,7 +406,7 @@ export function ExamGradingSettings() {
         <div className="flex items-center gap-2 text-muted text-sm">
           <Loader2 className="w-4 h-4 animate-spin" /> Loading settings…
         </div>
-      ) : (
+      ) : loadFailed ? null : ( // Nothing to edit or reset until the real values are on screen.
         <>
           {/* Exam type tabs */}
           <div className="flex gap-2 flex-wrap">
@@ -326,7 +427,10 @@ export function ExamGradingSettings() {
           </div>
 
           {/* Grade scale table */}
-          <GradeScaleTable rows={visibleRows} onUpdate={updateRow} />
+          {/* Locked while saving or resetting: the reply replaces the rows. */}
+          <fieldset disabled={saving || resetting} className="min-w-0">
+            <GradeScaleTable rows={visibleRows} onUpdate={updateRow} />
+          </fieldset>
 
           {/* Continuous assessment */}
           <div className="pt-4 border-t border-base">
@@ -406,10 +510,11 @@ export function ExamGradingSettings() {
             </h3>
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-5 max-w-sm">
               <div>
-                <label className="block text-xs font-heading font-semibold text-muted mb-1.5">
+                <label htmlFor="promotion-min-average" className="block text-xs font-heading font-semibold text-muted mb-1.5">
                   Minimum average (%)
                 </label>
                 <input
+                  id="promotion-min-average"
                   type="number" min={0} max={100}
                   value={promotionMin}
                   onChange={(e) => setPromotionMin(Number(e.target.value))}
@@ -417,10 +522,11 @@ export function ExamGradingSettings() {
                 />
               </div>
               <div>
-                <label className="block text-xs font-heading font-semibold text-muted mb-1.5">
+                <label htmlFor="promotion-required-passes" className="block text-xs font-heading font-semibold text-muted mb-1.5">
                   Min subject passes
                 </label>
                 <input
+                  id="promotion-required-passes"
                   type="number" min={0} max={20}
                   value={promotionPasses}
                   onChange={(e) => setPromotionPasses(Number(e.target.value))}
@@ -430,23 +536,48 @@ export function ExamGradingSettings() {
             </div>
           </div>
 
+          {/* Reason and what is waiting to be saved */}
+          <div className="pt-4 border-t border-base space-y-2 max-w-xl">
+            <label htmlFor="exam-policy-reason" className="block text-xs font-heading font-semibold text-muted">
+              Reason for change (optional)
+            </label>
+            <input
+              id="exam-policy-reason"
+              value={reason}
+              maxLength={POLICY_REASON_MAX}
+              disabled={saving || resetting}
+              onChange={(e) => setReason(e.target.value)}
+              className="w-full min-h-11 border border-base rounded-xl px-3 text-sm bg-page text-body focus:outline-none focus:ring-2 focus:ring-brand-teal/25"
+            />
+            {unsaved.length > 0 && <p className="text-xs text-muted">{`Not saved yet: ${unsaved.join(', ')}`}</p>}
+          </div>
+
           {/* Actions */}
-          <div className="flex items-center gap-3 pt-2">
+          <div className="flex flex-wrap items-center gap-3 pt-2">
             <button
               type="button"
               onClick={handleSave}
-              disabled={saving}
+              disabled={saving || resetting}
               className="min-h-11 px-5 rounded-xl text-sm font-heading font-semibold bg-brand-navy text-white hover:bg-brand-navy/90 transition-colors disabled:opacity-60 flex items-center gap-2"
             >
               {saving
                 ? <><Loader2 className="w-4 h-4 animate-spin" /> Saving…</>
                 : <><Save className="w-4 h-4" /> Save Settings</>}
             </button>
-            {saved && <StatusText tone="success" size="md">Saved</StatusText>}
+            {notice === 'saved' && <StatusText tone="success" size="md">Saved</StatusText>}
+            {notice === 'unchanged' && <StatusText tone="neutral" size="md">No changes to save</StatusText>}
+            <button
+              type="button"
+              onClick={() => setHistoryOpen(true)}
+              className="min-h-11 px-4 rounded-xl text-sm font-heading font-semibold border border-base text-muted hover:bg-page hover:text-body transition-colors flex items-center gap-2"
+            >
+              <History className="w-4 h-4" aria-hidden />
+              Policy history
+            </button>
             <button
               type="button"
               onClick={() => setConfirmResetOpen(true)}
-              disabled={resetting}
+              disabled={saving || resetting}
               className="min-h-11 px-4 rounded-xl text-sm font-heading font-semibold border border-base text-muted hover:bg-page hover:text-body transition-colors disabled:opacity-60 flex items-center gap-2 ml-auto"
             >
               {resetting
@@ -462,12 +593,16 @@ export function ExamGradingSettings() {
       <ConfirmDialog
         open={confirmResetOpen}
         title="Reset grading scales?"
-        description="All grading scales will be restored to the MANEB defaults. Any custom grade boundaries you have configured will be lost. This cannot be undone."
+        description="All grading scales will be restored to the MANEB defaults. Any custom grade boundaries will be replaced. The scale in use now is kept in Policy history."
         confirmLabel="Reset to defaults"
         destructive
         onConfirm={() => void handleReset()}
         onCancel={() => setConfirmResetOpen(false)}
       />
+
+      <MotionBottomSheet open={historyOpen} onClose={() => setHistoryOpen(false)} title="Policy history" maxHeight="70dvh">
+        <PolicyHistory />
+      </MotionBottomSheet>
     </div>
   )
 }

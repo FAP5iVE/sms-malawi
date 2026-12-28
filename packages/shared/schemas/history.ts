@@ -6,6 +6,7 @@
  * [PURPOSE]: Request shapes and rules for Historical Continuity endpoints.
  */
 import { z } from 'zod'
+import type { SupportNeedTypeValue } from '../constants/malawi'
 import { getTermDatesForYear, parseAcademicYear, type TermNumber } from '../constants/malawi/academic'
 
 // ─── Term calendar ──────────────────────────────────────────────────────────
@@ -167,3 +168,132 @@ export const StudentCorrectionsQuerySchema = z.object({
   year: AcademicYearKeySchema,
   term: z.enum(['1', '2', '3']).transform((t) => Number(t) as 1 | 2 | 3),
 })
+
+// ─── Academic policy history (HC-1.3) ───────────────────────────────────────
+
+export const POLICY_KINDS = ['GRADING_SCALE', 'PROMOTION_RULES', 'CA_CONFIG'] as const
+export type PolicyKind = (typeof POLICY_KINDS)[number]
+export const PolicyKindSchema = z.enum(POLICY_KINDS)
+
+export const POLICY_REASON_MAX = 300
+
+/** Optional. Blank is the same as not given. */
+export const PolicyReasonSchema = z
+  .string()
+  .trim()
+  .max(POLICY_REASON_MAX, `Keep the reason to ${POLICY_REASON_MAX} characters.`)
+  .optional()
+  .transform((value) => value || undefined)
+
+const MARK_RANGE = 'Enter marks from 0 to 100.'
+const MarkSchema = z.number().int('Marks are whole numbers.').min(0, MARK_RANGE).max(100, MARK_RANGE)
+const gradeValues = {
+  minPercent: MarkSchema,
+  maxPercent: MarkSchema,
+  pass: z.boolean(),
+  label: z.string().max(100, 'Keep each label to 100 characters.').nullable(),
+}
+
+/**
+ * Every changed row of every grading scale in one request, so one save is one version. `expected` is what the screen
+ * had loaded for that row, so that one person's save cannot silently undo another's.
+ */
+export const GradeScaleSaveSchema = z.object({
+  changes: z.array(z.object({ id: z.string().min(1), ...gradeValues, expected: z.object(gradeValues) })).min(1).max(100),
+  reason: PolicyReasonSchema,
+})
+export type GradeScaleChange = z.infer<typeof GradeScaleSaveSchema>['changes'][number]
+
+export interface PolicySection {
+  title: string
+  lines: string[]
+}
+
+export interface PolicyRevisionView {
+  id: string
+  at: string
+  /** null = this version was already in use when it was first put on file, so no author is known. */
+  byName: string | null
+  reason: string | null
+  /** Against the version before it; empty for the oldest one on file. */
+  changes: string[]
+  /** The whole of this version. */
+  sections: PolicySection[]
+}
+
+// ─── Identity edit history (HC-1.4) ─────────────────────────────────────────
+
+/**
+ * The details that say who a student is and how to reach the family. Class, status and exit details are Student
+ * 360's record, not this one; the photo is a file key, which would mean nothing in a list of old and new values.
+ * The order is the order changes are listed in.
+ */
+export const IDENTITY_FIELD_LABELS = {
+  firstName:            'First name',
+  lastName:             'Last name',
+  otherNames:           'Other names',
+  dateOfBirth:          'Date of birth',
+  sex:                  'Sex',
+  nationality:          'Nationality',
+  nrbNumber:            'NRB number',
+  district:             'District',
+  traditionalAuthority: 'Traditional Authority',
+  village:              'Village',
+  religion:             'Religion',
+  homeLanguage:         'Home language',
+  address:              'Address',
+  physicalAddress:      'Physical address',
+  phone:                'Phone',
+  email:                'Email',
+  guardianName:         'Guardian name',
+  guardianRelation:     'Guardian relationship',
+  guardianPhone:        'Guardian phone',
+  admissionType:        'Admission type',
+  previousSchool:       'Previous school',
+  reasonForTransfer:    'Reason for transfer',
+} as const
+
+export type IdentityField = keyof typeof IDENTITY_FIELD_LABELS
+export const IDENTITY_FIELDS = Object.keys(IDENTITY_FIELD_LABELS) as IdentityField[]
+
+export interface IdentityChange {
+  field: IdentityField
+  label: string
+  /** null = nothing was recorded. Both are null for the NRB number, which is never copied. */
+  from: string | null
+  to: string | null
+}
+
+export interface IdentityRevisionView {
+  id: string
+  at: string
+  by: string
+  changes: IdentityChange[]
+}
+
+// ─── Ending a special need (HC-1.5) ─────────────────────────────────────────
+
+export const SUPPORT_NEED_END_REASON_MAX = 300
+
+export const EndSupportNeedSchema = z.object({
+  endedReason: z
+    .string({ required_error: 'Say why this need is ending.', invalid_type_error: 'Say why this need is ending.' })
+    .trim()
+    .min(1, 'Say why this need is ending.')
+    .max(SUPPORT_NEED_END_REASON_MAX, `Keep the reason to ${SUPPORT_NEED_END_REASON_MAX} characters.`),
+})
+export type EndSupportNeedInput = z.infer<typeof EndSupportNeedSchema>
+
+/** A special need with how it ended. The three "ended" values are null while the need is current. */
+export interface SupportNeedRecord {
+  id: string
+  type: SupportNeedTypeValue
+  accommodation: string | null
+  assistiveDevice: string | null
+  identifiedAt: string | null
+  createdAt: string
+  endedAt: string | null
+  endedReason: string | null
+  /** The name of whoever ended it. */
+  endedBy: string | null
+}

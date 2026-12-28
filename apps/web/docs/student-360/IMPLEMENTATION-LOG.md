@@ -344,3 +344,26 @@ with the existing pages (from the code, not from a browser).
 
 ### Before release
 Run the integration suite once on a Neon branch. The migration is applied by the production build.
+
+## 2026-12-28: HC-1.3 to HC-1.6 merged in
+
+`hc/1.6-request-audit` (which contains 1.3 to 1.5) merged into `feat/student-360` after SIS-5.
+
+### Where the two plans met
+- `studentService.update`: the class change, the identity history and the audit entry now share one transaction. The
+  student is locked first when the class changes.
+- Returnee admission (SIS-3) overwrites identity details, which HC did not know about. It is now tracked
+  (`HC-SEAM:identity`), with an assertion in the returnee database test.
+- Guardian add and edit keep both the HC lock and the SIS "one primary" error.
+- `useDeleteSupportNeed` is gone (HC-1.5 ends a need instead).
+- SIS-5 had saved the profile page with LF line endings; it is back to CRLF.
+- Two HC tests were fitted to SIS behaviour: the profile test mocks the SIS sections, and the identity test no
+  longer changes a status through the edit form (SIS-2.4 refuses it).
+
+### Verification
+- Unit: 4,415 pass, 21 fail, the same 21 count as before the merge.
+- All 99 migrations apply in order to a fresh local Postgres 16; the student database tests pass (85). The rest of
+  the database suite was not run.
+- `tsc --noEmit`, eslint on the hand-resolved files and `next build` (without migrations) pass.
+- Not run: any screen in a browser, anything against Neon, Firebase or production.
+- No separate reviewer: the author checked the merge.
