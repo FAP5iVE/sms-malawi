@@ -41,7 +41,7 @@ const day = (value: string) => new Date(`${value.slice(0, 10)}T12:00:00`).toLoca
 const toCents = (value: string | number) => Math.round(Number(value) * 100)
 const plural = (count: number, one: string, many: string) => `${count} ${count === 1 ? one : many}`
 
-/** "MK 250 short" or "MK 250 over". Below zero is cash missing. */
+/** "MWK 250 short" or "MWK 250 over". Below zero is cash missing. */
 function varianceWords(variance: string | number): string {
   const cents = toCents(variance)
   return `${formatMWK(Math.abs(cents) / 100)} ${cents < 0 ? 'short' : 'over'}`

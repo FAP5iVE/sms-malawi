@@ -303,7 +303,7 @@ describe('importing a statement', () => {
   it('refuses lines that do not add up to the closing balance and stores nothing (T-12)', async () => {
     const err = await bankErr(importStatement(input({ closingBalance: '1475.49' }), STATEMENT(), 'finance-1', 'finance', { now: NOW }))
     expect(err).toMatchObject({ code: 'VALIDATION_ERROR', status: 422 })
-    expect(err!.message).toMatch(/do not add up.*difference of MK 0\.01/)
+    expect(err!.message).toMatch(/do not add up.*difference of MWK 0\.01/)
     expect(h.upload).not.toHaveBeenCalled()
     expect(h.imports.size).toBe(0)
   })

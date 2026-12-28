@@ -1643,6 +1643,8 @@ enum FinancialSourceType {
   FIXED_ASSET // [P8-05]
   DEPRECIATION_RUN // [P8-05]
   STOCK_MOVEMENT // [P8-06]
+  HISTORICAL_REPAIR // [P9-03] an entry posted by a repair batch; the source id is the repair item
+  ACCRUAL_CUTOVER   // [P9-04] an opening transition entry (PR-33); the source id is the repair item
 }
 
 enum PartyType {
@@ -1953,9 +1955,87 @@ model RepairScanReport {
   totals       Json
   report       Json
   reportHash   String
+  batches      RepairBatch[]
 
   @@index([createdAt])
   @@map("repair_scan_reports")
+}
+
+// [P9-02..05] A repair batch: the dry run stored in full, its approval, application, verification and reversal
+// (migration 20270114010000). Text statuses have CHECK constraints in the database.
+model RepairBatch {
+  id              String    @id @default(cuid())
+  batchNumber     Int       @unique @default(autoincrement())
+  scanId          String
+  repairClass     String
+  ruleIds         String[]
+  status          String    @default("PENDING_APPROVAL")
+  cutoverDate     DateTime? @db.Date
+  planHash        String
+  itemCount       Int
+  totalAmount     Decimal   @db.Decimal(16, 2)
+  preparedByUid   String
+  preparedAt      DateTime  @default(now())
+  decidedByUid    String?
+  decidedAt       DateTime?
+  decisionNote    String?
+  appliedByUid    String?
+  appliedAt       DateTime?
+  backupReference String?
+  reversedByUid   String?
+  reversedAt      DateTime?
+  reversalReason  String?
+  verification    Json?
+  version         Int       @default(0)
+
+  scan        RepairScanReport          @relation(fields: [scanId], references: [id], onDelete: Restrict)
+  items       RepairBatchItem[]
+  allocations ExpenseBudgetAllocation[]
+
+  // The one-live-cutover rule is a partial unique index in the migration.
+  @@index([status])
+  @@index([scanId])
+  @@map("repair_batches")
+}
+
+model RepairBatchItem {
+  id         String  @id @default(cuid())
+  batchId    String
+  seq        Int
+  ruleId     String
+  sourceType String
+  sourceId   String
+  amount     Decimal @db.Decimal(16, 2)
+  change     Json
+  status     String  @default("PLANNED")
+  result     Json?
+
+  batch RepairBatch @relation(fields: [batchId], references: [id], onDelete: Restrict)
+
+  @@unique([batchId, seq])
+  @@index([sourceType, sourceId], map: "repair_items_source_idx")
+  @@map("repair_items")
+}
+
+model RepairReviewItem {
+  id             String    @id @default(cuid())
+  ruleId         String
+  sourceType     String
+  sourceId       String
+  amount         Decimal   @db.Decimal(16, 2)
+  evidence       String
+  status         String    @default("OPEN")
+  assigneeUid    String?
+  resolutionNote String?
+  resolvedByUid  String?
+  resolvedAt     DateTime?
+  firstScanId    String?
+  createdAt      DateTime  @default(now())
+  updatedAt      DateTime  @default(now()) @updatedAt
+
+  @@unique([ruleId, sourceType, sourceId], map: "repair_review_items_source_key")
+  @@index([status])
+  @@map("repair_review_items")
 }
 
 // ─────────────────────────────────────────────────────────────────────────────────────────────────
@@ -5051,9 +5131,12 @@ model ExpenseBudgetAllocation {
   amount       Decimal  @db.Decimal(12, 2)
   createdByUid String
   createdAt    DateTime @default(now())
+  // [P9-02] Set only on rows a repair batch wrote (RA-7); reversing that batch removes them.
+  repairBatchId String?
 
-  expense Expense @relation(fields: [expenseId], references: [id])
-  budget  Budget  @relation(fields: [budgetId], references: [id])
+  expense     Expense      @relation(fields: [expenseId], references: [id])
+  budget      Budget       @relation(fields: [budgetId], references: [id])
+  repairBatch RepairBatch? @relation(fields: [repairBatchId], references: [id], onDelete: Restrict)
 
   @@unique([expenseId, budgetId])
   @@index([budgetId])

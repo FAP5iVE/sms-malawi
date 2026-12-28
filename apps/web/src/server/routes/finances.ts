@@ -178,7 +178,7 @@ const EXPORT_REPORT_TYPES: string[] = [...VALID_REPORT_TYPES, ...STATEMENT_REPOR
  *  to a literal '2025/2026' goes through this instead — a literal default
  *  quietly queries a stale (often empty) slice of data once the calendar
  *  moves on, which is exactly how the Finances summary cards ended up
- *  showing MK 0.00 against a fully-seeded database. */
+ *  showing MWK 0.00 against a fully-seeded database. */
 async function yearFrom(value: unknown): Promise<string> {
   return (await settingsService.resolvePeriod({ academicYear: value })).academicYear
 }

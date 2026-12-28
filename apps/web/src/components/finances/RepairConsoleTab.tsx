@@ -4,10 +4,11 @@
  * apps/web/src/components/finances/RepairConsoleTab.tsx
  *
  * [CHANGE TYPE]: NEW FILE
- * [PLAN]: Finance Hardening Plan P9-01 (Part 6 §5.3 classes A, B, C; §5.4 what a scan reports; SoD-12).
- * [PURPOSE]: Accounting, Repair. The dry run of the historical repair: Finance runs a scan, and everyone with access reads
- *   the kept report by class. A scan only reads the books and keeps its own report. There is nothing on this screen that
- *   changes money; applying a repair arrives in a later step and is approved by a different person than the one who scanned.
+ * [PLAN]: Finance Hardening Plan P9-01 (Part 6 §5.3 classes A, B, C; §5.4 what a scan reports; SoD-12), P9-02.
+ * [PURPOSE]: Accounting, Repair. The historical repair: Finance runs a scan, and everyone with access reads the kept
+ *   report by class. A scan only reads the books and keeps its own report. Changes happen through repair batches
+ *   (RepairBatchesPanel), each approved by a different person than the one who scanned or prepared it; records no rule may
+ *   change are on the manual-review list (RepairReviewPanel).
  * [API]: see hooks/useFinanceRepair.ts
  */
 
@@ -17,6 +18,8 @@ import { StatusText, type StatusTone } from '@/components/shared/StatusText'
 import { useRepairScan, useRepairScans, useRunRepairScan } from '@/hooks/useFinanceRepair'
 import { useFinanceAccess } from '@/hooks/usePermissions'
 import { ErrorNote, btnQuiet, money } from '@/components/settings/finance/PaymentAccountsShared'
+import { RepairBatchesPanel } from '@/components/finances/RepairBatchesPanel'
+import { RepairReviewPanel } from '@/components/finances/RepairReviewPanel'
 import type { ProposedRepairEntry, RepairClass, RepairItem, RepairRuleResult, RepairScanDetail } from '@shared/types/finance-repair'
 
 const CLASSES: Array<{ id: RepairClass; title: string; note: string }> = [
@@ -182,8 +185,8 @@ export function RepairConsoleTab() {
     <div className="space-y-6">
       <div className="flex flex-wrap items-start justify-between gap-3">
         <p className="text-sm text-muted max-w-prose">
-          A dry run of the historical repair. A scan reads the books and keeps its own report; it changes no money. Applying a repair comes
-          later and has to be approved by someone other than the person who scanned.
+          The historical repair. A scan is a dry run: it reads the books and keeps its own report, and it changes no money. Records change only
+          through a batch that someone other than the person who scanned or prepared it has approved.
         </p>
         {finance.can('repair.scan') && (
           <button type="button" className={btnQuiet} disabled={run.isPending} onClick={() => run.mutate(undefined, { onSuccess: (s) => setPicked(s.id) })}>
@@ -207,6 +210,9 @@ export function RepairConsoleTab() {
           ))}
         </div>
       )}
+
+      <RepairBatchesPanel scan={scan.data} />
+      <RepairReviewPanel scan={scan.data} />
 
       {selectedId && scan.isLoading && <div aria-busy="true" aria-label="Loading the report" className="h-32 rounded-xl bg-page animate-pulse motion-reduce:animate-none" />}
       <ErrorNote error={scan.error} fallback="Could not load the report." />

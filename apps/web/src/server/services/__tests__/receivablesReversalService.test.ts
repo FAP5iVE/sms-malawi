@@ -79,6 +79,8 @@ interface World {
   inv: Inv; lines: Line[]; payments: Pay[]; payReq: Req[]; adjReq: Req[]
   creditClaim: number; used: Array<{ amount: Decimal; invoice: { invoiceNumber: string } }>; original: { id: string; journalEntryId: string | null; status: string } | null
   appCount: number; uniqueOnCreate?: boolean
+  /** [P9-04] Where the receipt being reversed was credited. */
+  credited: Array<{ credit: Decimal; account: { code: string } }>
   charge?: { id: string; sponsorId: string; status: string; paidAmount: Decimal } | null
   plan?: { id: string; totalAmount: Decimal; installments: Array<{ id: string; dueDate: Date; amount: Decimal; paidAmount: Decimal; status: string }> }
 }
@@ -94,7 +96,9 @@ const world = (over: Partial<World> = {}): World => ({
     subtotal: dec(1000), totalAmount: dec(1000), paidAmount: dec(0), balance: dec(1000), version: 0,
   },
   lines: [line('l1')], payments: [], payReq: [], adjReq: [], creditClaim: 1, used: [],
-  original: { id: 'ft-orig', journalEntryId: 'je-orig', status: 'POSTED' }, appCount: 0, ...over,
+  original: { id: 'ft-orig', journalEntryId: 'je-orig', status: 'POSTED' }, appCount: 0,
+  // Taken under accrual: the receipt credited the receivable, so reversing it needs nothing more.
+  credited: [{ credit: dec(400), account: { code: AR } }], ...over,
 })
 
 function makeTx(w: World) {
@@ -181,6 +185,7 @@ function makeTx(w: World) {
     },
     creditApplication: { findMany: vi.fn(async () => w.used), count: vi.fn(async () => w.appCount) },
     financialTransaction: { findFirst: vi.fn(async () => w.original) },
+    journalLine: { findMany: vi.fn(async () => w.credited) },
     installmentAllocation: { findMany: vi.fn(async () => []), count: vi.fn(async () => 0) }, // [P3-09] nothing allocated to instalments here
     installmentPlan: {
       // [P3-F2] An instalment plan only when the test gives the invoice one; it is re-sized when the invoice changes.
@@ -402,6 +407,26 @@ describe('approving a payment reversal (§3.2)', () => {
     expect(h.audit).toHaveBeenCalledTimes(1)
   })
 
+  it('a receipt that went to income before accrual puts the amount back on the receivable (P9-04)', async () => {
+    setup({ credited: [{ credit: dec(400), account: { code: REVENUE } }] })
+    await approvePaymentReversal('rq1', 'hr-1', 'high_rank', undefined, NOW)
+    const event = h.recordAndPost.mock.calls[0]![1] as { type: string; eventKey: string; sourceId: string; direction: string }
+    expect(event).toMatchObject({ type: 'ACCRUAL_TRANSITION', sourceId: 'p1', eventKey: 'RESTATE', direction: 'NONE' })
+    expect(net(posted(), AR)).toBe(400)
+    expect(net(posted(), REVENUE)).toBe(-400)
+  })
+
+  it('a receipt taken under accrual needs nothing beyond the mirror (P9-04)', async () => {
+    setup()
+    await approvePaymentReversal('rq1', 'hr-1', 'high_rank', undefined, NOW)
+    expect(h.recordAndPost).not.toHaveBeenCalled()
+  })
+
+  it('refuses when the old entry cannot say where the money went (P9-04)', async () => {
+    setup({ credited: [] })
+    await expect(approvePaymentReversal('rq1', 'hr-1', 'high_rank', undefined, NOW)).rejects.toMatchObject({ code: 'STATE_CONFLICT' })
+  })
+
   it('a part reversal leaves the invoice PARTIAL', async () => {
     const w = setup({
       inv: { ...world().inv, status: 'PAID', paidAmount: dec(1000), balance: dec(0) },
@@ -453,7 +478,8 @@ describe('approving a payment reversal (§3.2)', () => {
   })
 
   it('claims an untouched credit with one conditional update', async () => {
-    const w = setup({}, { creditAmount: dec(200), studentCredits: [{ id: 'c1', refundedAmount: dec(0) }] })
+    const credited = [{ credit: dec(400), account: { code: AR } }, { credit: dec(200), account: { code: defaultCodeFor('LIAB.STUDENT_CREDIT') } }]
+    const w = setup({ credited }, { creditAmount: dec(200), studentCredits: [{ id: 'c1', refundedAmount: dec(0) }] })
     await approvePaymentReversal('rq1', 'hr-1', 'high_rank', undefined, NOW)
     expect(w.payments[0]!.status).toBe('REVERSED')
   })
@@ -545,6 +571,12 @@ describe('invoice void (§2.6, PR-07)', () => {
     const w = setup({ charge: { id: 'sc-1', sponsorId: 'sp-1', status: 'PARTIAL', paidAmount: dec(100) } })
     await expect(approveInvoiceAdjustment('ar1', 'hr-1', 'high_rank', undefined, NOW)).rejects.toThrowError(/sponsor has already paid/)
     expect(w.charge?.status).toBe('PARTIAL')
+  })
+
+  it('refuses an invoice whose fee lines do not add up to its total, before anything is posted (P9-04)', async () => {
+    setup({ inv: { ...world().inv, totalAmount: dec(1100), subtotal: dec(1100), balance: dec(1100) } })
+    await expect(approveInvoiceAdjustment('ar1', 'hr-1', 'high_rank', undefined, NOW)).rejects.toMatchObject({ status: 409 })
+    expect(h.recordAndPost).not.toHaveBeenCalled()
   })
 
   it('posts nothing for an invoice raised before accrual posting', async () => {

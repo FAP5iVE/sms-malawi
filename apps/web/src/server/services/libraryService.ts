@@ -901,7 +901,7 @@ export async function getLibraryStats() {
     prisma.borrowing.count({ where: { status: 'ACTIVE' } }),
     prisma.borrowing.count({ where: { status: 'OVERDUE' } }),
     prisma.libraryFine.count({ where: { status: { in: [...OPEN_FINE_STATUSES] } } }),
-    // [R21] The summary tile needs the MK amount outstanding, not just a
+    // [R21] The summary tile needs the MWK amount outstanding, not just a
     // count — pendingFines (count) is kept for existing callers.
     prisma.libraryFine.aggregate({ where: { status: { in: [...OPEN_FINE_STATUSES] } }, _sum: { amount: true, amountPaid: true } }),
     prisma.digitalResource.count({ where: { approved: true } }),
