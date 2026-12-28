@@ -4,7 +4,7 @@
  * [PLAN]: Finance Hardening Plan P9-04 (Part 6 §5.3 RB-9; Part 5 §4.16; INV-09).
  *
  * On a REAL Postgres: a school on the old cash basis, with fees owed for a term that has started and one that has not,
- * a settled invoice, a student credit, an unpaid library fine and a staff loan. The cutover is refused until the class A
+ * fees paid in advance for the latter (partly in an earlier financial year), a settled invoice, a student credit, an unpaid library fine and a staff loan. The cutover is refused until the class A
  * and B repairs have nothing left to do, then previewed, approved and applied; the control accounts agree with their
  * records; a reversed cutover leaves nothing behind; and afterwards an old receipt can still be reversed.
  *
@@ -72,7 +72,7 @@ const CUTOVER = '2026-12-01'
 describe.skipIf(!integrationEnabled())('accrual cutover end to end (P9-04)', () => {
   let db: TestDb
   let scanId = ''
-  const ids = {} as Record<'student' | 'open' | 'later' | 'settled' | 'payment' | 'fine' | 'staff', string>
+  const ids = {} as Record<'student' | 'open' | 'later' | 'settled' | 'ahead' | 'payment' | 'aheadPayment' | 'fine' | 'staff', string>
 
   /** Debits less credits of one account, over every posted entry. */
   const net = async (code: string) => {
@@ -124,19 +124,33 @@ describe.skipIf(!integrationEnabled())('accrual cutover end to end (P9-04)', () 
     ids.open = (await legacyInvoice('INV-CO-1', first.id, 1, 1000, 400)).id
     ids.later = (await legacyInvoice('INV-CO-2', first.id, 2, 800, 0)).id
     ids.settled = (await legacyInvoice('INV-CO-3', second.id, 1, 500, 500)).id
+    ids.ahead = (await legacyInvoice('INV-CO-4', second.id, 2, 700, 300)).id // paid ahead of term 2
 
     // Fee money from before accrual, never recorded in the ledger: the class B repair records it first.
-    for (const [invoiceId, line, amount, number] of [[ids.open, 'INV-CO-1-line', 400, '1'], [ids.settled, 'INV-CO-3-line', 500, '2']] as const) {
+    // The settings stand-in starts the financial year in January, so 200 of the advance came in the year before.
+    for (const [invoiceId, line, amount, number, paidAt] of [
+      [ids.open, 'INV-CO-1-line', 400, '2026-000001', PAID_AT], [ids.settled, 'INV-CO-3-line', 550, '2026-000002', PAID_AT],
+      [ids.ahead, 'INV-CO-4-line', 200, '2025-000001', new Date('2025-11-20T08:00:00Z')], [ids.ahead, 'INV-CO-4-line', 100, '2026-000003', PAID_AT],
+    ] as const) {
       const payment = await db.prisma.payment.create({
         data: {
-          invoiceId, amount, method: 'CASH', paidAt: PAID_AT, recordedByUid: 'old-app', paymentNumber: `PMT-2026-00000${number}`,
-          allocations: { create: [{ lineItemId: line, amount, appliedAmount: amount, excessAmount: 0 }] },
+          invoiceId, amount, method: 'CASH', paidAt, recordedByUid: 'old-app', paymentNumber: `PMT-${number}`,
+          creditAmount: amount - Math.min(amount, 500), // as repair rule RA-1 records it
+          allocations: {
+            create: [{ lineItemId: line, amount, appliedAmount: Math.min(amount, 500), excessAmount: amount - Math.min(amount, 500) }],
+          },
         },
       })
       if (invoiceId === ids.open) ids.payment = payment.id
+      if (invoiceId === ids.ahead && amount === 100) ids.aheadPayment = payment.id
     }
 
     await db.prisma.studentCredit.create({ data: { studentId: second.id, amount: 150, originalAmount: 150, reason: 'Paid ahead before' } })
+    // And 50 paid over on this year's receipt for INV-CO-3: it went to income with the rest of the receipt.
+    const over = await db.prisma.payment.findFirstOrThrow({ where: { invoiceId: ids.settled } })
+    await db.prisma.studentCredit.create({
+      data: { studentId: second.id, amount: 50, originalAmount: 50, reason: 'Overpayment', sourcePaymentId: over.id },
+    })
     ids.fine = (await db.prisma.libraryFine.create({
       data: { fineNumber: 'LFN-2026-9001', studentId: first.id, bookTitle: 'Atlas', reason: 'Late', amount: 300, markedByUid: 'librarian' },
     })).id
@@ -163,6 +177,10 @@ describe.skipIf(!integrationEnabled())('accrual cutover end to end (P9-04)', () 
     await expect(prepare()).rejects.toMatchObject({ code: 'STATE_CONFLICT' })
 
     const repair = await prepareRepairBatch({ scanId, repairClass: 'B', ruleIds: ['RB-1'] }, FINANCE)
+    const link = await prepareRepairBatch({ scanId, repairClass: 'A', ruleIds: ['RA-2'] }, FINANCE) // the credit to its payment
+    await approveRepairBatch(link.batchId!, 'checked', HIGH)
+    await applyRepairBatch(link.batchId!, 'pre-P9-A', FINANCE, NOW)
+
     // A repair batch waiting for approval holds the cutover back as well.
     expect((await getCutoverStatus(CUTOVER, NOW)).checks.filter((c) => !c.passed).map((c) => c.id)).toEqual(['batches', 'repairs'])
     await approveRepairBatch(repair.batchId!, 'checked', HIGH)
@@ -184,13 +202,13 @@ describe.skipIf(!integrationEnabled())('accrual cutover end to end (P9-04)', () 
     const prepared = await prepare()
     const batch = await getRepairBatch(prepared.batchId!)
     expect(batch.items.map((i) => [i.sourceType, i.amount])).toEqual([
-      ['INVOICE_SET', '0.00'], ['INVOICE', expect.any(String)], ['INVOICE', expect.any(String)],
-      ['STUDENT_CREDIT_SET', '150.00'], ['LIBRARY_FINE', '300.00'], ['STAFF_LOAN_BOOK', '600.00'],
+      ['INVOICE_SET', '0.00'], ['INVOICE', expect.any(String)], ['INVOICE', expect.any(String)], ['INVOICE', expect.any(String)],
+      ['STUDENT_CREDIT_SET', '200.00'], ['LIBRARY_FINE', '300.00'], ['STAFF_LOAN_BOOK', '600.00'],
     ])
-    expect(batch.items.filter((i) => i.sourceType === 'INVOICE').map((i) => i.amount).sort()).toEqual(['600.00', '800.00'])
+    expect(batch.items.filter((i) => i.sourceType === 'INVOICE').map((i) => i.amount).sort()).toEqual(['600.00', '700.00', '800.00'])
     const effect = Object.fromEntries(batch.cutoverEffect!.controlAccounts.map((a) => [a.code, [a.ledgerAfter, a.differenceAfter]]))
     expect(effect).toEqual({
-      '1100': ['1400.00', '0.00'], '1110': ['300.00', '0.00'], '1150': ['600.00', '0.00'], '2200': ['150.00', '0.00'], '2210': ['800.00', '0.00'],
+      '1100': ['1800.00', '0.00'], '1110': ['300.00', '0.00'], '1150': ['600.00', '0.00'], '2200': ['200.00', '0.00'], '2210': ['1500.00', '0.00'],
     })
     expect(await balances()).toEqual(before) // previewing posts nothing
     await expect(prepare()).rejects.toMatchObject({ code: 'STATE_CONFLICT' })
@@ -215,17 +233,18 @@ describe.skipIf(!integrationEnabled())('accrual cutover end to end (P9-04)', () 
     expect(applied.verification).toMatchObject({ trialBalance: { balanced: true }, auditChain: { ok: true } })
 
     expect(await balances()).toMatchObject({
-      '1100': '1400.00', '1110': '300.00', '1150': '600.00', '2200': '-150.00', '2210': '-800.00',
-      '3200': '-1350.00', // fees 600 + fine 300 + loan 600, less credit 150
-      '4000': before['4000'], // no income is recognised twice
+      '1100': '1800.00', '1110': '300.00', '1150': '600.00', '2200': '-200.00', '2210': '-1500.00',
+      '3200': '-1150.00', // fees 600 + fine 300 + loan 600, less credit 150 and the 200 received last year
+      '4000': (Number(before['4000']) + 150).toFixed(2), // not income: 100 paid ahead for term 2 and the 50 paid over
     })
     expect(await ties()).toEqual({
-      '1100': ['1400.00', '1400.00', 'AGREES'], '1110': ['300.00', '300.00', 'AGREES'], '1150': ['600.00', '600.00', 'AGREES'],
-      '2200': ['150.00', '150.00', 'AGREES'], '2210': ['800.00', '800.00', 'AGREES'],
+      '1100': ['1800.00', '1800.00', 'AGREES'], '1110': ['300.00', '300.00', 'AGREES'], '1150': ['600.00', '600.00', 'AGREES'],
+      '2200': ['200.00', '200.00', 'AGREES'], '2210': ['1500.00', '1500.00', 'AGREES'],
     })
     expect(await invoice(ids.open)).toMatchObject({ recognitionStatus: 'POSTED' })
     expect(await invoice(ids.settled)).toMatchObject({ recognitionStatus: 'POSTED' })
     expect(await invoice(ids.later)).toMatchObject({ recognitionStatus: 'DEFERRED' })
+    expect(await invoice(ids.ahead)).toMatchObject({ recognitionStatus: 'DEFERRED' })
     expect((await db.prisma.libraryFine.findUniqueOrThrow({ where: { id: ids.fine } })).accruedAt).not.toBeNull()
     expect((await getCutoverStatus(CUTOVER, NOW)).applied).toMatchObject({ cutoverDate: CUTOVER })
     await expect(prepare()).rejects.toMatchObject({ code: 'STATE_CONFLICT' })
@@ -251,13 +270,22 @@ describe.skipIf(!integrationEnabled())('accrual cutover end to end (P9-04)', () 
 
     const request = await requestPaymentReversal({ paymentId: ids.payment, reason: 'Cheque bounced' }, FINANCE.uid, FINANCE.role)
     await approvePaymentReversal(request.id, HIGH.uid, HIGH.role)
-    expect(await net('1100')).toBe('1800.00')
+    expect(await net('1100')).toBe('2200.00')
     // The mirror took 400 out of income; the restatement puts it back, since the fee was still earned.
     expect(await net('4000')).toBe(income)
-    expect((await ties())['1100']).toEqual(['1800.00', '1800.00', 'AGREES'])
+    expect((await ties())['1100']).toEqual(['2200.00', '2200.00', 'AGREES'])
+
+    // The same for money paid ahead: it is owed again, and what is deferred to term start does not change.
+    const ahead = await requestPaymentReversal({ paymentId: ids.aheadPayment, reason: 'Cheque bounced' }, FINANCE.uid, FINANCE.role)
+    await approvePaymentReversal(ahead.id, HIGH.uid, HIGH.role)
+    expect(await net('1100')).toBe('2300.00')
+    expect(await net('4000')).toBe(income)
+    expect((await ties())['2210']).toEqual(['1500.00', '1500.00', 'AGREES'])
 
     await releaseDeferredRevenue(new Date('2027-01-11T06:00:00Z'))
     expect((await ties())['2210']).toEqual(['0.00', '0.00', 'AGREES'])
+    // At term start the whole of term 2 (800 and 700) is income, once.
+    expect(await net('4000')).toBe((Number(income) - 1500).toFixed(2))
 
     await expect(reverseRepairBatch(prepared.batchId!, 'too late', HIGH)).rejects.toMatchObject({ code: 'STATE_CONFLICT' })
   })

@@ -10,8 +10,12 @@
  *     invoices  Dr Student fees receivable  the open balance
  *                 Cr Deferred fee income        the unpaid fees of a term that has not started
  *                 Cr Transition adjustment      the rest
+ *               and, for fees already paid for a term that has not started (income received in advance is a liability):
+ *               Dr Fee income                   what was received this financial year
+ *               Dr Transition adjustment        what was received in an earlier one
+ *                 Cr Deferred fee income
  *               Every invoice from before accrual, open or settled, becomes a posted one (its lines say what is recognised).
- *     credits   Dr Transition adjustment / Cr Student credit liability     what the ledger does not yet carry, per student
+ *     credits   Dr Fee income or Transition adjustment / Cr Student credit liability     what the ledger does not yet carry
  *     fines     Dr Library fines receivable / Cr Transition adjustment     each unpaid fine never accrued
  *     loans     Dr Staff loans receivable / Cr Transition adjustment       principal owed that the ledger does not carry
  *
@@ -21,13 +25,13 @@
  */
 import 'server-only'
 import type { Prisma } from '@prisma/client'
-import { add, allocate, eq, gt, lt, min, money, sub, sum, ZERO } from '@/lib/money'
+import { add, allocate, eq, gt, lt, min, money, sub, sum, ZERO, type MoneyLike } from '@/lib/money'
 import { prisma } from '@/lib/prisma'
 import { FinancialError } from '@/server/lib/financialUnitOfWork'
 import { createMappingResolver } from '@/server/services/accountMappingService'
 import { CONTROL_TIES, controlAccountReport } from '@/server/services/controlAccountService'
 import { standingCutover } from '@/server/services/cutoverState'
-import { assertDateOpen } from '@/server/services/financialPeriodService'
+import { assertDateOpen, fiscalYearOf, monthsOfFiscalYear } from '@/server/services/financialPeriodService'
 import { dayToDate, recognitionDayFor, type TermDates } from '@/server/services/invoiceAccrualService'
 import type { AccrueInvoice, EntryLine, RepairAction } from '@/server/services/repairActions'
 import { canonicalJson } from '@/server/services/repairService'
@@ -55,6 +59,12 @@ interface RecognitionSettings {
   mode: RevenueRecognitionMode
   currentAcademicYear: string
   termDates: TermDates
+}
+
+/** The first day of the financial year the cutover falls in: income received before it belongs to an earlier year. */
+async function yearStartFor(cutoverDate: string): Promise<string> {
+  const startMonth = Number(await settingsService.get(SETTING_KEYS.FINANCE_FISCAL_YEAR_START_MONTH)) || 1
+  return monthsOfFiscalYear(fiscalYearOf(cutoverDate, startMonth), startMonth)[0]!.startDate
 }
 
 async function recognitionSettings(): Promise<RecognitionSettings> {
@@ -123,38 +133,53 @@ export interface InvoiceConversion {
   balance: string
   /** The part of the balance that goes to deferred income; the rest of the balance goes to the transition adjustment. */
   deferred: string
+  /** Fees already paid for a term that has not started: moved to deferred income, by when the money came in. */
+  advance: { total: string; thisYear: string; earlierYears: string }
 }
 
 /**
- * What one invoice becomes. Fees of a term that has not started stay unearned for as much of them as is still owed: that
- * part of the line is not yet recognised and the daily job releases it at term start. Money already received went to
- * revenue when it came in and stays there.
+ * What one invoice becomes. Fees of a term that has not started are unearned, whether they are still owed or were paid in
+ * advance: that part of each line is not yet recognised and the daily job releases it at term start. `receivedEarlierYears`
+ * is what was received on the invoice before the current financial year began.
  */
-export function convertInvoice(invoice: CutoverInvoice, recognitionDay: string, cutoverDate: string): InvoiceConversion {
+export function convertInvoice(
+  invoice: CutoverInvoice, recognitionDay: string, cutoverDate: string, receivedEarlierYears: MoneyLike = ZERO,
+): InvoiceConversion {
   const balance = money(invoice.balance)
   const notStarted = recognitionDay > cutoverDate
-  const fees = invoice.lineItems.filter((l) => l.kind === 'FEE' && gt(l.balance, ZERO))
-  const toDefer = notStarted && gt(balance, ZERO) && fees.length > 0 ? min(balance, sum(fees.map((l) => l.balance))) : ZERO
-  const shares = gt(toDefer, ZERO) ? allocate(toDefer, fees.map((l) => l.balance)) : []
-  const shareOf = new Map(fees.map((l, i) => [l.id, shares[i] ?? ZERO]))
+  const fees = invoice.lineItems.filter((l) => l.kind === 'FEE' && gt(l.amount, ZERO))
+  const owing = fees.filter((l) => gt(l.balance, ZERO))
+  const owed = notStarted && gt(balance, ZERO) && owing.length > 0 ? min(balance, sum(owing.map((l) => l.balance))) : ZERO
+  const owedShares = gt(owed, ZERO) ? allocate(owed, owing.map((l) => l.balance)) : []
+  const owedOf = new Map(owing.map((l, i) => [l.id, owedShares[i] ?? ZERO]))
+
+  // What has been paid towards fees: never more than the fees not already counted as owed. Credit set off against the
+  // invoice counts as paid, even where it was not spread over the lines.
+  const room = notStarted && fees.length > 0 ? sub(min(invoice.totalAmount, sum(fees.map((l) => l.amount))), owed) : ZERO
+  const advance = gt(room, ZERO) && gt(invoice.paidAmount, ZERO) ? min(invoice.paidAmount, room) : ZERO
+  const advanceShares = gt(advance, ZERO) ? allocate(advance, fees.map((l) => sub(l.amount, owedOf.get(l.id) ?? ZERO))) : []
+  const advanceOf = new Map(fees.map((l, i) => [l.id, advanceShares[i] ?? ZERO]))
+
+  const earlierYears = gt(receivedEarlierYears, ZERO) ? min(advance, receivedEarlierYears) : ZERO
   const day = dayToDate(recognitionDay).toISOString()
 
   return {
     balance: balance.toFixed(2),
-    deferred: toDefer.toFixed(2),
+    deferred: owed.toFixed(2),
+    advance: { total: advance.toFixed(2), thisYear: sub(advance, earlierYears).toFixed(2), earlierYears: earlierYears.toFixed(2) },
     accrue: {
       id: invoice.id,
       version: invoice.version,
       total: text(invoice.totalAmount),
       balance: balance.toFixed(2),
-      status: gt(toDefer, ZERO) ? 'DEFERRED' : 'POSTED',
+      status: gt(add(owed, advance), ZERO) ? 'DEFERRED' : 'POSTED',
       recognitionDate: day,
       recognitionDateBefore: invoice.recognitionDate?.toISOString() ?? null,
       lines: invoice.lineItems.map((l) => ({
         id: l.id,
         version: l.version,
         grossAmount: l.grossAmount === null ? add(l.amount, l.discountShare).toFixed(2) : text(l.grossAmount),
-        recognisedAmount: sub(add(l.amount, l.sponsorFundedShare), shareOf.get(l.id) ?? ZERO).toFixed(2),
+        recognisedAmount: sub(add(l.amount, l.sponsorFundedShare), add(owedOf.get(l.id) ?? ZERO, advanceOf.get(l.id) ?? ZERO)).toFixed(2),
         recognitionDate: day,
         before: {
           grossAmount: l.grossAmount === null ? null : text(l.grossAmount),
@@ -177,9 +202,10 @@ const transition = (
 })
 
 async function planInvoices(
-  db: PlanDb, plan: CutoverPlan, cutoverDate: string, codes: Record<'AR.STUDENT' | 'LIAB.DEFERRED_INCOME' | 'EQUITY.TRANSITION', string>,
+  db: PlanDb, plan: CutoverPlan, cutoverDate: string,
+  codes: Record<'AR.STUDENT' | 'LIAB.DEFERRED_INCOME' | 'EQUITY.TRANSITION' | 'REVENUE.FEE.TUITION', string>,
 ): Promise<void> {
-  const settings = await recognitionSettings()
+  const [settings, yearStart] = await Promise.all([recognitionSettings(), yearStartFor(cutoverDate)])
   const invoices = await db.invoice.findMany({
     where: { recognitionStatus: 'NOT_POSTED', status: { not: 'VOID' } },
     select: {
@@ -192,6 +218,8 @@ async function planInvoices(
         },
         orderBy: { id: 'asc' },
       },
+      payments: { where: { status: 'RECORDED' }, select: { amount: true, creditAmount: true, paidAt: true } },
+      creditApplications: { where: { reversedAt: null }, select: { amount: true, appliedAt: true } },
     },
     orderBy: { id: 'asc' },
   })
@@ -211,8 +239,13 @@ async function planInvoices(
       mode: settings.mode, academicYear: invoice.academicYear, term: invoice.term,
       currentAcademicYear: settings.currentAcademicYear, termDates: settings.termDates, today: cutoverDate,
     })
-    const conversion = convertInvoice(invoice, day, cutoverDate)
-    if (eq(conversion.balance, ZERO)) settled.push(conversion)
+    const receivedEarlierYears = sum([
+      ...invoice.payments.filter((p) => schoolDayOf(p.paidAt) < yearStart).map((p) => sub(p.amount, p.creditAmount)),
+      ...invoice.creditApplications.filter((a) => schoolDayOf(a.appliedAt) < yearStart).map((a) => a.amount),
+    ])
+    const conversion = convertInvoice(invoice, day, cutoverDate, receivedEarlierYears)
+    // Nothing owed and nothing paid in advance: there is nothing to post.
+    if (eq(conversion.balance, ZERO) && eq(conversion.advance.total, ZERO)) settled.push(conversion)
     else open.push({ invoice, conversion })
   }
 
@@ -220,7 +253,7 @@ async function planInvoices(
     const chunk = settled.slice(from, from + SETTLED_CHUNK)
     plan.items.push({
       ruleId: CUTOVER_RULE, sourceType: 'INVOICE_SET', sourceId: chunk[0]!.accrue.id, amount: '0.00',
-      summary: `Mark ${chunk.length} settled invoice(s) as posted. Nothing is owed on them, so nothing is posted.`,
+      summary: `Mark ${chunk.length} settled invoice(s) as posted. Nothing is owed or unearned on them, so nothing is posted.`,
       actions: [{ op: 'accrue-invoices', invoices: chunk.map((c) => c.accrue) }],
     })
   }
@@ -229,22 +262,46 @@ async function planInvoices(
     const party = { partyType: 'STUDENT' as const, partyId: invoice.studentId }
     const balance = money(conversion.balance)
     const rest = sub(balance, conversion.deferred)
-    const lines: EntryLine[] = [
-      { accountCode: codes['AR.STUDENT'], debit: balance.toFixed(2), ...party, description: `${invoice.invoiceNumber}: fees owed` },
-    ]
+    const { advance } = conversion
+    const lines: EntryLine[] = []
+    const say = (what: string) => `${invoice.invoiceNumber}: ${what}`
+    if (gt(balance, ZERO)) {
+      lines.push({ accountCode: codes['AR.STUDENT'], debit: balance.toFixed(2), ...party, description: say('fees owed') })
+    }
     if (gt(conversion.deferred, ZERO)) {
-      lines.push({ accountCode: codes['LIAB.DEFERRED_INCOME'], credit: conversion.deferred, description: `${invoice.invoiceNumber}: term not started` })
+      lines.push({ accountCode: codes['LIAB.DEFERRED_INCOME'], credit: conversion.deferred, description: say('term not started') })
     }
     if (gt(rest, ZERO)) {
-      lines.push({ accountCode: codes['EQUITY.TRANSITION'], credit: rest.toFixed(2), description: `${invoice.invoiceNumber}: opening balance` })
+      lines.push({ accountCode: codes['EQUITY.TRANSITION'], credit: rest.toFixed(2), description: say('opening balance') })
     }
+    // Fee money taken before accrual was booked as tuition income whatever the fee, so it comes out of there.
+    if (gt(advance.thisYear, ZERO)) {
+      lines.push({ accountCode: codes['REVENUE.FEE.TUITION'], debit: advance.thisYear, description: say('received before the term started') })
+    }
+    if (gt(advance.earlierYears, ZERO)) {
+      lines.push({ accountCode: codes['EQUITY.TRANSITION'], debit: advance.earlierYears, description: say('received in an earlier year') })
+    }
+    if (gt(advance.total, ZERO)) {
+      lines.push({ accountCode: codes['LIAB.DEFERRED_INCOME'], credit: advance.total, description: say('paid in advance') })
+    }
+
+    const parts = [
+      ...(gt(balance, ZERO) ? [
+        `MWK ${balance.toFixed(2)} receivable${gt(conversion.deferred, ZERO) ? `, of which MWK ${conversion.deferred} is deferred to term start` : ''}`,
+      ] : []),
+      ...(gt(advance.total, ZERO) ? [`MWK ${advance.total} paid in advance moves to deferred income`] : []),
+    ]
+    const amount = add(balance, advance.total).toFixed(2)
     plan.items.push({
-      ruleId: CUTOVER_RULE, sourceType: 'INVOICE', sourceId: invoice.id, amount: balance.toFixed(2),
-      summary: `${invoice.invoiceNumber}: MWK ${balance.toFixed(2)} receivable`
-        + (gt(conversion.deferred, ZERO) ? `, of which MWK ${conversion.deferred} is deferred to term start.` : '.'),
+      ruleId: CUTOVER_RULE, sourceType: 'INVOICE', sourceId: invoice.id, amount,
+      summary: `${invoice.invoiceNumber}: ${parts.join('; ')}.`,
       actions: [
         { op: 'accrue-invoices', invoices: [conversion.accrue] },
-        transition(cutoverDate, balance.toFixed(2), invoice.invoiceNumber, `Opening receivable, invoice ${invoice.invoiceNumber}`, lines),
+        transition(
+          cutoverDate, amount, invoice.invoiceNumber,
+          gt(balance, ZERO) ? `Opening receivable, invoice ${invoice.invoiceNumber}` : `Fees paid in advance, invoice ${invoice.invoiceNumber}`,
+          lines,
+        ),
       ],
     })
   }
@@ -253,10 +310,13 @@ async function planInvoices(
 // ─── Student credits ──────────────────────────────────────────────────────────────────────────────────────────────
 
 async function planCredits(
-  db: PlanDb, plan: CutoverPlan, cutoverDate: string, codes: Record<'LIAB.STUDENT_CREDIT' | 'EQUITY.TRANSITION', string>,
+  db: PlanDb, plan: CutoverPlan, cutoverDate: string,
+  codes: Record<'LIAB.STUDENT_CREDIT' | 'EQUITY.TRANSITION' | 'REVENUE.FEE.TUITION', string>,
 ): Promise<void> {
   const [held, ledger] = await Promise.all([
-    db.studentCredit.findMany({ where: { status: 'OPEN' }, select: { studentId: true, amount: true } }),
+    db.studentCredit.findMany({
+      where: { status: 'OPEN' }, select: { studentId: true, amount: true, paymentId: true, sourcePaymentId: true },
+    }),
     db.journalLine.findMany({
       where: { account: { code: codes['LIAB.STUDENT_CREDIT'] }, journalEntry: { status: { in: ['POSTED', 'REVERSED'] } } },
       select: { partyType: true, partyId: true, debit: true, credit: true },
@@ -278,6 +338,21 @@ async function planCredits(
     })
   }
 
+  // Credit left over from a payment taken the old way this financial year still sits in this year's income. The old way
+  // named no payment account and booked the whole receipt as income; a payment into an account booked its credit as a
+  // liability at the time.
+  const sourceOf = (c: (typeof held)[number]) => c.paymentId ?? c.sourcePaymentId
+  const yearStart = await yearStartFor(cutoverDate)
+  const payments = await db.payment.findMany({
+    where: { id: { in: held.map(sourceOf).filter((id): id is string => !!id) }, financialAccountId: null, status: 'RECORDED' },
+    select: { id: true, paidAt: true },
+  })
+  const inIncome = new Set(payments.filter((p) => schoolDayOf(p.paidAt) >= yearStart).map((p) => p.id))
+  const fromThisYear = new Map<string, ReturnType<typeof money>>()
+  for (const c of held) {
+    if (inIncome.has(sourceOf(c) ?? '')) fromThisYear.set(c.studentId, add(fromThisYear.get(c.studentId) ?? ZERO, c.amount))
+  }
+
   for (const studentId of [...new Set([...open.keys(), ...booked.keys()])].sort()) {
     const difference = sub(open.get(studentId) ?? ZERO, booked.get(studentId) ?? ZERO)
     if (eq(difference, ZERO)) continue
@@ -289,11 +364,16 @@ async function planCredits(
       continue
     }
     const amount = difference.toFixed(2)
+    const income = min(difference, fromThisYear.get(studentId) ?? ZERO)
+    const equity = sub(difference, income)
     plan.items.push({
       ruleId: CUTOVER_RULE, sourceType: 'STUDENT_CREDIT_SET', sourceId: studentId, amount,
       summary: `Open credit of MWK ${amount} owed back to a student.`,
       actions: [transition(cutoverDate, amount, 'CUTOVER-CREDIT', 'Opening student credit', [
-        { accountCode: codes['EQUITY.TRANSITION'], debit: amount, description: 'Opening student credit' },
+        ...(gt(income, ZERO)
+          ? [{ accountCode: codes['REVENUE.FEE.TUITION'], debit: income.toFixed(2), description: 'Paid ahead, not yet used' }] : []),
+        ...(gt(equity, ZERO)
+          ? [{ accountCode: codes['EQUITY.TRANSITION'], debit: equity.toFixed(2), description: 'Opening student credit' }] : []),
         { accountCode: codes['LIAB.STUDENT_CREDIT'], credit: amount, partyType: 'STUDENT', partyId: studentId, description: 'Credit held for the student' },
       ])],
     })
@@ -400,6 +480,7 @@ export async function planCutover(db: PlanDb, cutoverDate: string): Promise<Cuto
   const plan: CutoverPlan = { items: [], review: [], blockers: [] }
   const codes = await createMappingResolver(db).codes([
     'AR.STUDENT', 'AR.FINE', 'ASSET.LOAN_RECEIVABLE', 'LIAB.STUDENT_CREDIT', 'LIAB.DEFERRED_INCOME', 'EQUITY.TRANSITION',
+    'REVENUE.FEE.TUITION',
   ] as const)
   await planInvoices(db, plan, cutoverDate, codes)
   await planCredits(db, plan, cutoverDate, codes)

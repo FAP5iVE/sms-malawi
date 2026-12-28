@@ -476,7 +476,7 @@ export async function getTermDates(): Promise<{
 //  now". Any route or service that needs a default period calls these — it
 //  must never fall back to a literal year or term, because a literal is
 //  right for exactly as long as it takes the calendar to move on, and (as
-//  the Finances summary cards showing MK 0.00 demonstrated) a wrong
+//  the Finances summary cards showing MWK 0.00 demonstrated) a wrong
 //  default doesn't fail loudly, it just quietly queries an empty slice.
 // ─────────────────────────────────────────────────────────
 

@@ -53,13 +53,32 @@ describe('convertInvoice', () => {
     })
   })
 
-  it('a term that has not started: what is still owed on the fees is deferred, money received stays earned', () => {
+  it('a term that has not started: the fees are deferred, both what is still owed and what was paid in advance', () => {
     const out = convertInvoice(invoice({
       paidAmount: '400.00', balance: '600.00', lineItems: [line('l1', { paidAmount: '400.00', balance: '600.00' })],
     }), '2027-04-12', CUTOVER)
-    expect(out).toMatchObject({ balance: '600.00', deferred: '600.00' })
+    expect(out).toMatchObject({
+      balance: '600.00', deferred: '600.00', advance: { total: '400.00', thisYear: '400.00', earlierYears: '0.00' },
+    })
     expect(out.accrue.status).toBe('DEFERRED')
-    expect(out.accrue.lines[0]!.recognisedAmount).toBe('400.00')
+    expect(out.accrue.lines[0]!.recognisedAmount).toBe('0.00')
+  })
+
+  it('splits an advance by the year the money came in, never giving an earlier year more than the advance', () => {
+    const paid = invoice({ paidAmount: '1000.00', balance: '0.00', lineItems: [line('l1', { paidAmount: '1000.00', balance: '0.00' })] })
+    expect(convertInvoice(paid, '2027-04-12', CUTOVER, '250.00').advance).toEqual(
+      { total: '1000.00', thisYear: '750.00', earlierYears: '250.00' })
+    expect(convertInvoice(paid, '2027-04-12', CUTOVER, '1200.00').advance).toEqual(
+      { total: '1000.00', thisYear: '0.00', earlierYears: '1000.00' })
+  })
+
+  it('money paid towards a fine is not an advance of fees', () => {
+    const out = convertInvoice(invoice({
+      totalAmount: '1100.00', paidAmount: '100.00', balance: '1000.00',
+      lineItems: [line('l1'), line('l2', { kind: 'FINE', amount: '100.00', paidAmount: '100.00', balance: '0.00' })],
+    }), '2027-04-12', CUTOVER)
+    expect(out).toMatchObject({ deferred: '1000.00', advance: { total: '0.00' } })
+    expect(out.accrue.lines.map((l) => l.recognisedAmount)).toEqual(['0.00', '100.00'])
   })
 
   it('defers fees only: a fine on the invoice is owed but not unearned', () => {
@@ -80,12 +99,13 @@ describe('convertInvoice', () => {
     expect(out.accrue.lines.map((l) => l.recognisedAmount)).toEqual(['50.00', '50.00'])
   })
 
-  it('a settled invoice of a term that has not started is posted, with nothing deferred', () => {
+  it('a settled invoice of a term that has not started is wholly paid in advance', () => {
     const out = convertInvoice(invoice({
       paidAmount: '1000.00', balance: '0.00', lineItems: [line('l1', { paidAmount: '1000.00', balance: '0.00' })],
     }), '2027-04-12', CUTOVER)
-    expect(out).toMatchObject({ balance: '0.00', deferred: '0.00' })
-    expect(out.accrue.status).toBe('POSTED')
+    expect(out).toMatchObject({ balance: '0.00', deferred: '0.00', advance: { total: '1000.00' } })
+    expect(out.accrue.status).toBe('DEFERRED')
+    expect(out.accrue.lines[0]!.recognisedAmount).toBe('0.00')
   })
 
   it('takes the gross fee from the discount when none is stored, and adds a sponsor\'s share to what is earned', () => {

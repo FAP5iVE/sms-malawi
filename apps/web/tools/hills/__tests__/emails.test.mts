@@ -70,8 +70,8 @@ for (const e of emails) {
 
 test('subjects are about 50 characters and start with the key fact', () => {
   const by = Object.fromEntries(emails.map((e) => [e.name, e.subject.replace(/\u00a0/g, ' ')]))
-  assert.equal(by['fee-due'], 'MK 120,000 due 5 Dec 2026 for Chimwemwe Banda')
-  assert.equal(by['fee-overdue'], 'MK 120,000 overdue for Chimwemwe Banda')
+  assert.equal(by['fee-due'], 'MWK 120,000 due 5 Dec 2026 for Chimwemwe Banda')
+  assert.equal(by['fee-overdue'], 'MWK 120,000 overdue for Chimwemwe Banda')
   assert.equal(by['password-reset'], 'Reset your password (link works for 1 hour)')
   assert.equal(by['contract-soon'], 'Contract expires 20 Dec 2026: Mr John Chirwa')
   assert.ok(by['announcement-urgent']!.endsWith('…'), 'long titles are cut at a word')

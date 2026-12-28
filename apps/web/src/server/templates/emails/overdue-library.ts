@@ -27,6 +27,7 @@ function formatCurrency(amount: number, locale: string, currency: string): strin
   try {
     return new Intl.NumberFormat(locale, {
       style: 'currency', currency,
+      currencyDisplay: 'code', // "MWK", not "MK"
       minimumFractionDigits: Number.isInteger(amount) ? 0 : 2, maximumFractionDigits: 2,
     }).format(amount)
   } catch {

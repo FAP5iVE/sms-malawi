@@ -128,6 +128,6 @@ describe('opening plus movements is closing (T-12: a difference must be explaine
   })
   it('refuses a difference of one tambala and says how much', async () => {
     const parsed = await parse(...rows)
-    expect(() => assertStatementAddsUp(parsed, '100.00', '574.49')).toThrow(/difference of MK 0\.01/)
+    expect(() => assertStatementAddsUp(parsed, '100.00', '574.49')).toThrow(/difference of MWK 0\.01/)
   })
 })

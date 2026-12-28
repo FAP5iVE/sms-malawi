@@ -4,7 +4,7 @@
 //   second live bug report — see below.
 // [PURPOSE]: Fixes a real, live bug reported against the Invoice Entry &
 //   Allocation screen: "Total Fixed Fees" (and every other client-side
-//   sum) showed an enormous, garbled figure like "MK
+//   sum) showed an enormous, garbled figure like "MWK
 //   3,000,020,000,020,000.00" instead of the correct total.
 //
 //   Root cause: Prisma's Decimal type (FeeStructure.amount,
@@ -23,7 +23,7 @@
 //   [BUG FIX 2026-09-06] The first version of this fix used `value
 //   instanceof Decimal` to detect a Decimal field, importing Decimal from
 //   @prisma/client/runtime/library. That broke EVERY money field on the
-//   Invoice Entry screen a different way: "MK NaN" everywhere. In a pnpm
+//   Invoice Entry screen a different way: "MWK NaN" everywhere. In a pnpm
 //   workspace, the Decimal class this file imports and the Decimal class
 //   Prisma's generated client actually constructs query results with can
 //   end up as two different physical module instances (pnpm's strict,

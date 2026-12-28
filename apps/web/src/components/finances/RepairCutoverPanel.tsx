@@ -103,8 +103,9 @@ export function RepairCutoverPanel({ scan }: { scan: RepairScanDetail | undefine
       <div>
         <p className="text-sm font-heading font-semibold text-brand-navy">Accrual cutover</p>
         <p className="text-sm text-muted">
-          Brings unpaid fees, student credits, unpaid fines and staff loans into the ledger at one date. It is applied once,
-          after the class A and class B repairs.
+          Brings unpaid fees, student credits, unpaid fines and staff loans into the ledger at one date. Fees already paid for
+          a term that has not started become deferred income until it starts. It is applied once, after the class A and
+          class B repairs.
         </p>
       </div>
       <form className="flex flex-wrap items-end gap-2" onSubmit={(e) => { e.preventDefault(); if (asked === day) void status.refetch(); else setAsked(day) }}>

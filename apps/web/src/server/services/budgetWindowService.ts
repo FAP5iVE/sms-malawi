@@ -208,7 +208,7 @@ export async function reserveCommitment(
   const available = sub(sub(budget.allocated, held), budget.spent)
   if (gt(amount, available)) {
     throw Object.assign(
-      new Error(`Requested amount (MK ${toNumber(amount).toFixed(2)}) exceeds available budget (MK ${toNumber(available).toFixed(2)}).`),
+      new Error(`Requested amount (MWK ${toNumber(amount).toFixed(2)}) exceeds available budget (MWK ${toNumber(available).toFixed(2)}).`),
       { status: 409 },
     )
   }

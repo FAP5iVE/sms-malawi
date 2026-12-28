@@ -82,7 +82,7 @@ describe('reserving (UQ-11)', () => {
     // 10000 - (5000 reserved, 1000 of it already used = 4000 held) - 1000 spent = 5000 available
     held(5000, 1000)
     await expect(reserveCommitment(h.tx, { ...input, amount: 5000.01 }, 'maker'))
-      .rejects.toMatchObject({ status: 409, message: expect.stringContaining('exceeds available budget (MK 5000.00)') })
+      .rejects.toMatchObject({ status: 409, message: expect.stringContaining('exceeds available budget (MWK 5000.00)') })
     h.tx.budgetCommitment.create.mockResolvedValue({ id: 'c2' })
     await expect(reserveCommitment(h.tx, { ...input, amount: 5000 }, 'maker')).resolves.toBeDefined()
   })

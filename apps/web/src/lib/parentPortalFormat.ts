@@ -10,13 +10,13 @@
  */
 import type { GuardianCapability } from '@shared/constants/guardianPortal'
 
-/** "MK 150,000" (whole kwacha) or "MK 1,250.50"; "—" when unknown. Negative reads "-MK 500". */
+/** "MWK 150,000" (whole kwacha) or "MWK 1,250.50"; "—" when unknown. Negative reads "-MWK 500". */
 export function formatMwk(amount: number | null | undefined): string {
   if (amount === null || amount === undefined || !Number.isFinite(amount)) return '—'
   const whole = Number.isInteger(amount)
   const [int, frac] = Math.abs(amount).toFixed(whole ? 0 : 2).split('.')
   const grouped = int!.replace(/\B(?=(\d{3})+(?!\d))/g, ',')
-  return `${amount < 0 ? '-' : ''}MK ${grouped}${frac ? `.${frac}` : ''}`
+  return `${amount < 0 ? '-' : ''}MWK ${grouped}${frac ? `.${frac}` : ''}`
 }
 
 /** "Term 2, 2026". */

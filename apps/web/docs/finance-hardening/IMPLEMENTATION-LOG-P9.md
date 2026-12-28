@@ -44,6 +44,7 @@ Decisions I-754 to I-762.
 
 Decisions I-763 to I-776. No migration (the batch table already has the class and the date).
 
+- 2026-12-28: changed before the first use (I-767). Fees already paid for a term that has not started now move to deferred income, as the owner's accountant requires. The unit test and the integration test cover it, including money from an earlier financial year, an old overpayment and the reversal of an advance receipt.
 - Planner `accrualCutoverPlan.ts` (rule RB-9) and `accrualCutoverService.ts`; approval, apply and reverse are the repair batch flow. New action `accrue-invoices`.
 - API: `GET` and `POST /finance-repair/cutover`. Screen: Accounting, Repair, Repair batches: "Check readiness", the checks, "Prepare cutover", and the effect on each account and control account before approval.
 - Behaviour changes outside the repair code: reversing an old receipt restates the receivable (I-771); two void refusals (I-772); flags held on (I-774); two more control-account ties (I-776).
