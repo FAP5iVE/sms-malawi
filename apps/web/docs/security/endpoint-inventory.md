@@ -479,7 +479,7 @@ Columns: **Client IDs** = path params plus `body` / `query` when the handler rea
 |  | GET | `/api/exams/:id/marks` | `requirePermission(exam.viewDraftMarks)` |  | :id |
 | ● | POST | `/api/exams/:id/marks` | `requirePermission(exam.enterOwnClassMarks)` |  | :id, body |
 | ● | POST | `/api/exams/:id/release` | `requirePermission(exam.authorizeRelease)` |  | :id |
-| ● | POST | `/api/exams/:id/unlock` | `requirePermission(exam.unlockMarks)` |  | :id |
+| ● | POST | `/api/exams/:id/unlock` | `requirePermission(exam.unlockMarks)` |  | :id, body |
 |  | GET | `/api/exams/analytics/class` | `requireRole([admin,high_rank,academic,exam_officer])` |  | query |
 |  | GET | `/api/exams/analytics/top-bottom` | `requirePermission(exam.viewClassAnalytics)` |  | query |
 | ● | POST | `/api/exams/compute` | `requirePermission(exam.computeResults)` |  | body |

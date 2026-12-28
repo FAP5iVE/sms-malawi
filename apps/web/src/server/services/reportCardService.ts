@@ -121,6 +121,7 @@ import {
 import type { jsPDF } from 'jspdf'
 import { loadSignatureImage } from '@/server/services/signatureService'
 import * as attendanceService from '@/server/services/attendanceService'
+import { sealCommentEdit } from '@/server/services/history/resultSealing' // HC-SEAM:comment-seal
 import {
   FORM_NUMBERS, MSCE_AGGREGATE_BEST, MSCE_AGGREGATE_SUBJECT_COUNT, MSCE_AGGREGATE_WORST,
   getGradingTrack, getManebExamType, parseAcademicYear,
@@ -171,7 +172,7 @@ async function loadScaleRows(key: ExamTypeKey): Promise<ReportGradeScaleRow[]> {
  * for a graduating card (final form, Term 3) or if the setting is malformed —
  * the card then simply omits the line rather than printing a guess.
  */
-async function resolveNextTermStart(term: 1 | 2 | 3, academicYear: string, classForm: number): Promise<string | undefined> {
+export async function resolveNextTermStart(term: 1 | 2 | 3, academicYear: string, classForm: number): Promise<string | undefined> {
   if (term === 3 && classForm >= Math.max(...FORM_NUMBERS)) return undefined
   try {
     const td = await settingsService.getTermDates()
@@ -1307,4 +1308,7 @@ export async function saveComment(
     actorUid: actor.uid, actorRole: actor.role,
     metadata: { context: { studentId: input.studentId, term: input.term, academicYear: input.academicYear, kind: input.kind, cleared: !text } },
   })
+
+  // A published comment is part of what was released, so a finalised result gets a new version.
+  await sealCommentEdit(termResult.id, input.kind, text, actor) // HC-SEAM:comment-seal
 }

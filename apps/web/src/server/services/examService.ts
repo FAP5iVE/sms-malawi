@@ -114,6 +114,11 @@ import * as classService    from '@/server/services/classService'
 import * as auditService    from '@/server/services/auditService'
 import * as announcementService from '@/server/services/announcementService'
 import * as manebRegistration from '@/server/services/manebRegistrationService'
+import {
+  hasSealedResults, isFullyReleased, lockResultSet, resultSetState, sealClassResults, SEAL_TRANSACTION,
+  type ResultSetState,
+} from '@/server/services/history/resultSealing'
+import { REOPEN_REASON_MIN, type ReleaseClassProblem, type SealedClass } from '@shared/schemas/history'
 import type { UserRole }    from '@shared/types/roles'
 import type { CreateExamInput, UpdateExamInput, BulkMarkEntryInput, CreateManebRecordInput } from '@shared/schemas/exam'
 import type { Decimal } from '@prisma/client/runtime/library'
@@ -698,24 +703,55 @@ export async function releaseResults(examId: string, actor: ExamActor) {
     metadata: { context: { classId: exam.classId, subject: exam.subject, term: exam.term } },
   })
   logger.info({ event: 'results.released', examId, actorUid: actor.uid })
+
+  // [HC-2.1] If this completes results that had been published and then reopened, calculate and seal the corrected
+  // version now; otherwise the old version would stand until Release End-of-Term was pressed.
+  const set = { classId: exam.classId, academicYear: exam.academicYear, term: exam.term }
+  if ((await isFullyReleased(prisma, set)) && (await resultSetState(prisma, set)) === 'reopened') {
+    try {
+      await computeTermResults(set.classId, set.academicYear, set.term, actor.uid, { allowReleased: true })
+      await sealClassResults(set.classId, set.academicYear, set.term, actor)
+    } catch (err) {
+      // The exam is released either way. Release End-of-Term retries and reports what is wrong.
+      logger.error({ event: 'term_results.seal_failed', ...set, error: String(err) })
+    }
+  }
 }
 
 // Rewinds a finalized/approved/released exam back to MARKS_PENDING and flips
 // its marks to draft — a substantive results edit. AC-1: NOT an admin action;
 // gated on exam.unlockMarks (exam_officer / high_rank) at the route. Always
 // audited as a high-severity result mutation.
-export async function unlockMarks(examId: string, actor: ExamActor) {
-  const before = await prisma.exam.findUniqueOrThrow({
-    where: { id: examId }, select: { status: true, classId: true, subject: true },
-  })
-  await prisma.exam.update({ where: { id: examId }, data: { status: 'MARKS_PENDING' } })
-  await prisma.examMark.updateMany({ where: { examId }, data: { isDraft: true } })
-  await auditService.log({
-    action: 'exam.marks_unlocked', entityType: 'Exam', entityId: examId,
-    actorUid: actor.uid, actorRole: actor.role,
-    metadata: { before: { status: before.status }, context: { classId: before.classId, subject: before.subject } },
-  })
-  logger.info({ event: 'marks.unlocked', examId, fromStatus: before.status, actorUid: actor.uid })
+// [HC-2.1] The status change, the draft flip and the audit entry happen together. A reason is required once anything
+// has been published, and the class's results for the term stop being "finalised" until they are released again.
+export async function unlockMarks(examId: string, actor: ExamActor, opts: { reason?: string } = {}) {
+  const reason = opts.reason?.trim() || null
+  const fromStatus = await prisma.$transaction(async (tx) => {
+    const exam = await tx.exam.findUniqueOrThrow({
+      where: { id: examId }, select: { classId: true, subject: true, academicYear: true, term: true },
+    })
+    const set = { classId: exam.classId, academicYear: exam.academicYear, term: exam.term }
+    await lockResultSet(tx, set)
+    // Read again under the lock: a release may have run while this waited.
+    const { status } = await tx.exam.findUniqueOrThrow({ where: { id: examId }, select: { status: true } })
+    const published = status === 'RESULTS_RELEASED' || (await hasSealedResults(tx, set))
+    if (published && (reason?.length ?? 0) < REOPEN_REASON_MIN) {
+      throw httpError(400, 'These results have been published. Say why they are being reopened.')
+    }
+    await tx.exam.update({ where: { id: examId }, data: { status: 'MARKS_PENDING' } })
+    await tx.examMark.updateMany({ where: { examId }, data: { isDraft: true } })
+    await tx.termResult.updateMany({ where: set, data: { currentRevisionId: null } })
+    await auditService.log({
+      action: 'exam.marks_unlocked', entityType: 'Exam', entityId: examId,
+      actorUid: actor.uid, actorRole: actor.role,
+      metadata: {
+        before: { status },
+        context: { classId: exam.classId, subject: exam.subject, ...(reason ? { reason } : {}) },
+      },
+    }, tx)
+    return status
+  }, SEAL_TRANSACTION)
+  logger.info({ event: 'marks.unlocked', examId, fromStatus, actorUid: actor.uid })
 }
 
 /** What a learner is told when the term is not out yet (SIS-1.9). */
@@ -888,6 +924,11 @@ function toMarkComponent(exam: ExamWithMarks, studentId: string): MarkComponent 
 }
 
 export interface ComputeTermResultsOptions {
+  /** [HC-2.1] Set by the release flow, which seals the class itself. Without it, published and finalised results
+   *  cannot be recalculated, and a fully released class is sealed once calculated. */
+  allowReleased?: boolean
+  /** Role recorded on the sealing audit entry. */
+  actorRole?: string
   /** Aggregation ON only. When a subject has a CA slot with no finalised exam,
    *  the default is to refuse (the school must finish its assessments). With
    *  this flag the missing slot's weight moves to the end-of-term exam for
@@ -927,9 +968,14 @@ export async function computeTermResults(
     )
   }
 
+  const set = { classId, academicYear, term }
+  if (!opts.allowReleased && (await isFullyReleased(prisma, set)) && (await resultSetState(prisma, set)) === 'sealed') {
+    throw httpError(409, 'These results are published and finalised. Reopen an exam first, then release them again.')
+  }
+
   const ca = await getCaConfig()   // throws 409 if aggregation is on but misconfigured
 
-  const students = await prisma.student.findMany({ where: { classId, status: 'ACTIVE' } })
+  const classmates = await prisma.student.findMany({ where: { classId, status: 'ACTIVE' } })
   const allExams = await prisma.exam.findMany({
     where:   { classId, academicYear, term },
     include: { marks: true },
@@ -989,6 +1035,17 @@ export async function computeTermResults(
     }
     for (const g of gaps) caNotes.push(`Missing CA - ${g} (weight moved to the end-of-term exam).`)
   }
+
+  // [HC-2.1] A student who has since joined this class already has a result for this term from their old one. With
+  // no mark in these exams, recalculating would overwrite it with zeros, so they are left out.
+  const elsewhere = new Set(
+    (await prisma.termResult.findMany({
+      where: { studentId: { in: classmates.map((s) => s.id) }, academicYear, term, classId: { not: classId } },
+      select: { studentId: true },
+    })).map((r) => r.studentId),
+  )
+  const sat = new Set([...endBySubject.values()].flat().flatMap((e) => e.marks.map((m) => m.studentId)))
+  const students = classmates.filter((s) => !elsewhere.has(s.id) || sat.has(s.id))
 
   const results: { studentId: string; average: number; points: number | null }[] = []
 
@@ -1090,6 +1147,15 @@ export async function computeTermResults(
     }))
   )
   logger.info({ event: 'term_results.computed', classId, academicYear, term, count: results.length, caAggregated: ca.enabled, actorUid })
+
+  if (!opts.allowReleased && (await isFullyReleased(prisma, set))) {
+    try {
+      await sealClassResults(classId, academicYear, term, { uid: actorUid, role: opts.actorRole ?? 'exam_officer' })
+    } catch (err) {
+      logger.error({ event: 'term_results.seal_failed', classId, academicYear, term, error: String(err) })
+      caNotes.push('The results were calculated but not finalised. Press Release End-of-Term to finalise them.')
+    }
+  }
   return { computed: results.length, caAggregated: ca.enabled, notes: caNotes }
 }
 
@@ -1435,22 +1501,45 @@ export async function releaseTermEndResults(academicYear: string, term: number, 
 
   // Compute results for every class that had an end-of-term exam released in
   // this call, so the rankings reflect exactly what was just released.
-  const notComputed: { classId: string; className: string; reason: string }[] = []
-  if (toRelease.length > 0) {
-    const classIds = Array.from(new Set(toRelease.map((e) => e.classId)))
-    const names = new Map(
-      (await prisma.class.findMany({ where: { id: { in: classIds } }, select: { id: true, name: true } }))
-        .map((c) => [c.id, c.name]),
-    )
-    for (const classId of classIds) {
+  // [HC-2.1] Then seal every released class that is not finalised yet, so that
+  // pressing Release again repairs a class that failed part-way.
+  const notComputed: ReleaseClassProblem[] = []
+  const notSealed: ReleaseClassProblem[] = []
+  const sealed: SealedClass[] = []
+  const justReleased = new Set(toRelease.map((e) => e.classId))
+  const classIds = Array.from(new Set(endTermExams.map((e) => e.classId)))
+  const names = new Map(
+    (await prisma.class.findMany({ where: { id: { in: classIds } }, select: { id: true, name: true } }))
+      .map((c) => [c.id, c.name]),
+  )
+  for (const classId of classIds) {
+    const set = { classId, academicYear, term }
+    const className = names.get(classId) ?? classId
+    const problem = (reason: string) => ({ classId, className, reason })
+    const state = await resultSetState(prisma, set)
+    const fresh = justReleased.has(classId)
+    if (!fresh && state === 'sealed') continue
+
+    if (fresh || (await needsCalculation(set, state))) {
       try {
-        await computeTermResults(classId, academicYear, term, actor.uid)
+        const { computed } = await computeTermResults(classId, academicYear, term, actor.uid, { allowReleased: true })
+        if (computed === 0 && state !== 'empty') {
+          notSealed.push(problem('The students who sat these exams are no longer in this class, so the results could not be calculated again.'))
+          continue
+        }
       } catch (err) {
-        notComputed.push({
-          classId, className: names.get(classId) ?? classId,
-          reason: err instanceof Error ? err.message : 'Could not compute results.',
-        })
+        notComputed.push(problem(err instanceof Error ? err.message : 'Could not compute results.'))
+        continue
       }
+    }
+
+    try {
+      const { created, ...outcome } = await sealClassResults(classId, academicYear, term, actor)
+      if (outcome.students > 0) sealed.push(outcome)
+      logger.info({ event: 'term_results.sealed', classId, academicYear, term, created })
+    } catch (err) {
+      logger.error({ event: 'term_results.seal_failed', classId, academicYear, term, error: String(err) })
+      notSealed.push(problem('The results were released but could not be finalised. Press Release End-of-Term again.'))
     }
   }
 
@@ -1475,7 +1564,24 @@ export async function releaseTermEndResults(academicYear: string, term: number, 
   }
 
   logger.info({ event: 'exam.term_released', academicYear, term, released: toRelease.length, announced, notComputed: notComputed.length, actorUid: actor.uid })
-  return { released: toRelease.length, announced, announcementId, notComputed }
+  return { released: toRelease.length, announced, announcementId, notComputed, sealed, notSealed }
+}
+
+/** [HC-2.1] Whether a released class that is not finalised must be calculated before it can be sealed. */
+async function needsCalculation(
+  set: { classId: string; academicYear: string; term: number }, state: ResultSetState,
+): Promise<boolean> {
+  if (state === 'reopened' || state === 'incomplete') return true
+  if (state !== 'empty') return false
+  // Never calculated: only if the students now in the class are the ones who sat it.
+  const [exams, students] = await Promise.all([
+    prisma.exam.findMany({ where: { ...set, type: 'END_TERM' }, select: { id: true } }),
+    prisma.student.findMany({ where: { classId: set.classId, status: 'ACTIVE' }, select: { id: true } }),
+  ])
+  const marks = await prisma.examMark.count({
+    where: { examId: { in: exams.map((e) => e.id) }, studentId: { in: students.map((s) => s.id) } },
+  })
+  return marks > 0
 }
 
 // ─────────────────────────────────────────────────────────

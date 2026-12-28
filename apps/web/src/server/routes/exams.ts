@@ -98,6 +98,7 @@ import {
   RegisterManebCandidateSchema, BulkRegisterManebCandidatesSchema, UpdateManebRegistrationSchema,
   WithdrawManebRegistrationSchema, ImportManebNumbersSchema, ManebListScopeSchema,
 } from '@shared/schemas/exam'
+import { ReopenExamSchema } from '@shared/schemas/history'
 import * as manebRegistration from '@/server/services/manebRegistrationService'
 import * as examService        from '@/server/services/examService'
 import { getSignedViewUrl, canReadFile } from '@/lib/storage'
@@ -284,7 +285,11 @@ examsRouter.post('/:id/release', verifyAuth, requirePermission('exam.authorizeRe
 // exam.unlockMarks (exam_officer / high_rank) and audited in the service.
 examsRouter.post('/:id/unlock', verifyAuth, requirePermission('exam.unlockMarks'),
   async (req, res) => {
-    await examService.unlockMarks(String(req.params.id), { uid: req.user!.uid, role: req.user!.role })
+    const parsed = ReopenExamSchema.safeParse(req.body ?? {}) // [HC-2.1]
+    if (!parsed.success) return res.status(400).json({ errors: parsed.error.flatten() })
+    await examService.unlockMarks(
+      String(req.params.id), { uid: req.user!.uid, role: req.user!.role }, { reason: parsed.data.reason },
+    )
     return res.json({ success: true })
   })
 
@@ -394,7 +399,8 @@ examsRouter.post('/compute', verifyAuth, requirePermission('exam.computeResults'
       // allowIncompleteCa: only meaningful when continuous-assessment aggregation
       // is on - see examService.ComputeTermResultsOptions.
       return res.json(await examService.computeTermResults(
-        classId, academicYear, Number(term), req.user!.uid, { allowIncompleteCa: allowIncompleteCa === true },
+        classId, academicYear, Number(term), req.user!.uid,
+        { allowIncompleteCa: allowIncompleteCa === true, actorRole: req.user!.role },
       ))
     } catch (err: unknown) {
       const e = err as Error & { missingCa?: string[] }

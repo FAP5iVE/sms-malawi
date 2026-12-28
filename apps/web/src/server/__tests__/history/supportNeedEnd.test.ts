@@ -344,6 +344,7 @@ describe('what Student 360 is handed', () => {
   const db = {
     ...h.prisma,
     attendanceCorrection: { findMany: async () => [] },
+    termResultRevision: { count: async () => 0, findMany: async () => [] },
     studentIdentityRevision: { findMany: async () => [] },
   }
   const timeline = async (role: string, before?: Date) => (await Promise.all(historyTimelineSources.map((read) =>
@@ -373,6 +374,7 @@ describe('what Student 360 is handed', () => {
     const rows = await retentionContribution({
       ...h.prisma, academicPolicyRevision: none, academicTerm: none, attendanceCorrection: none,
       studentIdentityRevision: none,
+      termResultRevision: none,
     } as never)
 
     expect(rows).toContainEqual({

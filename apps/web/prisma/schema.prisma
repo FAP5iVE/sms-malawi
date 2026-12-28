@@ -2406,6 +2406,7 @@ model TermResult {
   classPosition    Int       @default(0)
   classTotal       Int       @default(0)
   releasedAt     DateTime?
+  currentRevisionId String? // [HC-2.1] the sealed version in force; null until sealed, and again while reopened
   createdAt      DateTime @default(now())
   updatedAt      DateTime @updatedAt
   teacherComments TeacherComment[]
@@ -5981,4 +5982,29 @@ model StudentIdentityRevision {
 
   @@index([studentId, recordedAt])
   @@map("student_identity_revisions")
+}
+
+// [HC-2.1] A published term result exactly as it was released. Rows are never changed; a correction adds a version.
+// No relation to TermResult, so the history outlives the row it describes.
+model TermResultRevision {
+  id                   String   @id @default(cuid())
+  termResultId         String
+  studentId            String
+  academicYear         String
+  term                 Int
+  revisionNo           Int
+  classId              String
+  contentHash          String // sha256 of the canonical JSON of content
+  content              Json
+  policyRevisionId     String? // the AcademicPolicyRevision(GRADING_SCALE) in force
+  releasedAt           DateTime
+  releasedByUid        String?
+  changeReasons        String[]
+  supersedesRevisionId String?
+  createdAt            DateTime @default(now())
+
+  @@unique([termResultId, revisionNo])
+  @@index([studentId, academicYear, term])
+  @@index([classId, academicYear, term])
+  @@map("term_result_revisions")
 }

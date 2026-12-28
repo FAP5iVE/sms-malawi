@@ -104,4 +104,34 @@ const supportNeedsEnded: TimelineSource = async ({ db, studentId, viewer, before
   })
 }
 
-export const historyTimelineSources: TimelineSource[] = [attendanceCorrections, identityRevisions, supportNeedsEnded]
+/** HC-2.1. Each published version of a term's results. Reasons for a change are read in the version history. */
+const resultRevisions: TimelineSource = async ({ db, studentId, viewer, before, limit }) => {
+  if (!hasPermission(viewer.role, 'report.viewAnyStudentPerformance')) return []
+  const rows = await db.termResultRevision.findMany({
+    where: { studentId, ...(before ? { releasedAt: { lt: before } } : {}) },
+    orderBy: { releasedAt: 'desc' },
+    take: limit + 1,
+    select: { id: true, term: true, revisionNo: true, releasedAt: true, releasedByUid: true },
+  })
+  if (rows.length === 0) return []
+  const staff = await db.staffProfile.findMany({
+    where: { uid: { in: [...new Set(rows.flatMap((r) => (r.releasedByUid ? [r.releasedByUid] : [])))] } },
+    select: { uid: true, role: true },
+  })
+  const roles = new Map(staff.map((s) => [s.uid, s.role]))
+  return rows.map((r) => {
+    const role = r.releasedByUid ? roles.get(r.releasedByUid) : undefined
+    return {
+      id: `resultRevisions:${r.id}:published`,
+      at: r.releasedAt,
+      chapter: 'academics',
+      type: 'published',
+      title: `Term ${r.term} results published (version ${r.revisionNo})`,
+      ...(role ? { actor: { role } } : {}),
+    }
+  })
+}
+
+export const historyTimelineSources: TimelineSource[] = [
+  attendanceCorrections, identityRevisions, supportNeedsEnded, resultRevisions,
+]

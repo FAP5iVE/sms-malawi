@@ -296,3 +296,51 @@ With the suite running again: 3,816 tests pass and **23 fail in 10 files**. The 
 - Against local Postgres 16: forty reject-against-cancel races (one wins, one is refused, one entry), no rejection over a competing approval, and a failed audit insert rolling both paths back.
 - Not run: the integration suite, the screen inside the running app, and the Neon adapter.
 - Review was a self-review.
+
+## 2026-12-28: HC-2.1 sealed result versions
+
+| Check | Result |
+|---|---|
+| HV-01 | `main` at `54d48b0`. Built on `feat/student-360` (`29d3b3e`), which contains HC-1.3 to HC-1.6 and SIS up to SIS-5. SIS does not edit `releaseTermEndResults`, `unlockMarks`, `computeTermResults` or `saveComment`. |
+| HV-12 | No permission key added. Reopening still needs `exam.unlockMarks`. |
+| HV-15 | One migration, `20270120000000_hc_result_revisions`. SIS-5 already uses `20270119000000`. Finance `p9-repair-apply` adds nothing this late. |
+| HV-16 | Reopen dialog and "not finalised" list added to `ResultsReleaseWorkflow` (HC-owned). |
+
+**Added**
+
+- `term_result_revisions` and `term_results.currentRevisionId`.
+- `services/history/resultSealing.ts`; `ReopenResultsDialog.tsx`; check IC-15; a retention row; a timeline source.
+- Seam `comment-seal` in `reportCardService.saveComment`.
+
+**Behaviour**
+
+- Releasing end-of-term results saves a version of each student's result. Pressing Release again changes nothing.
+- Reopening published marks needs a reason. The next release saves a new version carrying it.
+- A sealed class and term cannot be recalculated until an exam is reopened.
+- A comment edited after release saves a new version that differs only in that comment.
+- Results released before this change are saved, as they stand then, the next time Release is pressed.
+
+**Rulings**
+
+| # | Ruling | Why | Cost if wrong |
+|---|---|---|---|
+| R45 | A null `currentRevisionId` means "not finalised", including while marks are reopened | Pressing Release again can then repair any stopped step | Readers must fall back to the latest version |
+| R46 | A reason is required only once results are published or sealed | Draft marks are reopened routinely | None |
+| R47 | Recalculation is refused once sealed, not merely once released | A release that failed part-way must stay repairable | None |
+| R48 | A new content hash is compared with the latest version only; no unique index on the hash | Marks can be corrected and later corrected back | Two versions may hold the same content |
+| R49 | A comment edit copies the sealed content and changes only the comment | It must not pick up today's scale or teacher | None |
+| R50 | Recalculation skips a student whose result belongs to another class and who has no mark in these exams | It would otherwise overwrite their figures with zeros | None |
+| R51 | The release check calls SIS `isTermPublished` | One rule for "released" | A change to that rule also changes sealing |
+
+**Deferred**
+
+- A recalculation covers only students still in the class. SIS `classForPeriod` could lift this.
+
+**Verification (on `feat/student-360`)**
+
+- New tests failed before the change and pass after it.
+- History and reopen tests: 354 pass. Unit: 4452 pass, 21 fail, the same 21 as the untouched branch.
+- `typecheck` clean; `lint` 2 errors and 4 warnings, unchanged. `hills:ratchets` and one `hills:test` case fail the same way on the untouched branch.
+- Against local Postgres 16: all 100 migrations apply; release of 120 students (0.8 s), repeat release, refused recalculation, reopen and re-release, comment edit, two concurrent seals.
+- Not run: the integration suite, the screen inside the running app, and the Neon adapter.
+- Review was a self-review.
