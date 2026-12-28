@@ -18,6 +18,7 @@ import { useRepairBatch, useRepairBatches, usePrepareRepairBatch, useRepairBatch
 import { useFinanceAccess } from '@/hooks/usePermissions'
 import { ErrorNote, btnPrimary, btnQuiet, inputCls, labelCls, money } from '@/components/settings/finance/PaymentAccountsShared'
 import { RepairClassBForm } from '@/components/finances/RepairClassBForm'
+import { CutoverEffectSummary, RepairCutoverPanel } from '@/components/finances/RepairCutoverPanel'
 import type {
   PreparableRuleId, RepairBatchDetail, RepairBatchItemView, RepairBatchStatus, RepairBatchSummary, RepairItemStatus,
   RepairRuleResult, RepairScanDetail, RepairVerification,
@@ -204,6 +205,7 @@ function BatchDetail({ id }: { id: string }) {
         {batch.reversedAt && <p>Reversed by {batch.reversedByName ?? 'High Rank'} on {when(batch.reversedAt)}: {batch.reversalReason}.</p>}
       </div>
       {batch.verification && <Verification v={batch.verification} />}
+      {batch.cutoverEffect && <CutoverEffectSummary effect={batch.cutoverEffect} />}
       <div className="overflow-x-auto">
         <table className="w-full text-sm">
           <caption className="sr-only">Changes of batch {batch.batchNumber}</caption>
@@ -260,6 +262,7 @@ export function RepairBatchesPanel({ scan }: { scan: RepairScanDetail | undefine
           <RepairClassBForm key={`b-${scan.id}`} scan={scan} />
         </>
       )}
+      <RepairCutoverPanel scan={scan} />
       <ErrorNote error={batches.error} fallback="Could not load the batches." />
       {batches.data && list.length === 0 && <p className="text-sm text-muted">No batch has been prepared.</p>}
       {list.length > 0 && (

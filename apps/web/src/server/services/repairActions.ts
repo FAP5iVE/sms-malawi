@@ -10,6 +10,8 @@
  *   - What a change did (ids, the values it replaced) is returned and kept on the item; reversing uses only that.
  *   - Money is only ever moved by a register row and a journal entry; a correction is undone by its mirror.
  *   - Numbers given to old payments (RA-4) are never taken back: a number once issued is not reused.
+ *   - [P9-04] The accrual cutover converts invoices in sets (a school has many settled ones), each row still claimed by
+ *     its version and figures.
  */
 import 'server-only'
 import { randomUUID } from 'node:crypto'
@@ -61,6 +63,27 @@ export interface EntrySpec {
   linkAdvanceId?: string
 }
 
+/** One invoice line as the accrual cutover leaves it, and as it was. */
+export interface AccrueLine {
+  id: string
+  version: number
+  grossAmount: string
+  recognisedAmount: string
+  recognitionDate: string
+  before: { grossAmount: string | null; recognisedAmount: string; recognitionDate: string | null }
+}
+
+export interface AccrueInvoice {
+  id: string
+  version: number
+  total: string
+  balance: string
+  status: 'POSTED' | 'DEFERRED'
+  recognitionDate: string
+  recognitionDateBefore: string | null
+  lines: AccrueLine[]
+}
+
 export type RepairAction =
   /** Change nothing; refuse the item unless the record still holds these values. */
   | { op: 'expect'; model: RepairModel; id: string; values: Record<string, Scalar> }
@@ -71,6 +94,8 @@ export type RepairAction =
   | { op: 'rebuild-repayments'; loanId: string; replaces: string | null; rows: RebuiltRepayment[] }
   | { op: 'allocate-budget'; expenseId: string; budgetId: string; amount: string }
   | { op: 'post'; entry: EntrySpec }
+  /** [P9-04] Turn invoices from before accrual into posted ones. */
+  | { op: 'accrue-invoices'; invoices: AccrueInvoice[] }
   /** Reverse one old entry (an extra or surplus one). */
   | { op: 'reverse-entry'; journalEntryId: string; amount: string; reference: string }
 
@@ -144,6 +169,47 @@ async function spentOn(tx: FinancialTx, budgetId: string): Promise<string> {
     tx.expense.findMany({ where: { budgetId, status: 'APPROVED', budgetAllocations: { none: {} } }, select: { amount: true } }),
   ])
   return add(sum(allocated.map((a) => a.amount)), sum(unallocated.map((e) => e.amount))).toFixed(2)
+}
+
+// ─── [P9-04] Invoices into accrual, and back ──────────────────────────────────────────────────────────────────────
+
+/** Forward: from NOT_POSTED, at the version the preview read. Back: only if nothing has touched the row since. */
+async function accrueInvoices(tx: FinancialTx, invoices: AccrueInvoice[], way: 'apply' | 'reverse', now: Date): Promise<void> {
+  const back = way === 'reverse'
+  const heads = JSON.stringify(invoices.map((i) => ({
+    id: i.id, version: back ? i.version + 1 : i.version, total: i.total, balance: i.balance,
+    expect: back ? i.status : 'NOT_POSTED', status: back ? 'NOT_POSTED' : i.status,
+    day: back ? i.recognitionDateBefore : i.recognitionDate,
+  })))
+  const lines = invoices.flatMap((i) => i.lines.map((l) => ({
+    id: l.id, version: back ? l.version + 1 : l.version, ...(back ? l.before : l),
+    // Forward, what is recognised now does not matter; back, it must still be what the cutover set.
+    held: back ? l.recognisedAmount : l.before.recognisedAmount,
+  })))
+  const changedSince = () => new StaleRepair(
+    back
+      ? 'An invoice has been paid, changed or had fee income recognised since the cutover.'
+      : 'An invoice has changed since the preview.',
+  )
+
+  const invoiceCount = await tx.$executeRaw`
+    UPDATE "invoices" AS i
+    SET "recognitionStatus" = x."status"::"RecognitionStatus", "recognitionDate" = x."day", "version" = i."version" + 1, "updatedAt" = ${now}
+    FROM jsonb_to_recordset(${heads}::jsonb)
+      AS x("id" text, "version" int, "total" numeric, "balance" numeric, "expect" text, "status" text, "day" timestamp(3))
+    WHERE i."id" = x."id" AND i."version" = x."version" AND i."recognitionStatus" = x."expect"::"RecognitionStatus"
+      AND i."totalAmount" = x."total" AND i."balance" = x."balance" AND i."status" <> 'VOID'`
+  if (invoiceCount !== invoices.length) throw changedSince()
+  if (lines.length === 0) return
+
+  const lineCount = await tx.$executeRaw`
+    UPDATE "invoice_line_items" AS l
+    SET "grossAmount" = x."grossAmount", "recognisedAmount" = x."recognisedAmount", "recognitionDate" = x."recognitionDate",
+        "version" = l."version" + 1, "updatedAt" = ${now}
+    FROM jsonb_to_recordset(${JSON.stringify(lines)}::jsonb)
+      AS x("id" text, "version" int, "grossAmount" numeric, "recognisedAmount" numeric, "recognitionDate" timestamp(3), "held" numeric)
+    WHERE l."id" = x."id" AND l."version" = x."version" AND l."recognisedAmount" = x."held"`
+  if (lineCount !== lines.length) throw changedSince()
 }
 
 // ─── Apply ────────────────────────────────────────────────────────────────────────────────────────────────────────
@@ -266,6 +332,10 @@ export async function applyAction(tx: FinancialTx, action: RepairAction, ctx: Ac
       return { transactionId: posted.transactionId, journalEntryId: posted.journalEntryId }
     }
 
+    case 'accrue-invoices':
+      await accrueInvoices(tx, action.invoices, 'apply', ctx.now)
+      return {}
+
     case 'reverse-entry': {
       const original = await tx.journalEntry.findUnique({ where: { id: action.journalEntryId }, select: { status: true, financialTransactionId: true } })
       if (!original || original.status !== 'POSTED' || original.financialTransactionId) {
@@ -295,6 +365,10 @@ export async function reverseAction(
     case 'expect':
     case 'expect-unrecorded':
     case 'number-payment':
+      return
+
+    case 'accrue-invoices':
+      await accrueInvoices(tx, action.invoices, 'reverse', ctx.now)
       return
 
     case 'update':

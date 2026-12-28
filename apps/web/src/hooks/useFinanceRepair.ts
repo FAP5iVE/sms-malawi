@@ -10,14 +10,15 @@
  *   reversing it) changes records.
  * [API]: GET/POST /finance-repair/scans, GET /finance-repair/scans/:id, GET/POST /finance-repair/batches,
  *   GET /finance-repair/batches/:id, POST /finance-repair/batches/:id/{approve,reject,cancel,apply,reverse},
- *   GET /finance-repair/review-items, GET …/assignees, POST …/sync, POST …/:id/{assign,resolve}
+ *   GET /finance-repair/review-items, GET …/assignees, POST …/sync, POST …/:id/{assign,resolve},
+ *   GET/POST /finance-repair/cutover (P9-04)
  */
 
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { apiFetch } from '@/lib/api-client'
-import type { PrepareRepairBatchInput } from '@shared/schemas/finance-repair'
+import type { PrepareCutoverInput, PrepareRepairBatchInput } from '@shared/schemas/finance-repair'
 import type {
-  RepairBatchDetail, RepairBatchList, RepairPrepareResult, RepairReviewAssignee, RepairReviewList, RepairScanDetail, RepairScanList,
+  CutoverStatus, RepairBatchDetail, RepairBatchList, RepairPrepareResult, RepairReviewAssignee, RepairReviewList, RepairScanDetail, RepairScanList,
 } from '@shared/types/finance-repair'
 
 export const financeRepairKeys = {
@@ -27,6 +28,7 @@ export const financeRepairKeys = {
   batches: () => ['finance-repair', 'batches'] as const,
   batch: (id: string) => ['finance-repair', 'batch', id] as const,
   review: () => ['finance-repair', 'review'] as const,
+  cutover: (date: string) => ['finance-repair', 'cutover', date] as const,
   assignees: () => ['finance-repair', 'assignees'] as const,
 }
 
@@ -81,6 +83,7 @@ function useRefreshAfterRepair() {
   return () => {
     void qc.invalidateQueries({ queryKey: financeRepairKeys.batches() })
     void qc.invalidateQueries({ queryKey: ['finance-repair', 'batch'] })
+    void qc.invalidateQueries({ queryKey: ['finance-repair', 'cutover'] })
     void qc.invalidateQueries({ queryKey: financeRepairKeys.review() })
     void qc.invalidateQueries({ queryKey: ['finance-ledger'] })
     void qc.invalidateQueries({ queryKey: ['approvals'] })
@@ -101,6 +104,25 @@ export function usePrepareRepairBatch() {
       body.set('file', file)
       return apiFetch<RepairPrepareResult>('/finance-repair/batches', { method: 'POST', body })
     },
+    onSettled: refresh,
+  })
+}
+
+/** [P9-04] Checking the conditions reads the whole of the books, so it runs only when asked. '' is the server's default date. */
+export function useCutoverStatus(date: string | null) {
+  return useQuery({
+    queryKey: financeRepairKeys.cutover(date ?? ''),
+    queryFn: () => apiFetch<CutoverStatus>(`/finance-repair/cutover${date ? `?date=${date}` : ''}`),
+    enabled: date !== null,
+  })
+}
+
+export function usePrepareCutover() {
+  const refresh = useRefreshAfterRepair()
+  return useMutation({
+    meta: { failureTitle: 'Could not prepare the cutover' },
+    mutationFn: (input: PrepareCutoverInput) =>
+      apiFetch<RepairPrepareResult>('/finance-repair/cutover', { method: 'POST', body: JSON.stringify(input) }),
     onSettled: refresh,
   })
 }

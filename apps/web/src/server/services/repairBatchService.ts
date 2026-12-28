@@ -25,6 +25,8 @@ import { logger } from '@/lib/logger'
 import { FinancialError, runFinancialTransaction, type FinancialTx } from '@/server/lib/financialUnitOfWork'
 import { assertSegregation, resolvePerson } from '@/server/lib/selfReview'
 import { recordFinancial, verifyFinancialAuditChain } from '@/server/services/auditService'
+import { assertCutoverStillHolds, cutoverEffect } from '@/server/services/accrualCutoverPlan'
+import { standingCutover } from '@/server/services/cutoverState'
 import { controlAccountReport } from '@/server/services/controlAccountService'
 import { applyAction, postingsOf, reverseAction, type ActionContext, type ActionResult, type RepairAction } from '@/server/services/repairActions'
 import { CLASS_B_PLANNERS } from '@/server/services/repairPlannersB'
@@ -138,6 +140,8 @@ export interface NewBatch {
   plan: Plan
   evidence?: RepairEvidence
   actor: RepairActor
+  /** [P9-04] The cutover is stored whole (its own size limit is checked before), even when nothing needs converting. */
+  whole?: boolean
 }
 
 /** Writes a planned batch with its items, evidence and review findings, as one transaction. */
@@ -152,9 +156,9 @@ export async function storeBatch(input: NewBatch): Promise<RepairPrepareResult> 
     // Two people preparing at once must not both plan the same record.
     await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext('finance.repair_prepare'))`
     const taken = await takenKeys(tx, input.ruleIds)
-    const items: PlannedItem[] = plan.items.filter((i) => !taken.has(itemKey(i))).slice(0, BATCH_ITEM_CAP)
+    const items: PlannedItem[] = input.whole ? plan.items : plan.items.filter((i) => !taken.has(itemKey(i))).slice(0, BATCH_ITEM_CAP)
     const reviewCount = await keepForReview(tx, plan.review, input.scanId)
-    if (items.length === 0) {
+    if (items.length === 0 && !input.whole) {
       if (reviewCount > 0) {
         await recordFinancial(tx, {
           action: 'finance.repair_review_listed', entityType: 'RepairScanReport', entityId: input.scanId, actorUid: actor.uid,
@@ -286,8 +290,14 @@ export async function getRepairBatch(id: string): Promise<RepairBatchDetail> {
     prisma.repairBatchItem.findMany({ where: { batchId: id }, orderBy: { seq: 'asc' }, take: VIEW_ITEM_LIMIT }),
     namesOf(uidsOf(row)),
   ])
+  const open = row.repairClass === 'CUTOVER' && (row.status === 'PENDING_APPROVAL' || row.status === 'APPROVED')
+  // Every item, not only the listed ones: the totals an approver reads are of the whole batch.
+  const changes = !open ? [] : row.itemCount <= items.length
+    ? items.map((i) => i.change as unknown as StoredChange)
+    : (await prisma.repairBatchItem.findMany({ where: { batchId: id }, select: { change: true } })).map((i) => i.change as unknown as StoredChange)
   return {
     ...summaryOf(row, names),
+    cutoverEffect: open ? await cutoverEffect(changes) : null,
     verification: (row.verification as unknown as RepairVerification | null) ?? null,
     itemsTruncated: row.itemCount > items.length,
     items: items.map((i) => {
@@ -383,26 +393,24 @@ function reasonOf(err: unknown): string {
   return named ?? 'The database refused this change. The details are in the server log.'
 }
 
-export interface ApplyHooks {
-  /** Checks that must hold for the whole batch, run inside its transaction before any item (the cutover uses it). */
-  before?: (tx: FinancialTx, batch: { id: string; repairClass: string; cutoverDate: Date | null }) => Promise<void>
-}
-
 export async function applyRepairBatch(
-  id: string, backupReference: string, actor: RepairActor, hooks: ApplyHooks = {}, now: Date = new Date(),
+  id: string, backupReference: string, actor: RepairActor, now: Date = new Date(),
 ) {
   await runFinancialTransaction({ actorUid: actor.uid, timeoutMs: TX_TIMEOUT_MS }, async (tx) => {
     const batch = await claim(tx, id, ['APPROVED'], { status: 'APPLIED', appliedByUid: actor.uid, appliedAt: now, backupReference })
     const decided = await tx.repairBatch.findUniqueOrThrow({ where: { id }, select: { decidedByUid: true } })
     await openRepair(tx, id)
-    await hooks.before?.(tx, { id, repairClass: batch.repairClass, cutoverDate: batch.cutoverDate })
 
     const items = await tx.repairBatchItem.findMany({ where: { batchId: id }, orderBy: { seq: 'asc' } })
     // What High Rank approved is what runs.
-    const approved = hashOf(items.map((i) => ({
+    const stored = items.map((i) => ({
       seq: i.seq, ruleId: i.ruleId, sourceType: i.sourceType, sourceId: i.sourceId, amount: money(i.amount).toFixed(2), change: i.change,
-    })))
-    if (approved !== batch.planHash) throw new FinancialError('STATE_CONFLICT', 409, 'The stored items no longer match what was approved.')
+    }))
+    if (hashOf(stored) !== batch.planHash) throw new FinancialError('STATE_CONFLICT', 409, 'The stored items no longer match what was approved.')
+    // [P9-04] The cutover also proves that its conditions still hold and that the books still give this same plan.
+    if (batch.repairClass === 'CUTOVER') {
+      await assertCutoverStillHolds(tx, { id, cutoverDate: batch.cutoverDate }, now, stored.map(({ seq: _seq, ...rest }) => rest))
+    }
 
     let applied = 0
     const skipped: Array<{ seq: number; message: string }> = []
@@ -449,6 +457,17 @@ export async function applyRepairBatch(
 export async function reverseRepairBatch(id: string, reason: string, actor: RepairActor, now: Date = new Date()) {
   await runFinancialTransaction({ actorUid: actor.uid, timeoutMs: TX_TIMEOUT_MS }, async (tx) => {
     const batch = await claim(tx, id, ['APPLIED'], { status: 'REVERSED', reversedByUid: actor.uid, reversedAt: now, reversalReason: reason })
+    // [P9-04] The opening balances were read from books these repairs had already put right.
+    if (batch.repairClass !== 'CUTOVER') {
+      const cutover = await standingCutover(tx)
+      const own = await tx.repairBatch.findUniqueOrThrow({ where: { id }, select: { appliedAt: true } })
+      if (cutover && own.appliedAt! <= cutover.appliedAt) {
+        throw new FinancialError(
+          'STATE_CONFLICT', 409,
+          `The accrual cutover (batch ${cutover.batchNumber}) was built on this repair. Reverse the cutover first, if it can still be reversed.`,
+        )
+      }
+    }
     await openRepair(tx, id)
     const items = await tx.repairBatchItem.findMany({ where: { batchId: id, status: 'APPLIED' }, orderBy: { seq: 'desc' } })
     for (const item of items) {

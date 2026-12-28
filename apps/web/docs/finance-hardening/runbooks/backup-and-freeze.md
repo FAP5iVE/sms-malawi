@@ -325,6 +325,15 @@ The repair (plan D-05, classes A, B, C) must run against data that is not moving
 Collected by Finance, not by the system: bank and mobile-wallet statements and a cash count dated at the cutover date,
 so opening balances can be attested rather than assumed.
 
+Order on the day, inside the freeze window of §4:
+
+1. Switch on accounts registry, receivables, fines, payroll and loans (Settings, Finance, Rollout).
+2. Scan; apply class A, then class B (RB-1 to RB-3, then RB-4 and RB-5). Nothing may be left waiting.
+3. Take the backup branch. Accounting, Repair, Repair batches: check readiness, prepare the cutover.
+4. High Rank reads the effect on every account and approves; Finance applies, naming the backup.
+5. Compare the control accounts. Once term fees are released or an old receipt is reversed, the cutover can no
+   longer be reversed (I-775); going back then means restoring the branch.
+
 ## 6. Who does what
 
 | Step | Does it | Approves |

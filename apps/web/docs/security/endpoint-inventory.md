@@ -8,9 +8,9 @@ Every server entry point, extracted from source by `test/security/endpointInvent
 
 | Measure | Count |
 |---|---:|
-| Express endpoints (mounted under `/api`) | 878 |
-| — mutations (non-GET) | 436 |
-| — with a role/permission gate | 788 (405 mutations) |
+| Express endpoints (mounted under `/api`) | 880 |
+| — mutations (non-GET) | 437 |
+| — with a role/permission gate | 790 (406 mutations) |
 | — signed-in only, with a declared policy | 65 |
 | — public (no identity) | 25 |
 | — declared `cron-or-admin` | 1 |
@@ -662,6 +662,8 @@ Columns: **Client IDs** = path params plus `body` / `query` when the handler rea
 | ● | POST | `/api/finance-repair/batches/:id/cancel` | `requireFinancePermission(repair.prepare)` |  | :id |
 | ● | POST | `/api/finance-repair/batches/:id/reject` | `requireFinancePermission(repair.approve)` |  | :id |
 | ● | POST | `/api/finance-repair/batches/:id/reverse` | `requireFinancePermission(repair.reverse)` |  | :id |
+|  | GET | `/api/finance-repair/cutover` | `requireFinancePermission(repair.view)` |  | query |
+| ● | POST | `/api/finance-repair/cutover` | `requireFinancePermission(repair.prepare)` |  | body |
 |  | GET | `/api/finance-repair/review-items` | `requireFinancePermission(repair.view)` |  | — |
 | ● | POST | `/api/finance-repair/review-items/:id/assign` | `requireFinancePermission(repair.review)` |  | :id |
 | ● | POST | `/api/finance-repair/review-items/:id/resolve` | `requireFinancePermission(repair.review)` |  | :id |

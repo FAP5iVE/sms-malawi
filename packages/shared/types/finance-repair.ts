@@ -7,6 +7,8 @@
  *   report; money is exact decimal text.
  */
 
+import type { FinanceV2Module } from './settings'
+
 /** A: mechanical and verifiable. B: needs approval and creates adjusting entries. C: manual review, never auto-corrected. */
 export type RepairClass = 'A' | 'B' | 'C'
 
@@ -193,7 +195,44 @@ export interface RepairVerification {
   remaining: Array<{ ruleId: string; count: number; failed: boolean }>
 }
 
+/** [P9-04] The finance modules that must be on for the cutover, by the names the rollout screen uses. */
+export const CUTOVER_MODULES = ['accountsRegistry', 'receivables', 'fines', 'payroll', 'loans'] as const satisfies readonly FinanceV2Module[]
+export const CUTOVER_MODULE_NAMES: Record<(typeof CUTOVER_MODULES)[number], string> = {
+  accountsRegistry: 'Payment accounts', receivables: 'Receivables', fines: 'Library fines', payroll: 'Payroll', loans: 'Staff loans',
+}
+
+/** One condition of the cutover, passed or not, with why. */
+export interface CutoverCheck {
+  id: 'modules' | 'date' | 'once' | 'batches' | 'repairs'
+  label: string
+  passed: boolean
+  detail: string
+}
+
+/** Where the cutover stands, before anyone prepares it. */
+export interface CutoverStatus {
+  /** The date the figures below were checked for. */
+  date: string
+  checks: CutoverCheck[]
+  /** Records whose figures do not add up; the first ones, with `blockerCount` the exact number. */
+  blockers: Array<{ sourceId: string; evidence: string }>
+  blockerCount: number
+  applied: { batchNumber: number; cutoverDate: string } | null
+  openBatch: { id: string; batchNumber: number; status: RepairBatchStatus } | null
+}
+
+/** What the cutover entries would do to the books, shown to the person who approves them. */
+export interface CutoverEffect {
+  accounts: Array<{ code: string; name: string; debit: string; credit: string }>
+  /** Each control account against its sub-ledger, now and after the cutover. */
+  controlAccounts: Array<{
+    code: string; name: string; ledgerNow: string; ledgerAfter: string; subLedgerAfter: string; differenceAfter: string
+  }>
+}
+
 export interface RepairBatchDetail extends RepairBatchSummary {
+  /** For a cutover that is not applied yet; null otherwise. */
+  cutoverEffect: CutoverEffect | null
   items: RepairBatchItemView[]
   /** Items listed; `itemCount` is the exact number. */
   itemsTruncated: boolean

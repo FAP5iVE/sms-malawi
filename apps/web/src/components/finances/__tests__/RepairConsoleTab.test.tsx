@@ -58,7 +58,7 @@ const batch = (over: Partial<RepairBatchDetail> = {}): RepairBatchDetail => ({
   id: 'b1', batchNumber: 7, scanId: 's2', scanNumber: 2, repairClass: 'A', ruleIds: ['RA-4'], status: 'PENDING_APPROVAL', cutoverDate: null,
   itemCount: 1, totalAmount: '100.00', preparedByUid: 'u1', preparedByName: 'Mercy Banda', preparedAt: '2026-12-22T08:00:00Z',
   decidedByName: null, decidedAt: null, decisionNote: null, appliedByName: null, appliedAt: null, backupReference: null,
-  reversedByName: null, reversedAt: null, reversalReason: null, verification: null, itemsTruncated: false,
+  reversedByName: null, reversedAt: null, reversalReason: null, verification: null, itemsTruncated: false, cutoverEffect: null,
   items: [{ id: 'i1', seq: 1, ruleId: 'RA-4', sourceType: 'PAYMENT', sourceId: 'pay-1', amount: '100.00', summary: 'Number the payment of 2026-01-05.', postings: [], status: 'PLANNED', message: null }],
   ...over,
 })

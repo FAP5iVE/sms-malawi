@@ -17,6 +17,8 @@ const b = vi.hoisted(() => ({
   listReviewItems: vi.fn(), syncReviewFromRules: vi.fn(), assignReviewItem: vi.fn(), resolveReviewItem: vi.fn(),
 }))
 
+const c = vi.hoisted(() => ({ getCutoverStatus: vi.fn(), prepareCutover: vi.fn() }))
+
 vi.mock('@/lib/verifyAuth', () => ({
   verifyAuth: (req: { headers: Record<string, string>; user?: unknown }, _res: unknown, next: () => void) => {
     const role = req.headers['x-test-role']
@@ -36,6 +38,7 @@ vi.mock('@/server/services/repairService', () => ({
   listRepairScans: h.list, getRepairScan: h.get, runRepairScan: h.run,
 }))
 vi.mock('@/server/services/repairBatchService', () => b)
+vi.mock('@/server/services/accrualCutoverService', () => c)
 
 import express from 'express'
 import { FinancialError } from '@/server/lib/financialUnitOfWork'
@@ -169,15 +172,42 @@ describe('reading batches and the review list', () => {
   })
 })
 
+describe('the accrual cutover (P9-04)', () => {
+  it('its readiness is read by Finance and High Rank, as at the date asked for', async () => {
+    c.getCutoverStatus.mockResolvedValue({ ready: false })
+    for (const role of ['finance', 'high_rank']) expect((await call('GET', '/finance-repair/cutover?date=2027-01-04', role)).status).toBe(200)
+    expect(c.getCutoverStatus).toHaveBeenCalledWith('2027-01-04')
+    expect((await call('GET', '/finance-repair/cutover', 'admin')).status).toBe(403)
+    expect((await call('GET', '/finance-repair/cutover?date=04-01-2027', 'finance')).status).toBe(400)
+    expect(c.getCutoverStatus).toHaveBeenCalledTimes(2)
+  })
+
+  it('only Finance prepares it, so High Rank stays free to approve', async () => {
+    const body = { scanId: 's1', cutoverDate: '2027-01-04' }
+    for (const role of ['high_rank', 'admin', 'hr']) expect((await call('POST', '/finance-repair/cutover', role, body)).status).toBe(403)
+    expect(c.prepareCutover).not.toHaveBeenCalled()
+    c.prepareCutover.mockResolvedValue({ id: 'b9' })
+    expect((await call('POST', '/finance-repair/cutover', 'finance', body)).status).toBe(201)
+    expect(c.prepareCutover).toHaveBeenCalledWith(body, { uid: 'uid-finance', role: 'finance' })
+    expect((await call('POST', '/finance-repair/cutover', 'finance', { scanId: 's1' })).status).toBe(400)
+    expect(c.prepareCutover).toHaveBeenCalledTimes(1)
+  })
+
+  it('answers a blocked cutover with its own status', async () => {
+    c.prepareCutover.mockRejectedValue(new FinancialError('STATE_CONFLICT', 409, 'The cutover is blocked.'))
+    expect((await call('POST', '/finance-repair/cutover', 'finance', { scanId: 's1', cutoverDate: '2027-01-04' })).status).toBe(409)
+  })
+})
+
 describe('what the router offers', () => {
   it('offers exactly these routes: nothing can be edited or deleted', async () => {
     const methods = (financeRepairRouter as unknown as { stack: Array<{ route?: { path: string; methods: Record<string, boolean> } }> }).stack
       .flatMap((layer) => (layer.route ? Object.keys(layer.route.methods).map((m) => `${m.toUpperCase()} ${layer.route!.path}`) : []))
       .sort()
     expect(methods).toEqual([
-      'GET /batches', 'GET /batches/:id', 'GET /review-items', 'GET /review-items/assignees', 'GET /scans', 'GET /scans/:id',
+      'GET /batches', 'GET /batches/:id', 'GET /cutover', 'GET /review-items', 'GET /review-items/assignees', 'GET /scans', 'GET /scans/:id',
       'POST /batches', 'POST /batches/:id/apply', 'POST /batches/:id/approve', 'POST /batches/:id/cancel',
-      'POST /batches/:id/reject', 'POST /batches/:id/reverse', 'POST /review-items/:id/assign', 'POST /review-items/:id/resolve',
+      'POST /batches/:id/reject', 'POST /batches/:id/reverse', 'POST /cutover', 'POST /review-items/:id/assign', 'POST /review-items/:id/resolve',
       'POST /review-items/sync', 'POST /scans',
     ])
   })

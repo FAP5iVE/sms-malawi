@@ -12,6 +12,8 @@
  *     GET  /batches                     repair.view     the repair batches
  *     GET  /batches/:id                 repair.view     one batch with its items and verification
  *     POST /batches                     repair.prepare  prepare a batch (multipart when an attestation needs a document)
+ *     GET  /cutover                     repair.view     whether the accrual cutover may run, as at a date
+ *     POST /cutover                     repair.prepare  prepare the cutover batch (approved and applied like the others)
  *     POST /batches/:id/approve|reject  repair.approve  High Rank; never the preparer or the person who scanned (SoD-12)
  *     POST /batches/:id/cancel          repair.prepare  drop a batch that was not applied
  *     POST /batches/:id/apply           repair.apply    apply it, naming the backup taken first
@@ -33,10 +35,13 @@ import { verifyAuth } from '@/lib/verifyAuth'
 import { rateLimit } from '@/lib/ratelimit'
 import { requireFinancePermission } from '@/server/middleware/verifyPermission'
 import { sendError } from '@/server/lib/sendError'
+import * as cutover from '@/server/services/accrualCutoverService'
 import * as batches from '@/server/services/repairBatchService'
 import { getRepairScan, listRepairScans, runRepairScan } from '@/server/services/repairService'
 import {
   ApplyRepairBatchSchema,
+  CutoverStatusQuerySchema,
+  PrepareCutoverSchema,
   PrepareRepairBatchSchema,
   RepairDecisionSchema,
   RepairReasonSchema,
@@ -141,6 +146,29 @@ financeRepairRouter.post('/batches/:id/apply', verifyAuth, requireFinancePermiss
 
 financeRepairRouter.post('/batches/:id/reverse', verifyAuth, requireFinancePermission('repair.reverse'),
   step('batch-reverse', RepairReasonSchema, (req, body) => batches.reverseRepairBatch(String(req.params.id), body.reason, actorOf(req))))
+
+// ─── [P9-04] The accrual cutover ──────────────────────────────────────────────────────────────────────────────────
+
+financeRepairRouter.get('/cutover', verifyAuth, requireFinancePermission('repair.view'), async (req, res) => {
+  const parsed = CutoverStatusQuerySchema.safeParse(req.query)
+  if (!parsed.success) return res.status(400).json({ errors: parsed.error.flatten() })
+  try {
+    return res.json(await cutover.getCutoverStatus(parsed.data.date))
+  } catch (err) {
+    return sendError(res, err, tag('cutover-status'))
+  }
+})
+
+/** Prepares the cutover batch; it is then approved, applied and reversed like any other batch. */
+financeRepairRouter.post('/cutover', verifyAuth, requireFinancePermission('repair.prepare'), rateLimit('upload-ticket'), async (req, res) => {
+  const parsed = PrepareCutoverSchema.safeParse(req.body ?? {})
+  if (!parsed.success) return res.status(400).json({ errors: parsed.error.flatten() })
+  try {
+    return res.status(201).json(await cutover.prepareCutover(parsed.data, actorOf(req)))
+  } catch (err) {
+    return sendError(res, err, tag('cutover-prepare'))
+  }
+})
 
 // ─── Manual review (class C) ──────────────────────────────────────────────────────────────────────────────────────
 

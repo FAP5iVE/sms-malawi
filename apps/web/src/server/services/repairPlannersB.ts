@@ -13,6 +13,7 @@ import { add, gt, money, sum, toNumber, ZERO } from '@/lib/money'
 import { FinancialError } from '@/server/lib/financialUnitOfWork'
 import { createMappingResolver, expenseKeyForCategory } from '@/server/services/accountMappingService'
 import { paymentPostingPlan } from '@/server/services/accountingService'
+import { standingCutover } from '@/server/services/cutoverState'
 import { MISSING_QUERIES, SCAN_LIMIT, type MissingRow, type MissingSource } from '@/server/services/postingRecoveryService'
 import type { EntryLine, EntrySpec, RepairAction } from '@/server/services/repairActions'
 import { emptyPlan, text, type PlanDb, type PlanContext, type Planner } from '@/server/services/repairPlanners'
@@ -536,6 +537,9 @@ const planAttestedLoans: Planner = async (db, ctx) => {
   const lines = attestedFor(ctx, 'RB-7', (a) => a.loanId)
   const accounts = createMappingResolver(db)
   const cash = await accounts.code('ASSET.LEGACY_CASH')
+  // [P9-04] The cutover already put every loan's outstanding principal on the receivable: afterwards, recording an old
+  // payment out must not add it a second time, so the other side goes to the transition adjustment.
+  const cutover = await standingCutover(db)
   for (const a of lines) {
     const loan = await db.staffLoan.findUnique({
       where: { id: a.loanId },
@@ -560,7 +564,9 @@ const planAttestedLoans: Planner = async (db, ctx) => {
           type: 'LOAN_DISBURSEMENT', sourceType: 'STAFF_LOAN', sourceId: loan.id, eventKey: 'DISBURSEMENT', amount,
           date: noonOf(a.paidOn), reference: `LOAN-${loan.id.slice(-8).toUpperCase()}`, description: `Staff loan paid out — ${name} (attested)`,
           partyType: 'STAFF', partyId: loan.staffId,
-        }, { accountCode: await accounts.code('ASSET.LOAN_RECEIVABLE'), description: 'Staff loan principal', partyType: 'STAFF', partyId: loan.staffId }, a.reference),
+        }, cutover
+          ? { accountCode: await accounts.code('EQUITY.TRANSITION'), description: 'Loan principal carried since the accrual cutover' }
+          : { accountCode: await accounts.code('ASSET.LOAN_RECEIVABLE'), description: 'Staff loan principal', partyType: 'STAFF', partyId: loan.staffId }, a.reference),
       ],
     })
   }

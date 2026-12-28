@@ -2,7 +2,7 @@
 
 Branch `finance-hardening/p9-historical-repair`, from `main` at `973ae20` (P8 merged). Decisions: `DECISIONS-P9.md` (I-700 onward). Merge notes: `runbooks/backup-and-freeze.md` §2i. Freeze rules: same file, §4.
 
-Status: P9-01 and P9-02 done. P9-03 to P9-06 not started. P8-05 and P8-06 built (see the last section; they were gated, and the owner asked on 2026-12-22 for them to be built).
+Status: P9-01 to P9-04 done. P9-05 and P9-06 not started. P8-05 and P8-06 built (see the last section; they were gated, and the owner asked on 2026-12-22 for them to be built).
 
 ## P9-01 Scan engine and Repair console (dry run only)
 
@@ -39,6 +39,20 @@ Decisions I-754 to I-762.
 - Full unit suite: 4046 passed, 22 failed, the same 22 as on `54d48b0`. The whole integration suite has failures in this build environment (it uses a driver adapter in place of the Prisma engine); every one of them also fails on `54d48b0`.
 - Type-check clean; ESLint clean on the changed files.
 - The screen has not been looked at in a browser.
+
+## P9-04 Accrual cutover (same branch)
+
+Decisions I-763 to I-776. No migration (the batch table already has the class and the date).
+
+- Planner `accrualCutoverPlan.ts` (rule RB-9) and `accrualCutoverService.ts`; approval, apply and reverse are the repair batch flow. New action `accrue-invoices`.
+- API: `GET` and `POST /finance-repair/cutover`. Screen: Accounting, Repair, Repair batches: "Check readiness", the checks, "Prepare cutover", and the effect on each account and control account before approval.
+- Behaviour changes outside the repair code: reversing an old receipt restates the receivable (I-771); two void refusals (I-772); flags held on (I-774); two more control-account ties (I-776).
+- Also fixed: an unreadable date in a repair request answered 500 instead of 400.
+- Tests run and passing: `accrualCutoverPlan.test.ts`, the route, flag, reversal, fine and statement tests, and `accrualCutover.itest.ts` (4) on a local Postgres 16 with every migration applied. Not run on Neon.
+- Full unit suite: 4068 passed, 23 failed, the same files and tests as without these changes. `@testing-library/jest-dom` is imported by the unit setup but is not in `package.json`; it had to be added by hand for the suite to start.
+- The integration suite in this build environment (driver adapter in place of the Prisma engine) has failures; the whole suite was compared before and after, and none comes from this change.
+- Type-check clean; ESLint clean on the changed files. `endpoint-inventory.md` regenerated. `pnpm docs:security` points at `scripts/generate-security-docs.mts`, which is not in the repository.
+- The screen has not been looked at in a browser. Applying a very large cutover within the host's request time limit has not been tried.
 
 ## P8-05 Fixed assets and P8-06 Inventory valuation (branch `finance-hardening/p8-05-06-assets-inventory`, stacked on the P9-01 commit)
 

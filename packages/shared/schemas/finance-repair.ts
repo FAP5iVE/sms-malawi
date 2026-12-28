@@ -8,7 +8,11 @@
 import { z } from 'zod'
 
 const day = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Use a date as YYYY-MM-DD.').refine(
-  (value) => new Date(`${value}T00:00:00.000Z`).toISOString().slice(0, 10) === value, 'That date does not exist.',
+  (value) => {
+    // Zod runs this even when the pattern above failed, and an unreadable date throws from toISOString.
+    const date = new Date(`${value}T00:00:00.000Z`)
+    return !Number.isNaN(date.getTime()) && date.toISOString().slice(0, 10) === value
+  }, 'That date does not exist.',
 )
 const amount = z.coerce.number().positive().max(9_999_999_999).refine((n) => Math.abs(n * 100 - Math.round(n * 100)) < 1e-6, 'At most two decimals.')
 
@@ -52,6 +56,8 @@ export type PrepareRepairBatchInput = z.infer<typeof PrepareRepairBatchSchema>
 
 export const PrepareCutoverSchema = z.object({ scanId: z.string().min(1), cutoverDate: day })
 export type PrepareCutoverInput = z.infer<typeof PrepareCutoverSchema>
+/** [P9-04] The date the cutover conditions are checked for; left out, the server picks the current term's first day. */
+export const CutoverStatusQuerySchema = z.object({ date: day.optional() })
 
 export const RepairDecisionSchema = z.object({ note: z.string().trim().max(500).optional() })
 export const RepairReasonSchema = z.object({ reason: z.string().trim().min(5, 'Say why, in a few words.').max(500) })

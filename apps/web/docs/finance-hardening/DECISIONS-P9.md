@@ -95,3 +95,27 @@ Last updated: 2026-12-22.
 | I-760 | A run whose salaries a repair batch recorded as paid cannot be given a new disbursement. Reversing the batch removes the block. | Otherwise the salaries could be paid twice. | `payrollDisbursementService.createDisbursement` |
 | I-761 | Planners skip what an APPLIED batch already covers (RB-4 payments, RB-5 and RB-7 records, RB-6 components). Reversing the batch makes them findings again. | A second scan must not offer the same correction. | `repairRules` |
 | I-762 | Rules version 3: RB-2 to RB-7 look only at live, unreversed, unrepaired records. Scan again before preparing class B. | An older scan would list what is already repaired. | `repairRules` |
+
+## P9-04 Accrual cutover: I-763 to I-776
+
+[CHANGE TYPE]: ADDED. All are proposed by the implementer and **not yet confirmed**.
+
+| ID | Decision | Why | Where |
+|---|---|---|---|
+| I-763 | The cutover is a repair batch of class CUTOVER (rule RB-9): Finance prepares, High Rank approves, Finance applies, with the backup named. One cutover can be waiting or applied at a time. | D-01a asks for preview, approval and a single application; the batch flow already does that. | `accrualCutoverService`, `repair_batches` |
+| I-764 | It is prepared and applied only while: accounts registry, receivables, fines, payroll and loans are on; the date is not after today and its period is open; no class A or B batch is waiting; RA-1 to RA-7 and RB-1 to RB-5 find nothing. RB-6 to RB-8 are attestations and do not block. | The plan's preconditions ("class A done, class B approved"). | `cutoverChecks` |
+| I-765 | Applying works the plan out again and refuses if it differs from the approved one. It is all or nothing. | A record added after approval would be left out of the opening position. | `assertCutoverStillHolds` |
+| I-766 | The default date is the first day of the current term, or today if that has not come. Entries are dated the cutover date and have no cash direction. | The statements change on one day, chosen by Finance. | `defaultCutoverDate` |
+| I-767 | For a term that has not started, what is still owed on its fees (never more than the invoice balance) goes to deferred income and is released at term start. **Money already received for that term stays as income**, where it was booked. The rest of every balance goes to the transition adjustment (3200). | The plan's wording. Moving money already received out of income would restate past statements. **Accountant to confirm.** | `convertInvoice` |
+| I-768 | Settled invoices are marked as posted, 200 to an item, with no entry. An invoice whose figures do not agree blocks the cutover and is put on the manual-review list. | Nothing is owed on a settled one; a wrong one would carry a wrong balance. | `planInvoices` |
+| I-769 | Open student credit is booked per student, unpaid library fines per fine, and staff loans as one item that brings account 1150 to the principal still owed. A ledger that holds more than the records goes to manual review and nothing is posted for it. | Payroll credits 1150 without naming the person, so loans can only be compared in total. | `planCredits`, `planFines`, `planLoans` |
+| I-770 | The whole plan is one batch of at most 3,000 items; a larger one is refused. A cutover with nothing to post can still be applied. | An opening position is not cut into parts. | `CUTOVER_ITEM_CAP` |
+| I-771 | Reversing a receipt that went to income before the cutover mirrors it, then posts Dr receivable (and student credit) against the same income accounts. | The mirror alone would take income back and leave the amount owed out of the books. | `restateReversedReceipt` |
+| I-772 | After the cutover, a void or credit note on an older invoice comes out of this year's income. An invoice whose fee lines add up to more than its total cannot be voided; use credit notes. | The fee was carried in as earned or deferred; a void posts from the fee lines. | `receivablesReversalService` |
+| I-773 | After the cutover, a loan payment attested by RB-7 is booked against the transition adjustment, not the loan account. | The opening balance already holds that principal. | `planAttestedLoans` |
+| I-774 | While a cutover stands, a class A or B batch applied before it cannot be reversed, and the five modules in I-764 cannot be switched off. | The opening balances were read from those repairs, and the old paths would post outside accrual. | `reverseRepairBatch`, `assertNotHeldByCutover` |
+| I-775 | A cutover can be reversed only while the records it changed are as it left them. A later receipt reversal, or the release of deferred fees at term start, ends that. | Undoing over later work would corrupt it. Restoring the backup is then the only way back. | `reverseAction` |
+| I-776 | The control-account report now ties staff loans (1150) and deferred fees (2210), and reads "cutover applied" from the applied batch. | Both have stored figures once the cutover exists. | `controlAccountService` |
+
+**Not carried over by the cutover:** asset advances that never reached the ledger (1160, unless attested by RB-8) and unpaid expenses from before accrual that RB-1 did not book (2000). Those control accounts can still differ afterwards, and INV-09 will report it.
+
