@@ -56,6 +56,7 @@ import { StudentStatusActions } from '@/components/students/StudentStatusActions
 import { ExitRecordCard } from '@/components/students/ExitRecordCard'
 import { LoginSyncBanner } from '@/components/students/LoginSyncBanner'
 import { WelfareCard } from '@/components/students/WelfareCard'
+import { CasesCard, RiskCaseLine } from '@/components/cases/StudentCases'
 import { useAuthStore } from '@/store/authStore'
 import { StudentForm } from '@/components/students/StudentForm'
 import { StudentRiskBadge } from '@/components/shared/StudentRiskBadge'
@@ -132,6 +133,11 @@ function ProfileContent() {
   if (!student) return <p className="text-muted">Student not found.</p>
 
   const exitRecord = student.status === 'ARCHIVED' ? student.exitRecord : null
+  const caseStudent = {
+    id:        student.id,
+    name:      `${student.firstName} ${student.lastName}`,
+    riskLines: can('student.viewRiskStatus') ? (student.riskFactors ?? []).map((f) => f.detail) : [],
+  }
 
   const actionBtn =
     'inline-flex min-h-11 items-center gap-1.5 rounded-xl border border-base px-3.5 text-sm font-medium text-body transition-colors hover:bg-page'
@@ -303,6 +309,12 @@ function ProfileContent() {
                   <WelfareCard studentId={id} canEdit={can('student.editWelfare')} />
                 </div>
               )}
+
+              {/* SIS-5: what is being done about this student. The server returns only the cases this viewer may
+                  see (welfare cases need student.viewWelfare). Never printed. */}
+              {(can('student.viewRiskStatus') || can('student.viewWelfare')) && (
+                <CasesCard student={caseStudent} canOpen={student.status !== 'ARCHIVED'} />
+              )}
             </div>
           </div>
 
@@ -336,6 +348,7 @@ function ProfileContent() {
                 insights={student.riskInsights}
                 classId={student.classId}
               />
+              <RiskCaseLine student={caseStudent} canOpen={student.status !== 'ARCHIVED' && (student.riskLevel ?? 'NONE') !== 'NONE'} />
             </section>
           )}
         </ModuleSurface>
@@ -375,4 +388,4 @@ function ProfileContent() {
       )}
     </div>
   )
-}
+}

@@ -8,9 +8,9 @@ Every server entry point, extracted from source by `test/security/endpointInvent
 
 | Measure | Count |
 |---|---:|
-| Express endpoints (mounted under `/api`) | 875 |
-| — mutations (non-GET) | 430 |
-| — with a role/permission gate | 785 (399 mutations) |
+| Express endpoints (mounted under `/api`) | 881 |
+| — mutations (non-GET) | 433 |
+| — with a role/permission gate | 791 (402 mutations) |
 | — signed-in only, with a declared policy | 65 |
 | — public (no identity) | 25 |
 | — declared `cron-or-admin` | 1 |
@@ -432,6 +432,16 @@ Columns: **Client IDs** = path params plus `body` / `query` when the handler rea
 | ● | POST | `/api/calendar/events` | `requirePermission(calendar.createEvent)` |  | body |
 | ● | DELETE | `/api/calendar/events/:id` | `requirePermission(calendar.deleteEvent)` |  | :id |
 | ● | PATCH | `/api/calendar/events/:id` | `requirePermission(calendar.editEvent)` |  | :id, body |
+
+### cases
+
+| M | Method | Path | Access | Declared policy | Client IDs |
+|:-:|---|---|---|---|---|
+|  | GET | `/api/cases` | `requireRole([...STAFF_ROLES])` |  | query |
+|  | GET | `/api/cases/:id` | `requireRole([...STAFF_ROLES])` |  | :id |
+| ● | PATCH | `/api/cases/:id` | `requireRole([...STAFF_ROLES])` + `requirePermission(student.manageCases)` |  | :id, body |
+| ● | POST | `/api/cases/:id/notes` | `requireRole([...STAFF_ROLES])` + `requirePermission(student.manageCases)` |  | :id, body |
+|  | GET | `/api/cases/owners` | `requireRole([...STAFF_ROLES])` + `requirePermission(student.manageCases)` |  | — |
 
 ### classes
 
@@ -1379,6 +1389,7 @@ Columns: **Client IDs** = path params plus `body` / `query` when the handler rea
 |  | GET | `/api/students/:id` | `requireAnyPermission([student.view, student.viewOwn])` |  | :id |
 | ● | PATCH | `/api/students/:id` | `requirePermission(student.edit)` |  | :id, body |
 | ● | POST | `/api/students/:id/auth-resync` | `requirePermission(student.edit)` + `requireRole([admin])` |  | :id |
+| ● | POST | `/api/students/:id/cases` | `requirePermission(student.manageCases)` |  | :id, body |
 |  | GET | `/api/students/:id/exit-clearance` | `requirePermission(student.softDelete)` |  | :id |
 |  | GET | `/api/students/:id/fee-gate` | `requireAnyPermission([student.viewFeeStatus, student.viewOwn])` |  | :id, query |
 |  | GET | `/api/students/:id/guardians` | `requirePermission(student.view)` |  | :id |

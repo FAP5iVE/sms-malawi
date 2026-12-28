@@ -304,3 +304,43 @@ will be refused because the requester never confirmed it.
   none new against the earlier baseline.
 - `typecheck` and `next build` (without migrations) pass. `hills:contrast` passes; `hills:ratchets` fails as before.
 - Not run: any screen in a browser, anything against Neon, Firebase or production.
+
+## 2026-12-28: SIS-5 case management
+
+Built on `feat/student-360` (e80f93d). Migration `20270119000000_sis_student_cases` (additive: two tables, three
+enums, and a unique index allowing one unclosed case per student and domain).
+Numbered after the HC-1.3 to 1.6 migrations, which are on GitHub but not merged here.
+
+### Tasks
+| Task | Outcome |
+|---|---|
+| 5.1 | `student_cases` and `student_case_notes`; new permission `student.manageCases` for admin, high_rank and academic. |
+| 5.2 | `studentCaseService`, `/cases` routes, `POST /students/:id/cases`, Zod schemas, `case.*` audit actions with severities. Data check IC-13 lists cases that break the rules. |
+| 5.3 | Open-case dialog, case drawer, Cases card on the profile, `/cases` page (Mine, All open, Closed) and sidebar entry. |
+| 5.4 | The risk badge and the at-risk list show "Case open" with the owner, or "Open a case". The risk job only labels its log line. |
+| 5.5 | 15 unit tests and 3 database tests: one open case per domain (also when two are opened at once), welfare isolation, owner permission, append-only notes, outcome needed to close. |
+
+### Choices made where the plan was silent or differs
+- A welfare case can only be owned by someone who may write welfare records.
+- Added a `case.updated` audit action for changes of owner, due date or status.
+- The server decides whether a case came from a risk alert or was opened by hand.
+- No new case for an archived student, no due date in the past. A case may go from open straight to closed, and a
+  closed case is never reopened.
+- **Differs:** the Cases card is on the current profile page. The Care tab arrives with the tabbed profile (SIS-6).
+- HR can open `/cases` by address and sees welfare cases on profiles, but has no sidebar entry, because the plan
+  ties the entry to `student.viewRiskStatus`.
+- `GET /cases` has a `state` filter, and `GET /cases/owners` lists who can own a case.
+
+### Review
+No separate reviewer: the owner asked for the author to check the work, including the comparison of the new screens
+with the existing pages (from the code, not from a browser).
+
+### Verification
+- Unit: 4,279 pass, 21 fail, the same 21 count as before this phase.
+- Integration: all 96 migrations apply to a fresh local Postgres 16; the student files pass (85 tests). The rest of
+  the integration suite was not run.
+- `tsc --noEmit`, eslint on the case files and `next build` (without migrations) pass.
+- Not run: any screen in a browser, `hills:contrast`, `hills:ratchets`, anything against Neon, Firebase or production.
+
+### Before release
+Run the integration suite once on a Neon branch. The migration is applied by the production build.

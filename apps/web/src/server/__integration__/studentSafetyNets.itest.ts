@@ -163,7 +163,7 @@ describe.skipIf(!integrationEnabled())('Student 360 safety nets (SIS-0)', () => 
       const report = await runIntegrityReport()
       expect(report.academicYear).toBe(YEAR)
       expect(report.checks.map((c) => c.code)).toEqual(
-        ['IC-01', 'IC-02', 'IC-03', 'IC-04', 'IC-05', 'IC-06', 'IC-07', 'IC-08', 'IC-09', 'IC-10', 'IC-11', 'IC-14'],
+        ['IC-01', 'IC-02', 'IC-03', 'IC-04', 'IC-05', 'IC-06', 'IC-07', 'IC-08', 'IC-09', 'IC-10', 'IC-11', 'IC-13', 'IC-14'],
       )
       expect(report.checks.filter((c) => c.count > 0)).toEqual([])
     })

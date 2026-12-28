@@ -35,6 +35,7 @@
 
 /** Which module owns a risk factor — drives the deep link on the risk card. */
 import type { ApiExitRecord } from './clearance'
+import type { CaseDomain, CaseSource, CaseStatus } from '../constants/studentCases'
 export type ApiRiskDomain = 'FEES' | 'ACADEMICS' | 'ATTENDANCE' | 'LIBRARY'
 
 export interface ApiRiskFactor {
@@ -176,6 +177,77 @@ export interface ApiHighRiskStudent {
   riskScore?: number
   topFactor: string | null
   domains?: ApiRiskDomain[]
+  /** SIS-5.4: cases not yet closed (never welfare cases). */
+  openCases?: ApiOpenCaseLabel[]
+}
+
+/** "Case open · owner" beside a risk flag. */
+export interface ApiOpenCaseLabel {
+  id: string
+  domain: CaseDomain
+  ownerName: string
+}
+
+/** A student case as listed (SIS-5). Days are "YYYY-MM-DD"; instants are ISO strings. */
+export interface ApiStudentCase {
+  id: string
+  studentId: string
+  studentName: string
+  registrationNo: string
+  domain: CaseDomain
+  source: CaseSource
+  status: CaseStatus
+  title: string
+  ownerUid: string
+  ownerName: string
+  openedByName: string
+  openedAt: string
+  dueDate: string | null
+  /** Past its due date and not closed; worked out when read. */
+  overdue: boolean
+  closedAt: string | null
+  outcome: string | null
+  academicYear: string
+  term: number
+  /** Whether this viewer may add notes to it and change it. */
+  canWrite: boolean
+}
+
+export interface ApiCaseNote {
+  id: string
+  authorName: string
+  authorRole: string
+  body: string
+  createdAt: string
+}
+
+export interface ApiCaseRiskSnapshot {
+  level: 'NONE' | 'LOW' | 'MEDIUM' | 'HIGH'
+  score: number
+  factors: ApiRiskFactor[]
+}
+
+export interface ApiStudentCaseDetail extends ApiStudentCase {
+  /** The risk picture when the case was opened; null when this viewer may not see risk, or none was recorded. */
+  riskSnapshot: ApiCaseRiskSnapshot | null
+  closedByName: string | null
+  notes: ApiCaseNote[]
+}
+
+export interface ApiStudentCaseListResponse {
+  cases: ApiStudentCase[]
+  total: number
+  page: number
+  pages: number
+}
+
+/** Who may be given a case. */
+export interface ApiCaseOwner {
+  uid: string
+  name: string
+  jobTitle: string
+  /** False for someone who cannot be given a welfare case. */
+  welfare: boolean
 }
 
 export interface ApiHighRiskStudentsResponse {

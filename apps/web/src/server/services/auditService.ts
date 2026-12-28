@@ -90,6 +90,12 @@ export const ACTION_SEVERITY: Readonly<Record<string, Severity>> = {
   'student.promoted':             SEVERITY.HIGH,
   'student.class_reassigned':     SEVERITY.HIGH,
   'student.profile_printed':      SEVERITY.LOW,
+  // ── Student cases (SIS-5). Metadata never carries the title, note or outcome text.
+  'case.opened':                  SEVERITY.MEDIUM,
+  'case.updated':                 SEVERITY.MEDIUM,
+  'case.closed':                  SEVERITY.MEDIUM,
+  'case.note_added':              SEVERITY.LOW,
+  'case.welfare_viewed':          SEVERITY.LOW,
   'student.pending_action_raised':SEVERITY.MEDIUM,
   'student.pending_action_approved':SEVERITY.HIGH,
   'student.pending_action_rejected':SEVERITY.HIGH,

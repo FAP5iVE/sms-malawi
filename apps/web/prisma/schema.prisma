@@ -67,6 +67,7 @@ model Student {
   supportNeeds     StudentSupportNeed[]
   yearOutcomes     StudentYearOutcome[]
   enrollments      StudentEnrollment[] // [SIS-2] placement ledger
+  cases            StudentCase[]       // [SIS-5] what the school did about a concern
   applications     Application[]       @relation("ApplicationConvertedStudent") // [SIS-3] first admission, plus any return
   createdAt        DateTime  @default(now())
   updatedAt        DateTime  @updatedAt
@@ -5831,6 +5832,69 @@ enum EnrollmentEndReason {
   EXITED
   GRADUATED
   CORRECTION
+}
+
+// What the school did about a student who was flagged or worried someone (SIS-5). Opened by a person only.
+// At most one case per student and domain is not CLOSED (partial unique index, written by hand in the migration).
+model StudentCase {
+  id           String     @id @default(cuid())
+  studentId    String
+  student      Student    @relation(fields: [studentId], references: [id], onDelete: Restrict)
+  domain       CaseDomain
+  source       CaseSource
+  status       CaseStatus @default(OPEN)
+  title        String
+  ownerUid     String
+  openedByUid  String
+  openedAt     DateTime   @default(now())
+  dueDate      DateTime?  @db.Date
+  closedAt     DateTime?
+  closedByUid  String?
+  outcome      String?
+  riskSnapshot Json? // risk level, score and factors as at opening; never welfare
+  academicYear String // the school's current period at opening
+  term         Int
+  updatedAt    DateTime   @updatedAt
+
+  notes StudentCaseNote[]
+
+  @@index([studentId, status])
+  @@index([ownerUid, status])
+  @@map("student_cases")
+}
+
+// Append only: there is no route that edits or deletes a note.
+model StudentCaseNote {
+  id         String      @id @default(cuid())
+  caseId     String
+  case       StudentCase @relation(fields: [caseId], references: [id], onDelete: Restrict)
+  authorUid  String
+  authorRole String
+  body       String
+  createdAt  DateTime    @default(now())
+
+  @@index([caseId, createdAt])
+  @@map("student_case_notes")
+}
+
+enum CaseDomain {
+  ACADEMIC
+  ATTENDANCE
+  FEES
+  LIBRARY
+  WELFARE
+  OTHER
+}
+
+enum CaseSource {
+  RISK_ALERT
+  MANUAL
+}
+
+enum CaseStatus {
+  OPEN
+  IN_PROGRESS
+  CLOSED
 }
 
 // ===== end SIS: student 360 =====

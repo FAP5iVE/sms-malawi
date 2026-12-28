@@ -51,6 +51,8 @@ import { sendError } from '@/server/lib/sendError'
 import { parsePageParams } from '@/lib/requestLimits'
 import * as studentIntegrityService from '@/server/services/studentIntegrityService'
 import * as enrollmentService from '@/server/services/enrollmentService'
+import * as studentCaseService from '@/server/services/studentCaseService'
+import { OpenCaseSchema } from '@shared/schemas/studentCase'
 import { z } from 'zod'
 
 const StudentListQuerySchema = z.object({
@@ -203,10 +205,13 @@ studentsRouter.get(
     // SIS-1.2: the factor line can quote money owed or books out.
     const { visibility } = riskService.riskViewerFor(user?.role, user?.superUser === true)
     const students = await riskService.getHighRiskStudents(period.term, period.academicYear, limit, classIds, visibility)
+    // SIS-5.4: who is already following each student up.
+    const openCases = await studentCaseService.openCaseLabels(students.map((s) => s.id))
     res.json({
       students: students.map((s) => ({
         id: s.id, firstName: s.firstName, lastName: s.lastName, className: s.className,
         riskLevel: s.riskLevel, riskScore: s.riskScore, topFactor: s.topFactor, domains: s.domains,
+        openCases: openCases.get(s.id) ?? [],
       })),
     })
   }
@@ -432,6 +437,29 @@ studentsRouter.get(
       res.json({ placements: await enrollmentService.listForStudent(String(req.params['id'] ?? '')) })
     } catch (err) {
       return sendError(res, err, { tags: { module: 'students', route: 'placements' } })
+    }
+  }
+)
+
+// POST /students/:id/cases (SIS-5.2): open a case. A welfare case also needs student.editWelfare (service).
+studentsRouter.post(
+  '/:id/cases',
+  requirePermission('student.manageCases'),
+  async (req: Request, res: Response) => {
+    const parsed = OpenCaseSchema.safeParse(req.body)
+    if (!parsed.success) {
+      res.status(400).json({ error: parsed.error.issues[0]?.message ?? 'Check the details.' })
+      return
+    }
+    try {
+      res.status(201).json(await studentCaseService.openCase(
+        String(req.params['id'] ?? ''), parsed.data,
+        { uid: req.user!.uid, role: req.user!.role, superUser: req.user!.superUser },
+      ))
+    } catch (err) {
+      // A 409 for an existing open case names it, so the screen can open it.
+      const caseId = (err as { caseId?: string } | null)?.caseId
+      return sendError(res, err, { tags: { module: 'students', route: 'open-case' }, ...(caseId ? { extraFields: { caseId } } : {}) })
     }
   }
 )

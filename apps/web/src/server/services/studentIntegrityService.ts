@@ -215,6 +215,21 @@ async function graduatedWithoutOutcome(): Promise<ApiIntegrityCheck> {
   return check('IC-14', 'medium', 'Graduated students with no graduation year recorded', students(rows), count)
 }
 
+/** Counts students, not cases, so every sample can be opened from the Data checks page. */
+async function caseProblems(): Promise<ApiIntegrityCheck> {
+  const where = {
+    OR: [
+      { cases: { some: { status: 'CLOSED' as const, outcome: null } } },
+      { status: 'ARCHIVED' as const, cases: { some: { status: { not: 'CLOSED' as const } } } },
+    ],
+  }
+  const [count, rows] = await Promise.all([
+    prisma.student.count({ where }),
+    prisma.student.findMany({ where, select: { id: true }, orderBy: { id: 'asc' }, take: INTEGRITY_SAMPLE_SIZE }),
+  ])
+  return check('IC-13', 'medium', 'Cases closed without an outcome, or still open for a student who has left', students(rows), count)
+}
+
 // ── Placement ledger (SIS-2.3) ────────────────────────────
 
 async function withoutPlacement(): Promise<ApiIntegrityCheck> {
@@ -308,6 +323,7 @@ export const INTEGRITY_CHECKS: ReadonlyArray<(ctx: { academicYear: string }) => 
   () => sameNameAndBirthDate(),
   () => guardiansWithoutOnePrimary(),
   () => archivedWithWorkingLogin(),
+  () => caseProblems(),
   () => graduatedWithoutOutcome(),
 ]
 

@@ -290,6 +290,15 @@ export const NAV_ITEMS: readonly NavItem[] = [
   // existed and was wired to /pending-actions/counts but was sitting on
   // User Mgmt below, a page that doesn't render this queue at all and that
   // high_rank — one of the two actual reviewer roles — can't even open.
+  // [Student 360 SIS-5.3] What is being done about students who were flagged.
+  {
+    label:       'Cases',
+    mobileLabel: 'Cases',
+    href:        '/cases',
+    icon:        ClipboardList,
+    roles:       rolesFor('/cases'),
+    permission:  'student.viewRiskStatus',
+  },
   {
     label:       'Approvals',
     mobileLabel: 'Approvals',

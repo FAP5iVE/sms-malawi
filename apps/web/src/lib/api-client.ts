@@ -392,6 +392,14 @@ export const queryKeys = {
     photo: (id: string) => ['students', id, 'photo'] as const,
   },
 
+  // ── Student cases (SIS-5)
+  cases: {
+    all: () => ['cases'] as const,
+    list: (filters: Record<string, unknown>) => ['cases', 'list', filters] as const,
+    detail: (id: string) => ['cases', 'detail', id] as const,
+    owners: () => ['cases', 'owners'] as const,
+  },
+
   // ── Classes
   classes: {
     all: () => ['classes'] as const,

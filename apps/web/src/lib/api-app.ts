@@ -93,6 +93,7 @@ import { parentRouter }        from '@/server/routes/parent'
 import { guardianClaimRouter } from '@/server/routes/guardianClaim'
 import { classesRouter }       from '@/server/routes/classes'
 import { applicationsRouter }  from '@/server/routes/applications'
+import { casesRouter }         from '@/server/routes/cases'
 import { assignmentsRouter }   from '@/server/routes/assignments'
 import { attendanceRouter }    from '@/server/routes/attendance'
 import { financesRouter }      from '@/server/routes/finances'
@@ -252,6 +253,7 @@ export function createApiApp() {
   app.use('/guardians',       guardiansRouter)   // guardian PORTAL access (staff). Contact cards stay under /students.
   app.use('/classes',         classesRouter)
   app.use('/applications',    applicationsRouter)
+  app.use('/cases',           casesRouter)        // [SIS-5] student cases
   app.use('/assignments',     assignmentsRouter)
   app.use('/attendance/corrections', verifyAuth, attendanceCorrectionsRouter) // [HC-1.2]
   app.use('/attendance',      attendanceRouter)

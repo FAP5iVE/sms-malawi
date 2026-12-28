@@ -79,6 +79,8 @@ export const PAGE_ACCESS: Record<string, readonly UserRole[]> = {
   // tracked on their own pages (/placements, /library) — see
   // approvalHubService.requesterLandingUrl().
   '/approvals': ALL_STAFF,
+  // [Student 360 SIS-5.3] Readers of risk or of welfare cases. Which cases each sees is decided per case by the server.
+  '/cases': ['admin', 'high_rank', 'academic', 'hr', 'exam_officer'],
   '/user-management': ['admin'],
   '/settings': ALL_ROLES,
   // R18 — University Placement Module. [OVERHAUL] The old two-page split

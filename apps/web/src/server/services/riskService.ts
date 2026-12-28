@@ -705,12 +705,17 @@ export function riskViewerFor(role: UserRole | undefined, superUser = false): Ri
 const isHiddenDomain = (d: RiskDomain, vis: RiskVisibility): boolean =>
   (d === 'FEES' && !vis.fees) || (d === 'LIBRARY' && !vis.library) || (d === 'ATTENDANCE' && !vis.attendance)
 
+/** Replaces the detail of factors from areas this viewer may not read (also used on stored case snapshots). */
+export function redactFactors<F extends { domain: RiskDomain; detail: string }>(factors: F[], vis: RiskVisibility): F[] {
+  return factors.map((f) => (isHiddenDomain(f.domain, vis) ? { ...f, detail: REDACTED_DETAIL[f.domain] } : f))
+}
+
 export function redactAssessment(a: RiskAssessment, vis: RiskVisibility): RiskAssessment {
   const hidden = (d: RiskDomain) => isHiddenDomain(d, vis)
   if (vis.fees && vis.library && vis.attendance) return a   // nothing to hide
   return {
     ...a,
-    factors: a.factors.map((f) => (hidden(f.domain) ? { ...f, detail: REDACTED_DETAIL[f.domain] } : f)),
+    factors: redactFactors(a.factors, vis),
     insights: a.insights.filter((i) => {
       if (!vis.fees && /fee|balance|finance/i.test(i)) return false
       if (!vis.library && /library/i.test(i)) return false
