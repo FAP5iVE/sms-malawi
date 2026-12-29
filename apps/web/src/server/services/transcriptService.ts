@@ -75,9 +75,8 @@ import {
   ellipsize, fillColor, fmtDate, gradeInk, put, resolveHeadTeacher, setFace, stampPlace, strokeColor, tint, tracked, withSignature,
   type GradeTier, type PdfBranding, type PdfSignatory,
 } from '@/server/services/pdfBranding'
-import { getGradePoints, listGradingScales } from '@/server/services/gradeService'
-import { getGradingTrack } from '@shared/constants/malawi'
-import * as attendanceService from '@/server/services/attendanceService'
+import { listGradingScales } from '@/server/services/gradeService'
+import { transcriptFromRevisions, transcriptHistory } from '@/server/services/history/transcriptFromRevisions' // HC-SEAM:transcript
 import { publicationKey, publishedTermKeys } from '@/server/services/termPublication'
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -107,6 +106,23 @@ export interface TranscriptTermRecord {
   classTotal:    number
   daysPresent:   number
   daysAbsent:    number
+  /** The scale this term was graded on, as published. */
+  gradeScale?:   GradeTier[]
+}
+
+export interface TranscriptManebResult {
+  examType:     'JCE' | 'MSCE'
+  academicYear: string
+  candidateNo:  string
+  result:       string
+  points:       number | null
+  subjects:     Array<{ subject: string; grade: string }>
+}
+
+export interface TranscriptOutcome {
+  academicYear: string
+  form:         number
+  outcome:      'PROMOTED' | 'REPEATED' | 'GRADUATED' | 'AWAITING_MANEB'
 }
 
 export interface TranscriptData {
@@ -132,6 +148,8 @@ export interface TranscriptData {
   /** The system's grading scales per track — colours/labels for every grade printed. */
   gradeScales:     Record<'JCE' | 'MSCE', GradeTier[]>
   records:         TranscriptTermRecord[]
+  maneb:           TranscriptManebResult[]
+  outcomes:        TranscriptOutcome[]
   /** Terms that have computed results but are not released, so they are left off (SIS-1.9 rule). */
   withheldTerms:   number
   generatedAt:     string
@@ -143,10 +161,7 @@ export interface TranscriptData {
 
 export async function getTranscriptData(studentId: string): Promise<TranscriptData> {
   const [student, computed, identity, headTeacher, scales] = await Promise.all([
-    prisma.student.findUniqueOrThrow({
-      where:   { id: studentId },
-      include: { class: { select: { form: true } } },
-    }),
+    prisma.student.findUniqueOrThrow({ where: { id: studentId } }),
     prisma.termResult.findMany({
       where:   { studentId },
       orderBy: [{ academicYear: 'asc' }, { term: 'asc' }],
@@ -164,66 +179,8 @@ export async function getTranscriptData(studentId: string): Promise<TranscriptDa
   const published = await publishedTermKeys(prisma, computed)
   const termResults = computed.filter((r) => published.has(publicationKey(r.classId, r.academicYear, r.term)))
 
-  // TermResult.classId is a bare scalar FK with no Prisma relation to Class
-  // (no @relation on either side in schema.prisma), so class names must be
-  // resolved via a manual, batched lookup rather than a Prisma `include`.
-  const classIds = [...new Set(termResults.map((tr) => tr.classId))]
-  const classes = await prisma.class.findMany({
-    where:  { id: { in: classIds } },
-    select: { id: true, name: true, form: true },
-  })
-  const classNameById = new Map(classes.map((c) => [c.id, c.name]))
-  const classFormById = new Map(classes.map((c) => [c.id, c.form]))
-
-  const records: TranscriptTermRecord[] = await Promise.all(
-    termResults.map(async (tr) => {
-      const { daysPresent, daysAbsent } = await attendanceService.getAttendanceSummaryForTerm(
-        studentId,
-        tr.academicYear,
-        tr.term,
-      )
-
-      // subjectResults is an object keyed by subject name (examService.
-      // computeTermResults()'s real output shape) — grades are already
-      // computed and stored there; read directly, never recompute.
-      const subjectResults = (tr.subjectResults ?? {}) as Record<
-        string,
-        { average: number; grade: string; pass: boolean; ca?: { points: number }; exam?: { points: number } }
-      >
-      // The grading system that produced THIS term (stored at compute time;
-      // the system's getGradingTrack(form) for rows that pre-date it).
-      const gradingTrack: 'JCE' | 'MSCE' =
-        (tr.gradingTrack as 'JCE' | 'MSCE' | null) ?? getGradingTrack(classFormById.get(tr.classId) ?? student.class?.form ?? 1)
-      const aggregateSubjects = (tr.aggregateSubjects as string[] | null) ?? []
-      const subjects = await Promise.all(Object.entries(subjectResults).map(async ([subject, s]) => {
-        const points = gradingTrack === 'MSCE' ? await getGradePoints('INTERNAL_F3F4', s.grade) : undefined
-        return {
-          subject,
-          total: s.average,
-          grade: s.grade,
-          // CA / Exam contribution to the final mark - only when continuous
-          // assessments were aggregated (examService.computeTermResults).
-          ...(s.ca   ? { caScore:   s.ca.points }   : {}),
-          ...(s.exam ? { examScore: s.exam.points } : {}),
-          ...(points !== undefined ? { points, inAggregate: aggregateSubjects.includes(subject) } : {}),
-        }
-      }))
-
-      return {
-        academicYear:  tr.academicYear,
-        term:          tr.term,
-        className:     classNameById.get(tr.classId) ?? '—',
-        subjects,
-        gradingTrack,
-        aggregatePoints: tr.aggregatePoints ?? null,
-        termAverage:   Number(tr.average),
-        classPosition: tr.classPosition,
-        classTotal:    tr.classTotal,
-        daysPresent,
-        daysAbsent,
-      }
-    }),
-  )
+  // [HC-2.4] Published terms print from their sealed versions, with MANEB results and each year's outcome.
+  const [records, history] = await Promise.all([transcriptFromRevisions(termResults), transcriptHistory(studentId)]) // HC-SEAM:transcript
 
   return {
     studentId,
@@ -243,6 +200,7 @@ export async function getTranscriptData(studentId: string): Promise<TranscriptDa
     headTeacher,
     gradeScales:    { JCE: tiers('INTERNAL_F1F2'), MSCE: tiers('INTERNAL_F3F4') },
     records,
+    ...history,
     withheldTerms:  computed.length - termResults.length,
     generatedAt:    new Date().toISOString(),
   }
@@ -251,6 +209,13 @@ export async function getTranscriptData(studentId: string): Promise<TranscriptDa
 // ─────────────────────────────────────────────────────────────────────────────
 // PDF GENERATION
 // ─────────────────────────────────────────────────────────────────────────────
+
+const OUTCOME_LABELS: Record<TranscriptOutcome['outcome'], string> = {
+  PROMOTED:       'Promoted',
+  REPEATED:       'Repeated the year',
+  GRADUATED:      'Graduated',
+  AWAITING_MANEB: 'Awaiting MANEB results',
+}
 
 export function generateTranscriptPDF(data: TranscriptData): Buffer {
   const doc = createPdfDoc()
@@ -318,7 +283,7 @@ export function generateTranscriptPDF(data: TranscriptData): Buffer {
 
   for (const rec of data.records) {
     const isMsce = rec.gradingTrack === 'MSCE'
-    const tiers = new Map((data.gradeScales[rec.gradingTrack] ?? []).map((t) => [t.grade, t]))
+    const tiers = new Map((rec.gradeScale ?? data.gradeScales[rec.gradingTrack] ?? []).map((t) => [t.grade, t]))
     const cols: Array<{ label: string; w: number; align: 'left' | 'center' }> = isMsce
       ? [{ label: 'Subject', w: 66, align: 'left' }, { label: 'C.A. (%)', w: 22, align: 'center' }, { label: 'Exam (%)', w: 22, align: 'center' }, { label: 'Total (%)', w: 24, align: 'center' }, { label: 'Grade', w: 22, align: 'center' }, { label: 'Points', w: 24, align: 'center' }]
       : [{ label: 'Subject', w: 72, align: 'left' }, { label: 'C.A. (%)', w: 27, align: 'center' }, { label: 'Exam (%)', w: 27, align: 'center' }, { label: 'Total (%)', w: 27, align: 'center' }, { label: 'Grade', w: 27, align: 'center' }]
@@ -397,7 +362,7 @@ export function generateTranscriptPDF(data: TranscriptData): Buffer {
     y += 9
   }
 
-  if (data.records.length === 0) {
+  if (data.records.length === 0 && data.maneb.length === 0) {
     setFace(doc, 'body', 9, C.muted)
     const none = data.withheldTerms > 0 ? 'No results have been released yet.' : 'No term results have been recorded for this student.'
     put(doc, none, PAGE_W / 2, y + 8, 'center')
@@ -411,6 +376,36 @@ export function generateTranscriptPDF(data: TranscriptData): Buffer {
       ? '1 term is not shown because its results have not been released.'
       : `${data.withheldTerms} terms are not shown because their results have not been released.`, M_X + 1, y + 2)
     y += 6
+  }
+
+  // ── MANEB results, then how each school year ended ─────────────────────────
+  const heading = (title: string, needed: number) => {
+    if (y + needed > BOTTOM) y = newPage()
+    setFace(doc, 'headingBold', 8, C.navy)
+    put(doc, title, M_X + 1, y + 4)
+    strokeColor(doc, C.rule)
+    doc.setLineWidth(0.3)
+    doc.line(M_X, y + 5.6, M_X + CW, y + 5.6)
+    y += 7.4
+  }
+  const line = (left: string, right: string) => {
+    if (y + ROW > BOTTOM) y = newPage()
+    setFace(doc, 'body', 7.6, C.ink)
+    put(doc, ellipsize(doc, left, CW - 50), M_X + 3, y + 3.6)
+    setFace(doc, 'bodyBold', 7.6, C.ink)
+    put(doc, right, M_X + CW - 3, y + 3.6, 'right')
+    y += ROW
+  }
+  for (const m of data.maneb) {
+    const points = m.points != null ? `, ${m.points} points` : ''
+    heading(`MANEB ${m.examType}  ·  ${m.academicYear}  ·  ${m.result}${points}`, 7.4 + m.subjects.length * ROW + 4)
+    for (const s of m.subjects) line(s.subject, s.grade)
+    y += 4
+  }
+  if (data.outcomes.length > 0) {
+    heading('End of year outcomes', 7.4 + data.outcomes.length * ROW + 4)
+    for (const o of data.outcomes) line(`${o.academicYear}  ·  Form ${o.form}`, OUTCOME_LABELS[o.outcome])
+    y += 4
   }
 
   // ── certification: head teacher + seal (kept together on one page) ─────────

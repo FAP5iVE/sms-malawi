@@ -344,3 +344,49 @@ With the suite running again: 3,816 tests pass and **23 fail in 10 files**. The 
 - Against local Postgres 16: all 100 migrations apply; release of 120 students (0.8 s), repeat release, refused recalculation, reopen and re-release, comment edit, two concurrent seals.
 - Not run: the integration suite, the screen inside the running app, and the Neon adapter.
 - Review was a self-review.
+
+## 2026-12-29: HC-2.4 report cards and transcripts read the sealed version
+
+| Check | Result |
+|---|---|
+| HV-01 | `main` at `8727a5d` (finance P9-02 to P9-04). Built on `feat/student-360` (`29d3b3e`) and HC-2.1. |
+| HV-12 | No permission key added. |
+| HV-15 | No migration. |
+| HV-16 | No new route. The "Provisional" label is on the existing printable report card. |
+
+**Added**
+
+- `services/history/publishedResults.ts`, `reportCardFromRevision.ts`, `transcriptFromRevisions.ts`.
+- Seams `reportcard` and `transcript`.
+
+**Behaviour**
+
+- For a published term, report cards and transcripts show the sealed version: marks, grades, scale, position, class, comments, teachers and attendance. Later changes to scales, staff or classes do not alter them.
+- Name, registration number, sex, date of birth and school details are still read live.
+- An unpublished report card preview is labelled "Provisional".
+- A published term with no saved version is refused with 409 "Results are being finalised", including on the single report-card routes.
+- Transcripts now list MANEB results and end-of-year outcomes.
+
+**Rulings**
+
+| # | Ruling | Why | Cost if wrong |
+|---|---|---|---|
+| R52 | Use the current version, else the latest one | A reopened exam that does not change the figures leaves the pointer empty | None |
+| R53 | No version at all means 409, not a rebuild from today's data | A rebuild could print figures that were never released | Release must be pressed once for each term released before HC-2.1 |
+| R54 | A Term 3 outcome comes only from a recorded year outcome | It was previously worked out from today's figures | Cards printed before promotion show no outcome |
+| R55 | A MANEB term with no placement takes its form from the MANEB record | There is no term result to say which class | Class name shows as a dash |
+| R56 | The SIS test `studentPublication.itest.ts` now seals the terms it releases | A real release always seals | None |
+
+**Deferred**
+
+- The issue date on a card is still today's date (HC-2.3 stores issued documents).
+- A provisional card still carries the school's validation stamp. Owner decision.
+- Batch generation still returns an already stored report card (HC-2.3).
+
+**Verification (on `feat/student-360`)**
+
+- Unit: 4466 pass, 21 fail, the same count as the untouched branch.
+- `typecheck` clean; `lint` 2 errors and 4 warnings, unchanged. `hills:contrast` passes. `hills:ratchets` findings match the untouched branch; one `hills:test` case fails as it did there.
+- Student integration tests on local Postgres 16: 88 pass, 1 fails (`harness.itest` chart-of-accounts count, not touched by HC; not checked on the untouched branch).
+- Not run: the screens inside the running app, the Neon adapter, `next build`.
+- Review was a self-review.

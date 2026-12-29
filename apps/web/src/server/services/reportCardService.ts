@@ -122,6 +122,7 @@ import type { jsPDF } from 'jspdf'
 import { loadSignatureImage } from '@/server/services/signatureService'
 import * as attendanceService from '@/server/services/attendanceService'
 import { sealCommentEdit } from '@/server/services/history/resultSealing' // HC-SEAM:comment-seal
+import { manebSitting, publishedReportCard } from '@/server/services/history/reportCardFromRevision' // HC-SEAM:reportcard
 import {
   FORM_NUMBERS, MSCE_AGGREGATE_BEST, MSCE_AGGREGATE_SUBJECT_COUNT, MSCE_AGGREGATE_WORST,
   getGradingTrack, getManebExamType, parseAcademicYear,
@@ -271,20 +272,7 @@ export async function getReportCardData(
     resolveHeadTeacher(),
   ])
 
-  const classForm = student.class?.form ?? 1
-
-  // Attendance — real Attendance model (R6), via the shared term-summary
-  // helper. Fetched regardless of exam type — attendance during a MANEB
-  // sitting term is still meaningful context on the card.
-  const [{ daysPresent, daysAbsent, totalDays: totalSchoolDays }, classTeacherSig, nextTermDate] =
-    await Promise.all([
-      attendanceService.getAttendanceSummaryForTerm(studentId, academicYear, term),
-      // The class teacher's real name + job title (Class.teacherId -> staff directory).
-      resolveStaffSignatory(student.class?.teacherId),
-      resolveNextTermStart(term, academicYear, classForm),
-    ])
-
-  const baseFields = {
+  const school = {
     schoolName:    identity.schoolName,
     schoolMotto:   identity.schoolSlogan || undefined,
     schoolAddress: identity.schoolAddress,
@@ -293,21 +281,48 @@ export async function getReportCardData(
     schoolLogoUrl: logo.dataUri,
     schoolPlace:   stampPlace(identity.schoolAddress),
     timezone:      identity.timezone,
-    student: {
-      registrationNo: student.registrationNo,
-      firstName:      student.firstName,
-      lastName:       student.lastName,
-      sex:            student.sex as string,
-      dateOfBirth:    student.dateOfBirth?.toISOString(),
-      className:      student.class?.name ?? '—',
-    },
-    classForm,
     academicYear,
     term,
+    issueDate:     new Date().toISOString(),
+  }
+  const learner = {
+    registrationNo: student.registrationNo,
+    firstName:      student.firstName,
+    lastName:       student.lastName,
+    sex:            student.sex as string,
+    dateOfBirth:    student.dateOfBirth?.toISOString(),
+  }
+
+  // [HC-2.4] A published term prints from its sealed version, not from today's records.
+  const published = await publishedReportCard(studentId, term, academicYear) // HC-SEAM:reportcard
+  if (published) {
+    const { className, classTeacherUid, headTeacherUid, card } = published
+    const signatures = await pdfSignatures(opts.forPdf, classTeacherUid, headTeacherUid)
+    return { ...school, student: { ...learner, className }, ...card, ...signatures }
+  }
+
+  // [HC-2.4] A MANEB term has no term result, so the class is the one the candidate sat it in.
+  const klass = (await manebSitting(studentId, academicYear, term)) ?? student.class
+  const classForm = klass?.form ?? 1
+
+  // Attendance — real Attendance model (R6), via the shared term-summary
+  // helper. Fetched regardless of exam type — attendance during a MANEB
+  // sitting term is still meaningful context on the card.
+  const [{ daysPresent, daysAbsent, totalDays: totalSchoolDays }, classTeacherSig, nextTermDate] =
+    await Promise.all([
+      attendanceService.getAttendanceSummaryForTerm(studentId, academicYear, term),
+      // The class teacher's real name + job title (Class.teacherId -> staff directory).
+      resolveStaffSignatory(klass?.teacherId),
+      resolveNextTermStart(term, academicYear, classForm),
+    ])
+
+  const baseFields = {
+    ...school,
+    student: { ...learner, className: klass?.name ?? '—' },
+    classForm,
     daysPresent,
     daysAbsent,
     totalSchoolDays,
-    issueDate:     new Date().toISOString(),
     ...(nextTermDate ? { nextTermDate } : {}),
     classTeacher:      classTeacherSig?.name ?? '—',
     ...(classTeacherSig ? { classTeacherTitle: classTeacherSig.title } : {}),
@@ -452,6 +467,8 @@ export async function getReportCardData(
   return {
     ...baseFields,
     ...(await pdfSignatures(opts.forPdf, classTeacherSig?.uid, headSig?.uid)),
+    // Figures that have been calculated but not released yet can still change.
+    ...(termResult ? { provisional: true } : {}),
     subjects,
     gradingTrack,
     gradingScale,
@@ -665,7 +682,8 @@ export function generateReportCardPDF(data: PdfReportCardData): Buffer {
   setFace(doc, 'headingBold', 12, C.ink)
   tracked(doc, (maneb ? `MANEB ${maneb.examType} EXAMINATION RESULT` : 'STUDENT REPORT CARD'), PAGE_W / 2, y + 3.6, 0.7, 'center')
   setFace(doc, 'body', 8.2, C.muted)
-  put(doc, `Academic Year ${data.academicYear} · Term ${data.term}`, PAGE_W / 2, y + 8.2, 'center')
+  const provisional = data.provisional ? ' · Provisional, results not yet released' : ''
+  put(doc, `Academic Year ${data.academicYear} · Term ${data.term}${provisional}`, PAGE_W / 2, y + 8.2, 'center')
   y += 12.2
 
   // ── 2. Student card ────────────────────────────────────────────────────────
@@ -1169,6 +1187,8 @@ export async function generateSingleReportCard(
     return result
   } catch (err) {
     logger.error({ event: 'report-cards.single.error', studentId, err })
+    // HC-SEAM:reportcard: the reader must see why, with its 409, instead of a generic failure.
+    if ((err as { code?: string }).code === 'RESULTS_BEING_FINALISED') throw err
     return {
       studentId:      student.id,
       registrationNo: student.registrationNo,

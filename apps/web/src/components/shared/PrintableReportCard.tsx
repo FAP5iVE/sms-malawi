@@ -227,6 +227,9 @@ export interface ReportCardData {
   headTeacherTitle?:      string   // their job title, e.g. "Head Teacher"
   headTeacherComment:     string
 
+  /** Calculated but not released, so the figures can still change. Absent on a published card. */
+  provisional?:    boolean
+
   // Outcome
   promotionStatus: 'PASS_AND_PROCEED' | 'REPEAT' | null   // null = no promotion determination yet (Terms 1–2, or Term 3 pre-commit)
   nextClass?:      string     // e.g. "Form 3A"
@@ -440,7 +443,7 @@ export function PrintableReportCardPage({ data }: { data: ReportCardData }) {
           <div style={{ fontFamily: FONT_HEAD, fontWeight: 700, fontSize: '12pt', letterSpacing: '0.12em', textTransform: 'uppercase' }}>
             {maneb ? `MANEB ${maneb.examType} EXAMINATION RESULT` : 'STUDENT REPORT CARD'}
           </div>
-          <div style={{ fontSize: '8.2pt', color: PAPER.muted, marginTop: '1mm' }}>Academic year {data.academicYear} · Term {data.term}</div>
+          <div style={{ fontSize: '8.2pt', color: PAPER.muted, marginTop: '1mm' }}>Academic year {data.academicYear} · Term {data.term}{data.provisional ? ' · Provisional, results not yet released' : ''}</div>
         </div>
 
         <StudentCard

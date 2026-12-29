@@ -60,6 +60,7 @@ vi.mock('@/server/services/settingsService', () => ({
 import { GET as getFile } from '@/app/api/files/[fileId]/route'
 import { reportsRouter } from '@/server/routes/reports'
 import { getTranscriptData } from '../services/transcriptService'
+import { sealClassResults } from '../services/history/resultSealing'
 import * as classService from '../services/classService'
 
 const YEAR = '2026/2027'
@@ -97,10 +98,18 @@ async function learnerWithTwoTerms() {
       },
     })
   }
+  await seal(cls.id, 1)
   return { student, cls }
 }
 
-const releaseTerm2 = () => db.prisma.exam.updateMany({ where: { term: 2 }, data: { status: 'RESULTS_RELEASED' } })
+/** A real release also seals each result (HC-2.1); a published transcript is read from that. */
+const seal = (classId: string, term: number) => sealClassResults(classId, YEAR, term, { uid: 'uid-admin', role: 'admin' })
+
+async function releaseTerm2() {
+  await db.prisma.exam.updateMany({ where: { term: 2 }, data: { status: 'RESULTS_RELEASED' } })
+  const exam = await db.prisma.exam.findFirstOrThrow({ where: { term: 2 } })
+  await seal(exam.classId, 2)
+}
 
 async function oweForTerm(studentId: string, term: number) {
   await db.prisma.invoice.create({
