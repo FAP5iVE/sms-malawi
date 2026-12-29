@@ -119,3 +119,19 @@ Last updated: 2026-12-22.
 
 **Not carried over by the cutover:** asset advances that never reached the ledger (1160, unless attested by RB-8) and unpaid expenses from before accrual that RB-1 did not book (2000). Those control accounts can still differ afterwards, and INV-09 will report it.
 
+
+## P9-05 Legacy cash reclassification: I-777 to I-783
+
+[CHANGE TYPE]: ADDED. All are proposed by the implementer and **not yet confirmed**.
+
+| ID | Decision | Why | Where |
+|---|---|---|---|
+| I-777 | RB-10 is a class B repair batch: Finance attests the account, amount, day and statement or count reference and attaches one evidence file; High Rank approves; Finance applies. The entry is a `RECLASSIFICATION` with no cash direction, dated the attested day, Dr the account / Cr legacy cash. One line per account and day; reversing the batch frees it. No migration and no new route. | PR-29 asks for evidence and High Rank; the batch flow already does that. Nothing moves at the bank. | `planLegacyCash` |
+| I-778 | The amount may not exceed the least of: what legacy cash held at the end of that day; what it holds now; and, for an account with an opening balance, what arrived in legacy cash after the opening date. The day is not in the future and is after the opening date. Only an active MWK account. | Money is never moved twice, and legacy cash is never overdrawn by a repair. An opening balance already holds what the account had then. | `movableLegacyCash` |
+| I-779 | "What legacy cash held that day" leaves out entries reversed since, with their reversals. | A reversal is dated when it is made. Without this, a reversed move could not be made again for the same day. | `ledgerBalance` |
+| I-780 | A move is refused for a day already covered by a reconciliation that is waiting for sign-off or locked. | It would change books that were signed. | `movableLegacyCash` |
+| I-781 | After money has been moved to an account (or while such a batch is waiting), an opening balance for it is refused on any day when legacy cash held money. | The opening balance would count the same money again. | `assertNotAlreadyMoved` |
+| I-782 | In reconciliation, a moved amount can be matched to statement lines, but what is not matched is not listed as a deposit or payment the statement has yet to show. | The bank showed the money long ago; it is not in transit. | `reconciliationService` |
+| I-783 | The limit is checked again when the batch is applied, one move at a time (advisory lock). A line that no longer fits is skipped with the reason and the others are applied. | Legacy cash can change between preparing and applying. | `expect-movable-cash` |
+
+**Still on account 1000 after this:** whatever no statement or count supports. RB-10 keeps listing it.

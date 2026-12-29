@@ -30,6 +30,7 @@ import { createMappingResolver } from '@/server/services/accountMappingService'
 import { recordFinancial } from '@/server/services/auditService'
 import { assertDateOpen } from '@/server/services/financialPeriodService'
 import { recordAndPost } from '@/server/services/financialRegisterService'
+import { ledgerBalance } from '@/server/services/legacyCashService'
 import type { PrepareOpeningBalanceInput } from '@shared/schemas/finance'
 import { endOfSchoolDay, noonOfSchoolDay, todayInSchool } from '@shared/utils/assignment'
 
@@ -134,7 +135,7 @@ export async function getOpeningBalance(id: string): Promise<OpeningBalanceView>
 
 // ─── THE RULES ────────────────────────────────────────────────────────────────
 
-type RuleDb = Pick<Prisma.TransactionClient, 'financialAccount' | 'journalLine' | 'financialPeriod'>
+type RuleDb = Pick<Prisma.TransactionClient, 'financialAccount' | 'journalLine' | 'financialPeriod' | 'repairBatchItem' | 'accountMapping'>
 
 /** Everything that must hold both when a balance is prepared and when it is approved. */
 async function assertOpeningAllowed(db: RuleDb, financialAccountId: string, asOfDate: string, amount: MoneyLike) {
@@ -169,8 +170,31 @@ async function assertOpeningAllowed(db: RuleDb, financialAccountId: string, asOf
       `Ledger account ${account.ledgerAccount.code} already holds ${held.toFixed(2)} from postings dated on or before ${asOfDate}. An opening balance on top would count it twice. Use an earlier date.`,
     )
   }
+  await assertNotAlreadyMoved(db, account.id, asOfDate)
   await assertDateOpen(db, noonOfSchoolDay(asOfDate))
   return account
+}
+
+/**
+ * [P9-05] Money moved here from legacy cash is part of what the account held. An opening balance taken on a day when
+ * legacy cash already held money would count it a second time.
+ */
+async function assertNotAlreadyMoved(db: RuleDb, financialAccountId: string, asOfDate: string): Promise<void> {
+  const moved = await db.repairBatchItem.findFirst({
+    where: {
+      ruleId: 'RB-10', sourceId: { startsWith: `${financialAccountId}:` },
+      OR: [{ status: 'APPLIED' }, { status: 'PLANNED', batch: { status: { in: ['PENDING_APPROVAL', 'APPROVED'] } } }],
+    },
+    select: { id: true },
+  })
+  if (!moved) return
+  const code = await createMappingResolver(db).code('ASSET.LEGACY_CASH')
+  if (!money(await ledgerBalance(db, code, asOfDate)).isZero()) {
+    throw new FinancialError(
+      'STATE_CONFLICT', 409,
+      'Money has been moved to this account from legacy cash. An opening balance on this date would count it twice. Reverse or cancel that repair batch first.',
+    )
+  }
 }
 
 async function assertNoLiveRequest(db: Pick<Prisma.TransactionClient, 'openingBalance'>, financialAccountId: string): Promise<void> {

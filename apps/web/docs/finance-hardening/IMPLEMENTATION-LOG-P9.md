@@ -2,7 +2,7 @@
 
 Branch `finance-hardening/p9-historical-repair`, from `main` at `973ae20` (P8 merged). Decisions: `DECISIONS-P9.md` (I-700 onward). Merge notes: `runbooks/backup-and-freeze.md` §2i. Freeze rules: same file, §4.
 
-Status: P9-01 to P9-04 done. P9-05 and P9-06 not started. P8-05 and P8-06 built (see the last section; they were gated, and the owner asked on 2026-12-22 for them to be built).
+Status: P9-01 to P9-05 done. P9-06 not started. P8-05 and P8-06 built (see the last section; they were gated, and the owner asked on 2026-12-22 for them to be built).
 
 ## P9-01 Scan engine and Repair console (dry run only)
 
@@ -54,6 +54,19 @@ Decisions I-763 to I-776. No migration (the batch table already has the class an
 - The integration suite in this build environment (driver adapter in place of the Prisma engine) has failures; the whole suite was compared before and after, and none comes from this change.
 - Type-check clean; ESLint clean on the changed files. `endpoint-inventory.md` regenerated. `pnpm docs:security` points at `scripts/generate-security-docs.mts`, which is not in the repository.
 - The screen has not been looked at in a browser. Applying a very large cutover within the host's request time limit has not been tried.
+
+## P9-05 Legacy cash reclassification (branch `finance-hardening/p9-05-legacy-cash`, from `main` at `8727a5d`)
+
+Decisions I-777 to I-783. No migration and no new route. Merge notes: `runbooks/backup-and-freeze.md` §2l.
+
+- `legacyCashService` (how much may be moved, and why not), planner RB-10 in `repairPlannersB`, apply-time action `expect-movable-cash`.
+- Screen: Accounting, Repair, Repair batches, "Prepare class B batch": an RB-10 line per account with amount, day and reference, and the evidence file.
+- Changes outside the repair code: an opening balance is refused where it would count moved money twice (I-781); reconciliation does not list a moved amount as outstanding (I-782).
+- Tests run and passing on a local Postgres 16: `repairLegacyCash.itest.ts` (6), `repairClassB` (4), `repairScan` (6), `repairApply` (8), `reconciliation` (9). Not run on Neon.
+- Full unit suite: 23 tests fail, the same ones as on `main` at `8727a5d`.
+- Full integration suite (driver adapter in place of the Prisma engine): 26 failures and several suites that do not start, the same failures as on `main` at `8727a5d`. They include 3 of 5 tests in `reconciliationSignOff.itest.ts`, so sign-off is **not** verified end to end here. Both suites were compared before the last change (I-779); the affected tests were run again after it.
+- Type-check clean; ESLint clean on the changed files.
+- The screen has not been looked at in a browser.
 
 ## P8-05 Fixed assets and P8-06 Inventory valuation (branch `finance-hardening/p8-05-06-assets-inventory`, stacked on the P9-01 commit)
 

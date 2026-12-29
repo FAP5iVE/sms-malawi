@@ -4,16 +4,18 @@
  * apps/web/src/components/finances/RepairClassBForm.tsx
  *
  * [CHANGE TYPE]: NEW FILE (the batches panel holds class A and the batches; attesting payments is its own form)
- * [PLAN]: Finance Hardening Plan P9-03 (Part 6 §5.3 class B).
+ * [PLAN]: Finance Hardening Plan P9-03 (Part 6 §5.3 class B), P9-05 (RB-10, PR-29).
  * [PURPOSE]: Prepare a class B batch from a scan. RB-1 to RB-5 are worked out from the books. RB-6 to RB-8 post only what
- *   Finance attests here (which record, which day, which reference), with one evidence file for the batch.
+ *   Finance attests here (which record, which day, which reference), with one evidence file for the batch. RB-10 moves
+ *   legacy cash to a payment account: which account, how much, as at which day, and what shows it.
  * [API]: see hooks/useFinanceRepair.ts
  */
 
 import { useState } from 'react'
 import { Loader2 } from 'lucide-react'
 import { usePrepareRepairBatch } from '@/hooks/useFinanceRepair'
-import { ErrorNote, btnPrimary, inputCls, labelCls, money } from '@/components/settings/finance/PaymentAccountsShared'
+import { useFinancialAccounts } from '@/hooks/useFinancialAccounts'
+import { ErrorNote, btnPrimary, btnQuiet, inputCls, labelCls, money } from '@/components/settings/finance/PaymentAccountsShared'
 import type { RepairAttestation } from '@shared/schemas/finance-repair'
 import type { PreparableRuleId, RepairItem, RepairRuleResult, RepairScanDetail } from '@shared/types/finance-repair'
 
@@ -27,6 +29,10 @@ const PARTS = [
 
 interface Line { key: string; rule: 'RB-6' | 'RB-7' | 'RB-8'; id: string; component?: (typeof PARTS)[number]['component']; label: string }
 interface Entry { paidOn: string; reference: string }
+interface CashMove { financialAccountId: string; amount: string; asOfDate: string; reference: string }
+const NO_MOVE: CashMove = { financialAccountId: '', amount: '', asOfDate: '', reference: '' }
+const moveStarted = (m: CashMove) => Object.values(m).some((v) => v.trim() !== '')
+const moveComplete = (m: CashMove) => Boolean(m.financialAccountId && Number(m.amount) > 0 && m.asOfDate && m.reference.trim())
 
 /** The things that can be attested for one finding: a payroll run has up to three, a loan or advance has one. */
 function linesOf(rule: string, item: RepairItem): Line[] {
@@ -54,19 +60,33 @@ export function RepairClassBForm({ scan }: { scan: RepairScanDetail }) {
   const [left, setLeft] = useState<Set<string>>(new Set())
   const [ticked, setTicked] = useState<Record<string, Entry>>({})
   const [file, setFile] = useState<File | null>(null)
+  const [moves, setMoves] = useState<CashMove[]>([NO_MOVE])
 
   const found = (ids: readonly string[]): RepairRuleResult[] =>
     scan.report.rules.filter((r) => ids.includes(r.id) && !r.failed && r.count > 0)
   const worked = found(WORKED_OUT)
   const attested = found(ATTESTED)
-  if (worked.length === 0 && attested.length === 0) return <p className="text-sm text-muted">Scan {scan.scanNumber} found nothing for class B.</p>
+  const legacy = found(['RB-10'])[0]
+  const accounts = useFinancialAccounts(Boolean(legacy))
+  if (worked.length === 0 && attested.length === 0 && !legacy) return <p className="text-sm text-muted">Scan {scan.scanNumber} found nothing for class B.</p>
 
   const lines = attested.flatMap((r) => r.items.flatMap((item) => linesOf(r.id, item)))
   const chosenLines = lines.filter((l) => ticked[l.key])
   const chosenRules = worked.filter((r) => !left.has(r.id)).map((r) => r.id as PreparableRuleId)
-  const ruleIds = [...chosenRules, ...[...new Set(chosenLines.map((l) => l.rule))]]
+  const chosenMoves = legacy ? moves.filter(moveStarted) : []
+  const ruleIds: PreparableRuleId[] = [
+    ...chosenRules, ...new Set(chosenLines.map((l) => l.rule)), ...(chosenMoves.length > 0 ? ['RB-10' as const] : []),
+  ]
+  const attestations: RepairAttestation[] = [
+    ...chosenLines.map((l) => attestationOf(l, ticked[l.key]!)),
+    ...chosenMoves.map((m) => ({
+      ruleId: 'RB-10' as const, financialAccountId: m.financialAccountId, amount: Number(m.amount), asOfDate: m.asOfDate,
+      reference: m.reference.trim(),
+    })),
+  ]
   const unfinished = chosenLines.some((l) => !ticked[l.key]!.paidOn || !ticked[l.key]!.reference.trim())
-  const needsFile = chosenLines.length > 0 && !file
+    || !chosenMoves.every(moveComplete)
+  const needsFile = attestations.length > 0 && !file
   const today = new Date().toLocaleDateString('en-CA', { timeZone: 'Africa/Blantyre' })
 
   const toggleRule = (id: string) => setLeft((now) => {
@@ -83,6 +103,9 @@ export function RepairClassBForm({ scan }: { scan: RepairScanDetail }) {
   })
   const edit = (key: string, change: Partial<Entry>) => setTicked((now) => ({ ...now, [key]: { ...now[key]!, ...change } }))
   const done = prepare.data
+  const active = (accounts.data ?? []).filter((a) => a.status === 'ACTIVE')
+  const editMove = (index: number, change: Partial<CashMove>) =>
+    setMoves((now) => now.map((m, i) => (i === index ? { ...m, ...change } : m)))
 
   return (
     <form
@@ -91,7 +114,7 @@ export function RepairClassBForm({ scan }: { scan: RepairScanDetail }) {
         e.preventDefault()
         prepare.mutate({
           scanId: scan.id, repairClass: 'B', ruleIds,
-          ...(chosenLines.length > 0 ? { attestations: chosenLines.map((l) => attestationOf(l, ticked[l.key]!)), file: file! } : {}),
+          ...(attestations.length > 0 ? { attestations, file: file! } : {}),
         })
       }}
     >
@@ -141,9 +164,52 @@ export function RepairClassBForm({ scan }: { scan: RepairScanDetail }) {
           {r.count > r.items.length && <p className="text-xs text-muted">The scan lists {r.items.length} of {r.count}. Scan again after this batch for the rest.</p>}
         </fieldset>
       ))}
-      {chosenLines.length > 0 && (
+      {legacy && (
+        <fieldset className="space-y-2">
+          <legend className={labelCls}>RB-10, {legacy.title}. Enter only what a statement or cash count shows.</legend>
+          <p className="text-sm text-muted">
+            Legacy cash holds {money(legacy.amount ?? '0')}. Apply RB-1 to RB-8 first, because they also post to it.
+          </p>
+          {accounts.isSuccess && active.length === 0 && <p className="text-sm text-body">Register a payment account before moving legacy cash.</p>}
+          {moves.map((move, index) => (
+            <div key={index} className="flex flex-wrap items-end gap-2">
+              <label className="flex-1 min-w-48">
+                <span className={labelCls}>Payment account</span>
+                <select className={inputCls} value={move.financialAccountId} aria-label={`Payment account, line ${index + 1}`}
+                  onChange={(e) => editMove(index, { financialAccountId: e.target.value })}>
+                  <option value="">Choose an account</option>
+                  {active.map((a) => (
+                    <option key={a.id} value={a.id}>{[a.displayName, a.accountNumberMasked].filter(Boolean).join(' · ')}</option>
+                  ))}
+                </select>
+              </label>
+              <label>
+                <span className={labelCls}>Amount (MWK)</span>
+                <input type="number" min="0.01" step="0.01" inputMode="decimal" className={inputCls} value={move.amount}
+                  aria-label={`Amount, line ${index + 1}`} onChange={(e) => editMove(index, { amount: e.target.value })} />
+              </label>
+              <label>
+                <span className={labelCls}>Held on</span>
+                <input type="date" className={inputCls} max={today} value={move.asOfDate} aria-label={`Held on, line ${index + 1}`}
+                  onChange={(e) => editMove(index, { asOfDate: e.target.value })} />
+              </label>
+              <label>
+                <span className={labelCls}>Statement or count reference</span>
+                <input className={inputCls} value={move.reference} maxLength={120} aria-label={`Reference, line ${index + 1}`}
+                  onChange={(e) => editMove(index, { reference: e.target.value })} />
+              </label>
+              {moves.length > 1 && (
+                <button type="button" className={btnQuiet} aria-label={`Remove line ${index + 1}`}
+                  onClick={() => setMoves((now) => now.filter((_, i) => i !== index))}>Remove</button>
+              )}
+            </div>
+          ))}
+          <button type="button" className={btnQuiet} onClick={() => setMoves((now) => [...now, NO_MOVE])}>Add another account</button>
+        </fieldset>
+      )}
+      {attestations.length > 0 && (
         <label className="block">
-          <span className={labelCls}>Evidence for the ticked payments (statement or voucher)</span>
+          <span className={labelCls}>Evidence for what you attest (statement, voucher or cash count)</span>
           <input type="file" className={inputCls} accept=".pdf,.png,.jpg,.jpeg" onChange={(e) => setFile(e.target.files?.[0] ?? null)} />
         </label>
       )}
