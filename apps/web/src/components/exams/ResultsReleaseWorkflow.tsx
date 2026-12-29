@@ -34,10 +34,14 @@
  *   The component shows a per-exam count of fee-blocked students to help
  *   the finance team identify who needs to clear balances.
  *
+ * [HC-2.1] Release reports which version of each class's results was finalised, and names any class that was not.
+ *   "Reopen marks" (exam.unlockMarks) asks for a reason before confirmed marks go back to mark entry.
+ *
  * API calls (all via api-client.ts):
  *   GET  /exams?classId=&academicYear=&term=           — list exams
  *   POST /exams/:id/approve                            — exam_officer only
  *   POST /exams/:id/release                            — high_rank only
+ *   POST /exams/:id/unlock                             — exam_officer / high_rank, with a reason
  *
  * Props:
  *   classId      string   — filter to a specific class
@@ -72,6 +76,8 @@ import { apiFetch }                       from '@/lib/api-client'
 import { notifySuccess, notifyError, getErrorMessage } from '@/lib/feedback'
 import { Modal } from '@/components/shared/Modal'
 import { chipClass } from '@/lib/hills/chip'
+import { ReopenResultsDialog } from '@/components/history/ReopenResultsDialog'
+import type { ReleaseTermResponse } from '@shared/schemas/history'
 
 // ─────────────────────────────────────────────────────────────────────────────
 // TYPES
@@ -194,13 +200,16 @@ interface ExamRowProps {
   loading:   boolean
   canApprove: boolean
   canRelease: boolean
+  /** Absent for someone who may not reopen marks. */
+  onReopen?: ((exam: ExamSummary) => void) | undefined
   onShowFeeBlocked: () => void
 }
 
-function ExamRow({ exam, onAction, loading, canApprove, canRelease, onShowFeeBlocked }: ExamRowProps) {
+function ExamRow({ exam, onAction, loading, canApprove, canRelease, onReopen, onShowFeeBlocked }: ExamRowProps) {
   const step = STATUS_CONFIG[exam.status].step
   const showApproveBtn = canApprove && exam.status === 'MARKS_FINAL'
   const showReleaseBtn = canRelease && exam.status === 'RESULTS_APPROVED'
+  const showReopenBtn = Boolean(onReopen) && step >= STATUS_CONFIG.MARKS_FINAL.step
 
   return (
     <div className="pb-5 border-b border-base last:border-b-0 space-y-4">
@@ -235,8 +244,8 @@ function ExamRow({ exam, onAction, loading, canApprove, canRelease, onShowFeeBlo
       <PipelineBar currentStep={step} />
 
       {/* Action buttons */}
-      {(showApproveBtn || showReleaseBtn) && (
-        <div className="flex items-center gap-3 pt-1">
+      {(showApproveBtn || showReleaseBtn || showReopenBtn) && (
+        <div className="flex items-center gap-3 pt-1 flex-wrap">
           {showApproveBtn && (
             <button
               type="button"
@@ -271,6 +280,12 @@ function ExamRow({ exam, onAction, loading, canApprove, canRelease, onShowFeeBlo
                 Authorise release
               </button>
             </>
+          )}
+          {showReopenBtn && (
+            <button type="button" disabled={loading} onClick={() => onReopen?.(exam)}
+              className="min-h-[44px] px-4 rounded-xl border border-base text-sm font-heading font-semibold text-body disabled:opacity-60">
+              Reopen marks
+            </button>
           )}
         </div>
       )}
@@ -308,6 +323,7 @@ export function ResultsReleaseWorkflow({
 
   const canApprove = can('exam.approveResults')
   const canRelease = can('exam.authorizeRelease')
+  const canReopen  = can('exam.unlockMarks')
 
   const [exams,      setExams]      = useState<ExamSummary[]>([])
   const [fetched,    setFetched]    = useState(false)
@@ -319,6 +335,8 @@ export function ResultsReleaseWorkflow({
   const [feeLoading,   setFeeLoading]   = useState(false)
   const [releasing,    setReleasing]    = useState(false)
   const [releaseNote,  setReleaseNote]  = useState<string | null>(null)
+  const [notFinalised, setNotFinalised] = useState<ReleaseTermResponse['notSealed']>([])
+  const [reopening,    setReopening]    = useState<ExamSummary | null>(null)
 
   const fetchExams = useCallback(async () => {
     setFetchLoading(true)
@@ -377,22 +395,25 @@ export function ResultsReleaseWorkflow({
     setReleasing(true)
     setError(null)
     setReleaseNote(null)
+    setNotFinalised([])
     try {
-      const res = await apiFetch<{
-        released: number; announced: boolean
-        notComputed?: { classId: string; className: string; reason: string }[]
-      }>(
+      const res = await apiFetch<ReleaseTermResponse>(
         '/exams/release-term', { method: 'POST', body: JSON.stringify({ academicYear, term }) },
       )
       // Results are computed as part of the release so the top ten exists to
       // announce. A class that could not be computed is named here (it is left
       // out of the announcement) and can be computed from the Exams tab.
       const skipped = res.notComputed ?? []
+      const finalised = res.sealed ?? []
+      setNotFinalised(res.notSealed ?? [])
       setReleaseNote(
         `Released ${res.released} end-of-term exam(s) in unison.` +
         (res.announced ? ' Top-10 performers announced to the school.' : '') +
         (skipped.length > 0
           ? ` Results could not be computed for ${skipped.map((c) => c.className).join(', ')} — ${skipped[0]?.reason ?? ''}`
+          : '') +
+        (finalised.length > 0
+          ? ` Finalised: ${finalised.map((c) => `${c.className} as version ${c.version}`).join(', ')}.`
           : ''),
       )
       notifySuccess(`Released ${res.released} end-of-term exam(s)`)
@@ -469,6 +490,12 @@ export function ResultsReleaseWorkflow({
         </div>
       )}
 
+      {notFinalised.length > 0 && (
+        <ul role="alert" className="bg-brand-coral/8 border border-brand-coral/25 rounded-xl px-4 py-3 text-sm text-tone-coral space-y-1">
+          {notFinalised.map((c) => <li key={c.classId}>Not finalised: {c.className}. {c.reason}</li>)}
+        </ul>
+      )}
+
       {/* Error */}
       {error && (
         <div className="bg-brand-coral/8 border border-brand-coral/25 rounded-xl px-4 py-3 text-sm text-tone-coral">
@@ -523,6 +550,7 @@ export function ResultsReleaseWorkflow({
                   loading={actionLoading === exam.id}
                   canApprove={canApprove}
                   canRelease={canRelease}
+                  onReopen={canReopen ? setReopening : undefined}
                   onShowFeeBlocked={openFeeBlocked}
                 />
               </motion.div>
@@ -536,6 +564,12 @@ export function ResultsReleaseWorkflow({
           Choose Load Exams to view the release pipeline for this class and term.
         </div>
       )}
+
+      <AnimatePresence>
+        {reopening && (
+          <ReopenResultsDialog exam={reopening} onClose={() => setReopening(null)} onReopened={fetchExams} />
+        )}
+      </AnimatePresence>
 
       {/* RW-2: fee-blocked students modal */}
       <AnimatePresence>

@@ -11,6 +11,7 @@ import { SUPPORT_NEED_LABELS } from '@shared/constants/malawi'
 import { ATTENDANCE_REASON_LABELS, IDENTITY_FIELD_LABELS, type IdentityField } from '@shared/schemas/history'
 import { hasPermission } from '@shared/types/permissions'
 import type { TimelineSource } from './contracts'
+import { parseTermScope } from './documentService'
 
 const MARK = { PRESENT: 'Present', ABSENT: 'Absent', LATE: 'Late' } as const
 const shortDay = (date: Date) => date.toLocaleDateString('en-GB', { day: 'numeric', month: 'short', timeZone: 'UTC' })
@@ -104,4 +105,64 @@ const supportNeedsEnded: TimelineSource = async ({ db, studentId, viewer, before
   })
 }
 
-export const historyTimelineSources: TimelineSource[] = [attendanceCorrections, identityRevisions, supportNeedsEnded]
+/** HC-2.1. Each published version of a term's results. Reasons for a change are read in the version history. */
+const resultRevisions: TimelineSource = async ({ db, studentId, viewer, before, limit }) => {
+  if (!hasPermission(viewer.role, 'report.viewAnyStudentPerformance')) return []
+  const rows = await db.termResultRevision.findMany({
+    where: { studentId, ...(before ? { releasedAt: { lt: before } } : {}) },
+    orderBy: { releasedAt: 'desc' },
+    take: limit + 1,
+    select: { id: true, term: true, revisionNo: true, releasedAt: true, releasedByUid: true },
+  })
+  if (rows.length === 0) return []
+  const staff = await db.staffProfile.findMany({
+    where: { uid: { in: [...new Set(rows.flatMap((r) => (r.releasedByUid ? [r.releasedByUid] : [])))] } },
+    select: { uid: true, role: true },
+  })
+  const roles = new Map(staff.map((s) => [s.uid, s.role]))
+  return rows.map((r) => {
+    const role = r.releasedByUid ? roles.get(r.releasedByUid) : undefined
+    return {
+      id: `resultRevisions:${r.id}:published`,
+      at: r.releasedAt,
+      chapter: 'academics',
+      type: 'published',
+      title: `Term ${r.term} results published (version ${r.revisionNo})`,
+      ...(role ? { actor: { role } } : {}),
+    }
+  })
+}
+
+/** HC-2.3. When each report card and transcript was issued, under the permission that shows the results themselves. */
+const documents: TimelineSource = async ({ db, studentId, viewer, before, limit }) => {
+  if (!hasPermission(viewer.role, 'report.viewAnyStudentPerformance')) return []
+  const rows = await db.studentDocument.findMany({
+    where: { studentId, ...(before ? { issuedAt: { lt: before } } : {}) },
+    orderBy: [{ issuedAt: 'desc' }, { createdAt: 'desc' }],
+    take: limit + 1,
+    select: { id: true, kind: true, scopeKey: true, status: true, issuedAt: true, issuedByUid: true },
+  })
+  if (rows.length === 0) return []
+  const staff = await db.staffProfile.findMany({
+    where: { uid: { in: [...new Set(rows.flatMap((r) => (r.issuedByUid ? [r.issuedByUid] : [])))] } },
+    select: { uid: true, role: true },
+  })
+  const roles = new Map(staff.map((s) => [s.uid, s.role]))
+  return rows.map((r) => {
+    const scope = parseTermScope(r.scopeKey)
+    const role = r.issuedByUid ? roles.get(r.issuedByUid) : undefined
+    return {
+      id: `documents:${r.id}:issued`,
+      at: r.issuedAt,
+      chapter: 'academics',
+      type: 'issued',
+      title: scope ? `Report card issued (Term ${scope.term}, ${scope.academicYear})` : 'Transcript issued',
+      ...(r.status === 'SUPERSEDED' ? { summary: 'Superseded by a newer issue' } : {}),
+      ...(role ? { actor: { role } } : {}),
+    }
+  })
+}
+
+export const historyTimelineSources: TimelineSource[] = [
+  attendanceCorrections, identityRevisions, supportNeedsEnded, resultRevisions, documents,
+]

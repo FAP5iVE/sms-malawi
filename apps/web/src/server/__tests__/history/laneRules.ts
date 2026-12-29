@@ -96,7 +96,7 @@ const SHARED_FILES = new Set([
 /** The seam ids named in Part 7 §5.2. */
 export const SEAM_IDS = [
   'att-upsert', 'att-range', 'identity', 'reportcard', 'transcript', 'doc-serve', 'ui-versions', 'ui-att', 'ui-identity',
-  'support-need', 'timeline',
+  'support-need', 'comment-seal', 'timeline',
 ] as const
 export type SeamId = (typeof SEAM_IDS)[number]
 
@@ -111,6 +111,12 @@ export const PLACED_SEAMS: readonly PlacedSeam[] = [
   { id: 'support-need', file: `${WEB}/server/services/studentService.ts` },
   { id: 'ui-identity', file: `${WEB}/app/(auth)/students/[id]/page.tsx` },
   { id: 'timeline', file: `${WEB}/server/services/studentTimelineService.ts` },
+  { id: 'comment-seal', file: `${WEB}/server/services/reportCardService.ts` },
+  { id: 'reportcard', file: `${WEB}/server/services/reportCardService.ts` },
+  { id: 'transcript', file: `${WEB}/server/services/transcriptService.ts` },
+  { id: 'doc-serve', file: `${WEB}/server/services/reportCardService.ts` },
+  { id: 'ui-versions', file: `${WEB}/components/exams/StudentResultsView.tsx` },
+  { id: 'ui-versions', file: `${WEB}/app/(auth)/students/[id]/page.tsx` },
 ]
 
 const SEAM_MARKER = /HC-SEAM:([a-z][a-z-]*)/g

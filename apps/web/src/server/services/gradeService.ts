@@ -288,7 +288,7 @@ const sameValues = (a: GradeValues, b: GradeValues) =>
 const readScale = (tx: Prisma.TransactionClient) => tx.gradingScale.findMany()
 
 /** The whole scale set as history keeps it: no ids, times or people, and always in the same order. */
-function scalePolicy(rows: Awaited<ReturnType<typeof readScale>>): ScalePolicyRow[] {
+export function scalePolicy(rows: Awaited<ReturnType<typeof readScale>>): ScalePolicyRow[] {
   return rows
     .map((r) => ({
       examType: r.examType, grade: r.grade, minPercent: r.minPercent, maxPercent: r.maxPercent,

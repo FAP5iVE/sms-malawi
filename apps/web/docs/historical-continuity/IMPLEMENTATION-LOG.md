@@ -296,3 +296,163 @@ With the suite running again: 3,816 tests pass and **23 fail in 10 files**. The 
 - Against local Postgres 16: forty reject-against-cancel races (one wins, one is refused, one entry), no rejection over a competing approval, and a failed audit insert rolling both paths back.
 - Not run: the integration suite, the screen inside the running app, and the Neon adapter.
 - Review was a self-review.
+
+## 2026-12-28: HC-2.1 sealed result versions
+
+| Check | Result |
+|---|---|
+| HV-01 | `main` at `54d48b0`. Built on `feat/student-360` (`29d3b3e`), which contains HC-1.3 to HC-1.6 and SIS up to SIS-5. SIS does not edit `releaseTermEndResults`, `unlockMarks`, `computeTermResults` or `saveComment`. |
+| HV-12 | No permission key added. Reopening still needs `exam.unlockMarks`. |
+| HV-15 | One migration, `20270120000000_hc_result_revisions`. SIS-5 already uses `20270119000000`. Finance `p9-repair-apply` adds nothing this late. |
+| HV-16 | Reopen dialog and "not finalised" list added to `ResultsReleaseWorkflow` (HC-owned). |
+
+**Added**
+
+- `term_result_revisions` and `term_results.currentRevisionId`.
+- `services/history/resultSealing.ts`; `ReopenResultsDialog.tsx`; check IC-15; a retention row; a timeline source.
+- Seam `comment-seal` in `reportCardService.saveComment`.
+
+**Behaviour**
+
+- Releasing end-of-term results saves a version of each student's result. Pressing Release again changes nothing.
+- Reopening published marks needs a reason. The next release saves a new version carrying it.
+- A sealed class and term cannot be recalculated until an exam is reopened.
+- A comment edited after release saves a new version that differs only in that comment.
+- Results released before this change are saved, as they stand then, the next time Release is pressed.
+
+**Rulings**
+
+| # | Ruling | Why | Cost if wrong |
+|---|---|---|---|
+| R45 | A null `currentRevisionId` means "not finalised", including while marks are reopened | Pressing Release again can then repair any stopped step | Readers must fall back to the latest version |
+| R46 | A reason is required only once results are published or sealed | Draft marks are reopened routinely | None |
+| R47 | Recalculation is refused once sealed, not merely once released | A release that failed part-way must stay repairable | None |
+| R48 | A new content hash is compared with the latest version only; no unique index on the hash | Marks can be corrected and later corrected back | Two versions may hold the same content |
+| R49 | A comment edit copies the sealed content and changes only the comment | It must not pick up today's scale or teacher | None |
+| R50 | Recalculation skips a student whose result belongs to another class and who has no mark in these exams | It would otherwise overwrite their figures with zeros | None |
+| R51 | The release check calls SIS `isTermPublished` | One rule for "released" | A change to that rule also changes sealing |
+
+**Deferred**
+
+- A recalculation covers only students still in the class. SIS `classForPeriod` could lift this.
+
+**Verification (on `feat/student-360`)**
+
+- New tests failed before the change and pass after it.
+- History and reopen tests: 354 pass. Unit: 4452 pass, 21 fail, the same 21 as the untouched branch.
+- `typecheck` clean; `lint` 2 errors and 4 warnings, unchanged. `hills:ratchets` and one `hills:test` case fail the same way on the untouched branch.
+- Against local Postgres 16: all 100 migrations apply; release of 120 students (0.8 s), repeat release, refused recalculation, reopen and re-release, comment edit, two concurrent seals.
+- Not run: the integration suite, the screen inside the running app, and the Neon adapter.
+- Review was a self-review.
+
+## 2026-12-29: HC-2.4 report cards and transcripts read the sealed version
+
+| Check | Result |
+|---|---|
+| HV-01 | `main` at `8727a5d` (finance P9-02 to P9-04). Built on `feat/student-360` (`29d3b3e`) and HC-2.1. |
+| HV-12 | No permission key added. |
+| HV-15 | No migration. |
+| HV-16 | No new route. The "Provisional" label is on the existing printable report card. |
+
+**Added**
+
+- `services/history/publishedResults.ts`, `reportCardFromRevision.ts`, `transcriptFromRevisions.ts`.
+- Seams `reportcard` and `transcript`.
+
+**Behaviour**
+
+- For a published term, report cards and transcripts show the sealed version: marks, grades, scale, position, class, comments, teachers and attendance. Later changes to scales, staff or classes do not alter them.
+- Name, registration number, sex, date of birth and school details are still read live.
+- An unpublished report card preview is labelled "Provisional".
+- A published term with no saved version is refused with 409 "Results are being finalised", including on the single report-card routes.
+- Transcripts now list MANEB results and end-of-year outcomes.
+
+**Rulings**
+
+| # | Ruling | Why | Cost if wrong |
+|---|---|---|---|
+| R52 | Use the current version, else the latest one | A reopened exam that does not change the figures leaves the pointer empty | None |
+| R53 | No version at all means 409, not a rebuild from today's data | A rebuild could print figures that were never released | Release must be pressed once for each term released before HC-2.1 |
+| R54 | A Term 3 outcome comes only from a recorded year outcome | It was previously worked out from today's figures | Cards printed before promotion show no outcome |
+| R55 | A MANEB term with no placement takes its form from the MANEB record | There is no term result to say which class | Class name shows as a dash |
+| R56 | The SIS test `studentPublication.itest.ts` now seals the terms it releases | A real release always seals | None |
+
+**Deferred**
+
+- The issue date on a card is still today's date (HC-2.3 stores issued documents).
+- A provisional card still carries the school's validation stamp. Owner decision.
+- Batch generation still returns an already stored report card (HC-2.3).
+
+**Verification (on `feat/student-360`)**
+
+- Unit: 4466 pass, 21 fail, the same count as the untouched branch.
+- `typecheck` clean; `lint` 2 errors and 4 warnings, unchanged. `hills:contrast` passes. `hills:ratchets` findings match the untouched branch; one `hills:test` case fails as it did there.
+- Student integration tests on local Postgres 16: 88 pass, 1 fails (`harness.itest` chart-of-accounts count, not touched by HC; not checked on the untouched branch).
+- Not run: the screens inside the running app, the Neon adapter, `next build`.
+- Review was a self-review.
+
+## 2026-12-29: HC-2.3 register of issued report cards and transcripts
+
+| Check | Result |
+|---|---|
+| HV-12 | No permission key added. |
+| HV-15 | Migration `20270121000000_hc_student_documents`: one new table and two new types. It only adds. |
+| HV-16 | New route `GET /students/:studentId/documents` (`exam.generateReportCard`). Endpoint inventory regenerated. |
+
+**Added**
+
+- `services/history/documentService.ts` (the one way a report card or transcript is saved) and `documentList.ts`.
+- "Issued" list under each student on the report card screen, with "Re-issue" when a copy is out of date.
+- Timeline source `documents`, integrity check IC-16, a retention rule.
+- Seam `doc-serve`.
+
+**Rulings**
+
+| # | Ruling | Why | Cost if wrong |
+|---|---|---|---|
+| R57 | Two copies are the same when what they say about the learner is the same. Issue date, letterhead, signature pictures and the transcript's live head teacher and grade key are not compared | These change without the record changing | A new letterhead appears only when the record changes, or the template number is raised |
+| R58 | A provisional preview is saved but not registered and does not move the stored key | It must not replace the issued copy | One unused file for each preview |
+| R59 | Batch generation no longer returns a stored key without looking | It could hand out a stale or provisional PDF | Each card is built again, but saved only if it differs |
+| R60 | If the record returns to what an earlier copy says, that copy becomes current again | The file already says it | None |
+| R61 | A file is saved before its row is written | A failure then leaves an unused file, never a row without a file | Unused files are not cleaned up (no automatic deletion) |
+
+**Deferred**
+
+- Documents issued before this change are not in the register. The next request for each one registers a copy.
+
+**Verification (on `feat/student-360`)**
+
+- Unit: 4494 pass, 21 fail, the same count as the untouched branch.
+- `typecheck` clean; `lint` 2 errors and 4 warnings, unchanged. `hills:contrast` passes. `hills:ratchets` findings match the untouched branch.
+- Local Postgres 16: all migrations replay. Student integration tests 88 pass, 1 fails (`harness.itest` chart-of-accounts count). A throwaway test of the register with concurrent requests passed.
+- Not run: the screens inside the running app, the Neon adapter, `next build`.
+- Review was a self-review.
+
+## 2026-12-29: HC-2.2 result versions and compare
+
+| Check | Result |
+|---|---|
+| HV-10 | Paths are `GET /students/:studentId/result-versions` and `/compare`, with `academicYear` and `term` as query values, because a school year contains a slash. |
+| HV-12 | The staff results routes use `exam.viewAllResults` (admin, high_rank, exam_officer). No key added. |
+| HV-15 | No migration. |
+
+**Added**
+
+- `services/history/resultVersions.ts` and `ResultVersionHistory`.
+- Seam `ui-versions`, on `StudentResultsView` and on the student profile page.
+
+**Rulings**
+
+| # | Ruling | Why | Cost if wrong |
+|---|---|---|---|
+| R62 | Read access is `exam.viewAllResults` | It is who can already read any student's results. `report.viewAnyStudentPerformance` leaves out exam officers, who reopen marks | Part 4 also lists `academic`; that role does not hold the key, so it cannot see versions |
+| R63 | The history is also mounted on the student profile page | `StudentResultsView` is shown only to learners, so the mount the plan names would reach no member of staff | One section to remove |
+| R64 | Compare also lists attendance, signing teachers and next term date | A change in one of them alone makes a new version | None |
+
+**Verification (on `feat/student-360`)**
+
+- Unit: 4517 pass, 21 fail, the same count as the untouched branch.
+- `typecheck` clean; `lint` 2 errors and 4 warnings, unchanged. `hills:contrast` passes. `hills:ratchets` findings match the untouched branch; one `hills:test` case fails as it did there.
+- Not run: the screens inside the running app, a real-database test of the two new reads, `next build`.
+- Review was a self-review.
+

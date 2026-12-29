@@ -13,6 +13,8 @@ const h = vi.hoisted(() => ({
 
 vi.mock('@/lib/prisma', () => ({
   prisma: {
+    termResultRevision: { count: async () => 0, findMany: async () => [] },
+    studentDocument: { count: async () => 0, findMany: async () => [] },
     studentIdentityRevision: { findMany: h.revisions },
     staffProfile: { findMany: h.staff },
     student: { findUnique: h.student },
@@ -101,6 +103,8 @@ describe('timeline', () => {
     read({ db: db as never, studentId: 's1', viewer: { uid: 'u', role: role as never }, limit: 10 })))
   const db = {
     attendanceCorrection: { findMany: async () => [] },
+    termResultRevision: { count: async () => 0, findMany: async () => [] },
+    studentDocument: { count: async () => 0, findMany: async () => [] },
     studentIdentityRevision: { findMany: async () => [revision('r1', 'staff-1')] },
     studentSupportNeed: { findMany: async () => [] },
     staffProfile: { findMany: async () => [{ uid: 'staff-1', role: 'high_rank' }] },
@@ -125,6 +129,8 @@ describe('retention', () => {
     const none = { count: async () => 0 }
     const rows = await retentionContribution({
       academicPolicyRevision: none, academicTerm: none, attendanceCorrection: none,
+      termResultRevision: { count: async () => 0, findMany: async () => [] },
+      studentDocument: { count: async () => 0, findMany: async () => [] },
       studentIdentityRevision: { count: async () => 3 }, studentSupportNeed: none,
     } as never)
 

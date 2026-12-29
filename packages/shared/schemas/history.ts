@@ -297,3 +297,103 @@ export interface SupportNeedRecord {
   /** The name of whoever ended it. */
   endedBy: string | null
 }
+
+// ─── Sealed term results (HC-2.1) ───────────────────────────────────────────
+
+export const REOPEN_REASON_MIN = 3
+export const REOPEN_REASON_MAX = 300
+
+/** Body of POST /exams/:id/unlock. Whether a reason is required depends on what was published, so the service decides. */
+export const ReopenExamSchema = z.object({
+  reason: z.string().trim().max(REOPEN_REASON_MAX, `Keep the reason under ${REOPEN_REASON_MAX} characters.`).optional(),
+})
+export type ReopenExamInput = z.infer<typeof ReopenExamSchema>
+
+export interface SealedSignatory {
+  uid: string
+  name: string
+  title: string
+}
+
+export interface SealedSubject {
+  subject: string
+  mark: number
+  grade: string
+  pass: boolean
+  remarks: string
+  caScore: number | null
+  examScore: number | null
+  /** MSCE track only. */
+  points: number | null
+}
+
+/**
+ * Everything a report card prints for one student and term, as it stood when the results were published. Who the
+ * student is and what the school is called are not part of it.
+ */
+export interface SealedTermResult {
+  format: 1
+  classId: string
+  className: string
+  classForm: number
+  gradingTrack: 'JCE' | 'MSCE'
+  totalMarks: number
+  average: number
+  /** Empty on the MSCE track. */
+  overallGrade: string
+  aggregatePoints: number | null
+  aggregateSubjects: string[]
+  passStatus: boolean
+  classPosition: number
+  classTotal: number
+  subjects: SealedSubject[]
+  gradingScale: Array<{ grade: string; minPercent: number; maxPercent: number; pass: boolean; label: string | null }>
+  comments: { classTeacher: string; headTeacher: string }
+  attendance: { daysPresent: number; daysAbsent: number; totalSchoolDays: number }
+  classTeacher: SealedSignatory | null
+  headTeacher: SealedSignatory | null
+  nextTermDate: string | null
+}
+
+/** One class sealed by a release. */
+export interface SealedClass {
+  classId: string
+  className: string
+  /** The highest version number any student of the class now has for the term. */
+  version: number
+  students: number
+}
+
+export interface ReleaseClassProblem {
+  classId: string
+  className: string
+  reason: string
+}
+
+export interface ReleaseTermResponse {
+  released: number
+  announced: boolean
+  announcementId: string | null
+  notComputed: ReleaseClassProblem[]
+  sealed: SealedClass[]
+  notSealed: ReleaseClassProblem[]
+}
+
+// ─── Issued documents (HC-2.3) ──────────────────────────────────────────────
+
+export const StudentDocumentsQuerySchema = z.object({
+  kind: z.enum(['REPORT_CARD', 'TRANSCRIPT']).optional(),
+  scope: z.string().max(60).optional(),
+})
+
+// ─── Result versions (HC-2.2) ───────────────────────────────────────────────
+
+export const ResultVersionsQuerySchema = z.object({
+  academicYear: z.string().regex(/^\d{4}\/\d{4}$/),
+  term: z.coerce.number().int().min(1).max(3),
+})
+
+export const ResultCompareQuerySchema = ResultVersionsQuerySchema.extend({
+  from: z.coerce.number().int().min(1),
+  to: z.coerce.number().int().min(1),
+})

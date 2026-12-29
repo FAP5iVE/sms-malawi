@@ -83,6 +83,7 @@ Six new tables and three column groups; every one is justified by a loss verifie
 | `studentTimelineService` (INT-1) | the chapter map, sources, merge and paging (SIS-6.1) | one import line that brings `historyTimelineSources` into the source list | `HC-SEAM:timeline` |
 | `AcademicPolicySettings.tsx`, `ExamGradingSettings.tsx`, `ResultsReleaseWorkflow.tsx`, `ReportCardGenerator.tsx`, `userManagement`, `hr/[id]`, `assets` pages | none | all HC | n/a (HC-owned) |
 | `examService.releaseTermEndResults`, `unlockMarks`, `computeTermResults` | none (SIS-1.9 edits the *readers*, not these) | all HC | n/a (HC-owned) |
+| `reportCardService.saveComment` | none | after the audit entry, one call that writes a new sealed version when the result is already sealed (HC-2.1) | `HC-SEAM:comment-seal` |
 | `gradeService`, `userManagementService`, `hrService` HR-field paths, `assetService`, `pendingActionService` rejection/cancel audit | none | all HC | n/a (HC-owned) |
 | `students/[id]/page.tsx` | tabs restructure (SIS-6.5) | **none**. HC never edits this file | n/a |
 | Data checks page and integrity service | all (SIS-0.1) | **none** during parallel work; checks arrive in INT-3 | n/a |
