@@ -22,9 +22,10 @@ import { getTermCalendar, saveTermCalendar } from '@/server/services/history/aca
 import { listPolicyRevisions } from '@/server/services/history/policyRevisions'
 import { listIdentityRevisions } from '@/server/services/history/identityHistory'
 import { listStudentDocuments } from '@/server/services/history/documentList'
+import { compareResultVersions, listResultVersions } from '@/server/services/history/resultVersions'
 import {
   AcademicTermsSaveSchema, AcademicYearKeySchema, ClassCorrectionsQuerySchema, PolicyKindSchema, StudentCorrectionsQuerySchema,
-  StudentDocumentsQuerySchema,
+  ResultCompareQuerySchema, ResultVersionsQuerySchema, StudentDocumentsQuerySchema,
 } from '@shared/schemas/history'
 
 export const academicTermsRouter = Router()
@@ -125,5 +126,33 @@ studentDocumentsRouter.get('/', requirePermission('exam.generateReportCard'), as
     return res.json(await listStudentDocuments(studentId, query.data))
   } catch (err) {
     return sendError(res, err, { tags: { module: 'history', route: 'student-documents' } })
+  }
+})
+
+// ─── Result versions (HC-2.2) ───────────────────────────────────────────────
+// Staff who may see any student's results. Learners see only the current figures.
+
+export const resultVersionsRouter = Router({ mergeParams: true })
+
+resultVersionsRouter.get('/', requirePermission('exam.viewAllResults'), async (req, res) => {
+  const { studentId } = req.params as { studentId: string }
+  const query = ResultVersionsQuerySchema.safeParse(req.query)
+  if (!query.success) return res.status(400).json({ error: 'Choose a school year and term.' })
+  try {
+    return res.json(await listResultVersions(studentId, query.data.academicYear, query.data.term))
+  } catch (err) {
+    return sendError(res, err, { tags: { module: 'history', route: 'result-versions' } })
+  }
+})
+
+resultVersionsRouter.get('/compare', requirePermission('exam.viewAllResults'), async (req, res) => {
+  const { studentId } = req.params as { studentId: string }
+  const query = ResultCompareQuerySchema.safeParse(req.query)
+  if (!query.success) return res.status(400).json({ error: 'Choose two versions to compare.' })
+  const { academicYear, term, from, to } = query.data
+  try {
+    return res.json(await compareResultVersions(studentId, academicYear, term, from, to))
+  } catch (err) {
+    return sendError(res, err, { tags: { module: 'history', route: 'result-versions-compare' } })
   }
 })

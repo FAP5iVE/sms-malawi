@@ -385,3 +385,15 @@ export const StudentDocumentsQuerySchema = z.object({
   kind: z.enum(['REPORT_CARD', 'TRANSCRIPT']).optional(),
   scope: z.string().max(60).optional(),
 })
+
+// ─── Result versions (HC-2.2) ───────────────────────────────────────────────
+
+export const ResultVersionsQuerySchema = z.object({
+  academicYear: z.string().regex(/^\d{4}\/\d{4}$/),
+  term: z.coerce.number().int().min(1).max(3),
+})
+
+export const ResultCompareQuerySchema = ResultVersionsQuerySchema.extend({
+  from: z.coerce.number().int().min(1),
+  to: z.coerce.number().int().min(1),
+})

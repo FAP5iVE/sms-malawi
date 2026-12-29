@@ -7,6 +7,7 @@ Both branches are built on `feat/student-360` at `29d3b3e`.
 | `hc/2.1-sealed-results` | HC-2.1 |
 | `hc/2.4-documents-from-revisions` | HC-2.1 and HC-2.4 |
 | `hc/2.3-document-registry` | HC-2.1, HC-2.4 and HC-2.3 |
+| `hc/2.2-version-history` | All of phase 2. Merge this one. |
 
 ## Merge (PowerShell, from the repository root)
 
@@ -14,7 +15,7 @@ Both branches are built on `feat/student-360` at `29d3b3e`.
 git fetch origin
 git switch feat/student-360
 git pull --ff-only
-git merge --no-ff origin/hc/2.3-document-registry
+git merge --no-ff origin/hc/2.2-version-history
 pnpm install --frozen-lockfile
 pnpm --filter web exec prisma generate
 pnpm --filter web typecheck
@@ -33,7 +34,7 @@ If `feat/student-360` has not moved past `29d3b3e`, the merge has no conflicts.
 
 - `isTermPublished` (SIS) now also decides when results are sealed. A change to it changes sealing.
 - `server/__integration__/studentPublication.itest.ts` (SIS test) now seals the terms it releases.
-- Seams added: `comment-seal`, `reportcard`, `transcript`, `doc-serve`. Keep those marked lines; `history/seams.test.ts` checks them.
+- Seams added: `comment-seal`, `reportcard`, `transcript`, `doc-serve`, `ui-versions`. Keep those marked lines; `history/seams.test.ts` checks them.
 - `examService.ts` has LF line endings on `feat/student-360` and CRLF on `main`. Expect that file to look fully changed when the two are compared.
 
 ## Against `main` and finance

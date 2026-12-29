@@ -427,3 +427,32 @@ With the suite running again: 3,816 tests pass and **23 fail in 10 files**. The 
 - Local Postgres 16: all migrations replay. Student integration tests 88 pass, 1 fails (`harness.itest` chart-of-accounts count). A throwaway test of the register with concurrent requests passed.
 - Not run: the screens inside the running app, the Neon adapter, `next build`.
 - Review was a self-review.
+
+## 2026-12-29: HC-2.2 result versions and compare
+
+| Check | Result |
+|---|---|
+| HV-10 | Paths are `GET /students/:studentId/result-versions` and `/compare`, with `academicYear` and `term` as query values, because a school year contains a slash. |
+| HV-12 | The staff results routes use `exam.viewAllResults` (admin, high_rank, exam_officer). No key added. |
+| HV-15 | No migration. |
+
+**Added**
+
+- `services/history/resultVersions.ts` and `ResultVersionHistory`.
+- Seam `ui-versions`, on `StudentResultsView` and on the student profile page.
+
+**Rulings**
+
+| # | Ruling | Why | Cost if wrong |
+|---|---|---|---|
+| R62 | Read access is `exam.viewAllResults` | It is who can already read any student's results. `report.viewAnyStudentPerformance` leaves out exam officers, who reopen marks | Part 4 also lists `academic`; that role does not hold the key, so it cannot see versions |
+| R63 | The history is also mounted on the student profile page | `StudentResultsView` is shown only to learners, so the mount the plan names would reach no member of staff | One section to remove |
+| R64 | Compare also lists attendance, signing teachers and next term date | A change in one of them alone makes a new version | None |
+
+**Verification (on `feat/student-360`)**
+
+- Unit: 4517 pass, 21 fail, the same count as the untouched branch.
+- `typecheck` clean; `lint` 2 errors and 4 warnings, unchanged. `hills:contrast` passes. `hills:ratchets` findings match the untouched branch; one `hills:test` case fails as it did there.
+- Not run: the screens inside the running app, a real-database test of the two new reads, `next build`.
+- Review was a self-review.
+

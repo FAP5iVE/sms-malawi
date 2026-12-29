@@ -114,6 +114,8 @@ export const PLACED_SEAMS: readonly PlacedSeam[] = [
   { id: 'reportcard', file: `${WEB}/server/services/reportCardService.ts` },
   { id: 'transcript', file: `${WEB}/server/services/transcriptService.ts` },
   { id: 'doc-serve', file: `${WEB}/server/services/reportCardService.ts` },
+  { id: 'ui-versions', file: `${WEB}/components/exams/StudentResultsView.tsx` },
+  { id: 'ui-versions', file: `${WEB}/app/(auth)/students/[id]/page.tsx` },
 ]
 
 const SEAM_MARKER = /HC-SEAM:([a-z][a-z-]*)/g
