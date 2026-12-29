@@ -36,4 +36,10 @@ If `feat/student-360` has not moved past `29d3b3e`, the merge has no conflicts.
 
 ## Against `main` and finance
 
-`main` at `8727a5d` and `finance-hardening/p9-repair-apply` at `c213858` conflict with this branch only in the generated `docs/security/endpoint-inventory.md`. `feat/student-360` has the same conflict without HC. Do not hand-merge it: take either side, then run `pnpm --filter web docs:security`.
+`main` at `8727a5d` and `finance-hardening/p9-repair-apply` at `c213858` conflict with this branch only in the generated `docs/security/endpoint-inventory.md`. `feat/student-360` has the same conflict without HC. Do not hand-merge it: take either side, then regenerate it. `pnpm --filter web docs:security` needs `apps/web/scripts/generate-security-docs.mts`, which git ignores (`scripts/`). Without that file, use:
+
+```powershell
+pnpm --filter web exec tsx -e "import { writeFileSync } from 'node:fs'; import { renderEndpointInventory } from './test/security/docGen'; writeFileSync('docs/security/endpoint-inventory.md', renderEndpointInventory(process.cwd()))"
+```
+
+A trial merge of this branch with `main` `8727a5d` (inventory regenerated) typechecks. One unit test fails there that passes on this branch: `riskService.test.ts`, "getHighRiskStudents withholds the factor text", a Student 360 test. It expects "MK"; `main` now writes "MWK". Change its `toContain('MK')` to `toContain('MWK')` when `main` and Student 360 are merged. HC does not touch it.
