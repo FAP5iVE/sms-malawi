@@ -2,10 +2,10 @@
  * apps/web/src/server/services/repairPlannersB.ts
  *
  * [CHANGE TYPE]: NEW FILE (kept apart from repairPlanners.ts, which holds class A)
- * [PLAN]: Finance Hardening Plan P9-03 (Part 6 §5.3 class B, RB-1..RB-8).
+ * [PLAN]: Finance Hardening Plan P9-03 (Part 6 §5.3 class B, RB-1..RB-8), P9-05 (RB-10, PR-29).
  * [PURPOSE]: One planner per class B rule. A planner only READS. What it returns is the adjusting entries High Rank is
  *   asked to approve: nothing old is edited or deleted, and what cannot be worked out from the books is a finding for
- *   manual review. RB-6, RB-7 and RB-8 post only what a person attests, with the evidence attached to the batch.
+ *   manual review. RB-6, RB-7, RB-8 and RB-10 post only what a person attests, with the evidence attached to the batch.
  */
 import 'server-only'
 import type { ExpenseCategory, FinancialTransactionType, JournalEntryKind, PartyType, Prisma } from '@prisma/client'
@@ -14,6 +14,7 @@ import { FinancialError } from '@/server/lib/financialUnitOfWork'
 import { createMappingResolver, expenseKeyForCategory } from '@/server/services/accountMappingService'
 import { paymentPostingPlan } from '@/server/services/accountingService'
 import { standingCutover } from '@/server/services/cutoverState'
+import { LEGACY_CASH_SOURCE, LegacyCashRefused, legacyMoveId, movableLegacyCash } from '@/server/services/legacyCashService'
 import { MISSING_QUERIES, SCAN_LIMIT, type MissingRow, type MissingSource } from '@/server/services/postingRecoveryService'
 import type { EntryLine, EntrySpec, RepairAction } from '@/server/services/repairActions'
 import { emptyPlan, text, type PlanDb, type PlanContext, type Planner } from '@/server/services/repairPlanners'
@@ -601,7 +602,47 @@ const planAttestedAdvances: Planner = async (db, ctx) => {
   return plan
 }
 
+// ─── RB-10: legacy cash into the registered payment accounts (P9-05, PR-29) ───────────────────────────────────────
+
+const planLegacyCash: Planner = async (db, ctx) => {
+  const plan = emptyPlan()
+  const lines = attestedFor(ctx, 'RB-10', (a) => legacyMoveId(a.financialAccountId, a.asOfDate))
+  // Attested together, the lines may not add up to more than legacy cash holds.
+  let planned = ZERO
+  for (const a of lines) {
+    const amount = money(a.amount).toFixed(2)
+    const found = await movableLegacyCash(db, a.financialAccountId, a.asOfDate, ctx.now).catch((err: unknown) => {
+      if (err instanceof LegacyCashRefused) throw invalid(`RB-10: ${err.message}`)
+      throw err
+    })
+    planned = add(planned, amount)
+    if (gt(planned, found.movable)) {
+      throw invalid(`RB-10: only MWK ${found.movable} of legacy cash can be moved to ${found.account.displayName} as at ${a.asOfDate}.`)
+    }
+    const description = `Legacy cash held in ${found.account.displayName} as at ${a.asOfDate}`
+    plan.items.push({
+      ruleId: 'RB-10', sourceType: LEGACY_CASH_SOURCE, sourceId: legacyMoveId(found.account.id, a.asOfDate), amount,
+      summary: `Move MWK ${amount} from legacy cash to ${found.account.displayName} as at ${a.asOfDate} (${a.reference}).`,
+      actions: [
+        { op: 'expect-movable-cash', financialAccountId: found.account.id, asOfDate: a.asOfDate, amount },
+        post({
+          // Nothing moves at the bank: the books catch up with where the money already is.
+          type: 'RECLASSIFICATION', direction: 'NONE', amount, entryKind: 'RECLASSIFICATION', date: noonOf(a.asOfDate),
+          reference: `RB10-${a.asOfDate}`, description: `${description} (attested: ${a.reference})`,
+          financialAccountId: found.account.id,
+          lines: [
+            { accountCode: found.account.ledgerCode, debit: amount, description, financialAccountId: found.account.id },
+            { accountCode: found.legacyCode, credit: amount, description: a.reference },
+          ],
+        }),
+      ],
+    })
+  }
+  return plan
+}
+
 export const CLASS_B_PLANNERS = {
   'RB-1': planMissingEntries, 'RB-2': planRepeats('RB-2'), 'RB-3': planRepeats('RB-3'), 'RB-4': planRevenueSorting,
   'RB-5': planPayrollDeductions, 'RB-6': planAttestedPayroll, 'RB-7': planAttestedLoans, 'RB-8': planAttestedAdvances,
+  'RB-10': planLegacyCash,
 } satisfies Partial<Record<PreparableRuleId, Planner>>

@@ -3,7 +3,7 @@
  *
  * [PLAN]: Finance Hardening Plan P9-01 (Part 6 §5.3, §5.4; SoD-12), P9-02. The Repair console against a stand-in API: who
  *   gets which button, the report by class, a check that did not finish, a report that no longer matches its fingerprint,
- *   a batch from prepare to reverse, and the manual-review list.
+ *   a batch from prepare to reverse, and the manual-review list. P9-05: moving legacy cash (RB-10).
  */
 
 import { beforeEach, describe, expect, it, vi } from 'vitest'
@@ -72,11 +72,13 @@ let scanList: unknown
 let scans: Record<string, RepairScanDetail>
 let batches: RepairBatchDetail[]
 let findings: RepairReviewItemView[]
+let accounts: unknown[]
 
 function mount() {
   api.fetch.mockImplementation(async (path: string, init?: { method?: string }) => {
     if (path === '/finance-repair/scans' && init?.method === 'POST') return scans['s3']
     if (path === '/finance-repair/scans') return scanList
+    if (path === '/finances/financial-accounts') return accounts
     if (path === '/finance-repair/batches' && init?.method === 'POST') return { batchId: 'b1', itemCount: 3, reviewCount: 2 }
     if (path === '/finance-repair/batches') return { batches }
     if (path === '/finance-repair/review-items') return { items: findings, open: findings.length }
@@ -96,6 +98,7 @@ beforeEach(() => {
   scans = { s2: detail(), s1: detail({ id: 's1', scanNumber: 1 }), s3: detail({ id: 's3', scanNumber: 3 }) }
   batches = []
   findings = []
+  accounts = []
 })
 
 describe('Repair console', () => {
@@ -311,7 +314,7 @@ describe('Class B', () => {
     fireEvent.change(screen.getByLabelText(/^Reference: PAY-2026-03/), { target: { value: ' BANK-77 ' } })
     expect(button.disabled).toBe(true)
     const file = new File(['statement'], 'march.pdf', { type: 'application/pdf' })
-    fireEvent.change(screen.getByLabelText('Evidence for the ticked payments (statement or voucher)'), { target: { files: [file] } })
+    fireEvent.change(screen.getByLabelText('Evidence for what you attest (statement, voucher or cash count)'), { target: { files: [file] } })
     expect(button.disabled).toBe(false)
     fireEvent.click(button)
     await waitFor(() => expect(api.fetch.mock.calls.some(([p, init]) => p === '/finance-repair/batches' && init?.method === 'POST')).toBe(true))
@@ -337,5 +340,44 @@ describe('Manual review', () => {
     await waitFor(() => expect((screen.getByRole('button', { name: 'Mark resolved' }) as HTMLButtonElement).disabled).toBe(false))
     fireEvent.click(screen.getByRole('button', { name: 'Mark resolved' }))
     await waitFor(() => expect(sent('/finance-repair/review-items/f1/resolve')).toEqual({ note: 'Checked with the bank' }))
+  })
+})
+
+describe('Legacy cash (RB-10)', () => {
+  const legacyScan = () => detail({
+    report: {
+      ...detail().report,
+      rules: [rule({ id: 'RB-10', class: 'B', title: 'Balance still held in legacy cash account 1000', count: 1, amount: '5000.00' })],
+    },
+  })
+
+  it('sends a move only with its account, amount, day, reference and evidence file', async () => {
+    rights.gates = new Set(['repair.view', 'repair.prepare'])
+    scans['s2'] = legacyScan()
+    accounts = [
+      { id: 'fa-1', displayName: 'NBM Main', accountNumberMasked: '••••1234', status: 'ACTIVE' },
+      { id: 'fa-2', displayName: 'Old Account', accountNumberMasked: null, status: 'ARCHIVED' },
+    ]
+    mount()
+    const button = await screen.findByRole('button', { name: 'Prepare class B batch' }) as HTMLButtonElement
+    expect(button.disabled).toBe(true)
+    await screen.findByRole('option', { name: 'NBM Main · ••••1234' })
+    expect(screen.queryByRole('option', { name: 'Old Account' })).toBeNull()
+    fireEvent.change(screen.getByLabelText('Payment account, line 1'), { target: { value: 'fa-1' } })
+    fireEvent.change(screen.getByLabelText('Amount, line 1'), { target: { value: '3500.50' } })
+    fireEvent.change(screen.getByLabelText('Held on, line 1'), { target: { value: '2026-12-01' } })
+    fireEvent.change(screen.getByLabelText('Reference, line 1'), { target: { value: ' STMT-12 ' } })
+    expect(button.disabled).toBe(true)
+    fireEvent.change(screen.getByLabelText('Evidence for what you attest (statement, voucher or cash count)'), {
+      target: { files: [new File(['statement'], 'dec.pdf', { type: 'application/pdf' })] },
+    })
+    expect(button.disabled).toBe(false)
+    fireEvent.click(button)
+    await waitFor(() => expect(api.fetch.mock.calls.some(([p, init]) => p === '/finance-repair/batches' && init?.method === 'POST')).toBe(true))
+    const body = api.fetch.mock.calls.find(([p, init]) => p === '/finance-repair/batches' && init?.method === 'POST')![1].body as FormData
+    expect(JSON.parse(body.get('ruleIds') as string)).toEqual(['RB-10'])
+    expect(JSON.parse(body.get('attestations') as string)).toEqual([
+      { ruleId: 'RB-10', financialAccountId: 'fa-1', amount: 3500.5, asOfDate: '2026-12-01', reference: 'STMT-12' },
+    ])
   })
 })

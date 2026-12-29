@@ -16,11 +16,12 @@
 import 'server-only'
 import { randomUUID } from 'node:crypto'
 import type { FinancialDirection, FinancialSourceType, FinancialTransactionType, JournalEntryKind, PartyType } from '@prisma/client'
-import { add, sum, toNumber, ZERO } from '@/lib/money'
+import { add, gt, sum, toNumber, ZERO } from '@/lib/money'
 import { formatReceiptNumber, RECEIPT_COUNTER_KEY } from '@/lib/receiptNumber'
 import { FinancialError, type FinancialTx } from '@/server/lib/financialUnitOfWork'
 import { assertDateOpen } from '@/server/services/financialPeriodService'
 import * as financialRegister from '@/server/services/financialRegisterService'
+import { LegacyCashRefused, movableLegacyCash } from '@/server/services/legacyCashService'
 import { formatPaymentNumber, PAYMENT_COUNTER_KEY } from '@/server/services/paymentV2Service'
 import type { RebuiltRepayment } from '@/server/services/repairReplay'
 import { nextNumber } from '@/server/services/invoiceNumberService'
@@ -94,6 +95,8 @@ export type RepairAction =
   | { op: 'rebuild-repayments'; loanId: string; replaces: string | null; rows: RebuiltRepayment[] }
   | { op: 'allocate-budget'; expenseId: string; budgetId: string; amount: string }
   | { op: 'post'; entry: EntrySpec }
+  /** [P9-05] Refuse the item unless that much legacy cash may still be moved to that account. */
+  | { op: 'expect-movable-cash'; financialAccountId: string; asOfDate: string; amount: string }
   /** [P9-04] Turn invoices from before accrual into posted ones. */
   | { op: 'accrue-invoices'; invoices: AccrueInvoice[] }
   /** Reverse one old entry (an extra or surplus one). */
@@ -234,6 +237,19 @@ export async function applyAction(tx: FinancialTx, action: RepairAction, ctx: Ac
       return {}
     }
 
+    case 'expect-movable-cash': {
+      // One move at a time, so two batches cannot both spend the same legacy balance.
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext('finance.legacy_cash'))`
+      const found = await movableLegacyCash(tx, action.financialAccountId, action.asOfDate, ctx.now).catch((err: unknown) => {
+        if (err instanceof LegacyCashRefused) throw new StaleRepair(err.message)
+        throw err
+      })
+      if (gt(action.amount, found.movable)) {
+        throw new StaleRepair(`Only MWK ${found.movable} of legacy cash can still be moved to ${found.account.displayName}.`)
+      }
+      return {}
+    }
+
     case 'number-payment': {
       const payment = await tx.payment.findUnique({
         where: { id: action.paymentId }, select: { paymentNumber: true, receiptNumber: true, receiptKey: true, paidAt: true },
@@ -364,6 +380,7 @@ export async function reverseAction(
   switch (action.op) {
     case 'expect':
     case 'expect-unrecorded':
+    case 'expect-movable-cash':
     case 'number-payment':
       return
 

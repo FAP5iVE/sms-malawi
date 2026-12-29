@@ -294,6 +294,14 @@ After the merge: `_prisma_migrations` shows all three with `finished_at` set; `S
 - Class B (P9-03) needs no migration. Order: class A first; then RB-1, RB-2 and RB-3; then RB-4 and RB-5; then RB-6 to RB-8. Scan again before each step, and take a new branch before each apply.
 - RB-6 to RB-8 need the bank or mobile-wallet statement or voucher for each line ticked (§5). Leave a line unticked if there is no proof; it stays on the list, and for tax and pension the control-account report keeps showing the difference.
 
+## 2l. Merging P9-05 (no migration)
+
+- Code only. Nothing is moved by deploying.
+- To move legacy cash: Finance runs a scan, then prepares a class B batch with a line per payment account (amount, day, statement or cash-count reference) and attaches the evidence. High Rank approves; take a Neon branch (§4); Finance applies it, naming the branch.
+- Do class A and RB-1 to RB-8 first: they also post to account 1000.
+- Set an account's opening balance **before** moving legacy cash to it, or leave the opening balance out. Afterwards it is refused on any day when legacy cash held money (I-781).
+- What no statement or count supports stays on account 1000.
+
 ## 3. Rolling a migration back
 
 Because migrations are additive, the first response to a problem is **to switch the module's flag off**
