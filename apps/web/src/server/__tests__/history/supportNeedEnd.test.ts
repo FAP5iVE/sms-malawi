@@ -111,6 +111,7 @@ vi.mock('@sentry/nextjs', () => ({ captureException: vi.fn() }))
 vi.mock('@/lib/logger', () => ({ logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() } }))
 vi.mock('@/server/services/auditService', () => ({
   createDiff: () => ({}),
+  logAfterCommit: async () => {}, // Student 360 SIS-6.6: reading welfare is recorded; not what is tested here
   log: async (entry: Row, client?: { isTransaction?: boolean }) => {
     if (h.flags.auditFails) throw new Error('audit is down')
     h.data.audit.push({ entry, inTransaction: client?.isTransaction === true })

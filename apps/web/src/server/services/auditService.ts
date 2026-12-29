@@ -90,6 +90,7 @@ export const ACTION_SEVERITY: Readonly<Record<string, Severity>> = {
   'student.promoted':             SEVERITY.HIGH,
   'student.class_reassigned':     SEVERITY.HIGH,
   'student.profile_printed':      SEVERITY.LOW,
+  'student.welfare_viewed':       SEVERITY.LOW,     // who read a child's welfare information (SIS-6.6)
   // ── Student cases (SIS-5). Metadata never carries the title, note or outcome text.
   'case.opened':                  SEVERITY.MEDIUM,
   'case.updated':                 SEVERITY.MEDIUM,

@@ -40,6 +40,25 @@ function holdsFor(s: Pick<ClearanceSnapshot, 'fees' | 'schol' | 'library'>): str
   return holds
 }
 
+function activeScholarshipWhere(studentId: string, academicYear: string, now: Date) {
+  return {
+    studentId,
+    approvalStatus: 'APPROVED' as const,
+    isActive:       true,
+    academicYear:   { gte: academicYear },
+    OR:             [{ endsAt: null }, { endsAt: { gt: now } }],
+  }
+}
+
+/** The scholarships counted as active above, named (SIS-6.3, the Accounts tab). */
+export async function listActiveScholarships(studentId: string, academicYear: string) {
+  return prisma.scholarship.findMany({
+    where:   activeScholarshipWhere(studentId, academicYear, new Date()),
+    select:  { id: true, name: true, academicYear: true, sponsorName: true },
+    orderBy: [{ academicYear: 'asc' }, { name: 'asc' }],
+  })
+}
+
 export async function compute(studentId: string): Promise<ClearanceSnapshot> {
   const student = await prisma.student.findUnique({ where: { id: studentId }, select: { id: true } })
   if (!student) throw fail(404, 'Student not found.')
@@ -55,15 +74,7 @@ export async function compute(studentId: string): Promise<ClearanceSnapshot> {
       select: { balance: true },
     }),
     studentCreditService.openCreditTotal(prisma, studentId),
-    prisma.scholarship.count({
-      where: {
-        studentId,
-        approvalStatus: 'APPROVED',
-        isActive:       true,
-        academicYear:   { gte: academicYear },
-        OR:             [{ endsAt: null }, { endsAt: { gt: now } }],
-      },
-    }),
+    prisma.scholarship.count({ where: activeScholarshipWhere(studentId, academicYear, now) }),
     prisma.sponsorCharge.findMany({
       where:  { studentId, status: { in: ['OPEN', 'PARTIAL'] } },
       select: { amount: true, paidAmount: true },

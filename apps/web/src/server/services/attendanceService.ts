@@ -195,32 +195,23 @@ export function getTermDateRange(academicYear: string, term: number): { start: D
   }
 }
 
-export async function getAttendanceSummaryForTerm(
-  studentId:    string,
-  academicYear: string,
-  term:         number,
-): Promise<TermAttendanceSummary> {
-  const { start, end } = await resolveTermDateRange(academicYear, term)
-
-  // SIS-1.6: a day counts once. A class change on the day leaves one row per
-  // class; the strongest evidence of attending wins (present, then late, then
-  // absent).
-  const rows = await prisma.attendance.findMany({
-    where:  { studentId, date: { gte: start, lte: end } },
-    select: { date: true, status: true },
-  })
+/** SIS-1.6: a day counts once. A class change on the day leaves one row per class; the strongest evidence of
+ *  attending wins (present, then late, then absent). */
+function collapseByDay<S extends 'PRESENT' | 'ABSENT' | 'LATE'>(rows: ReadonlyArray<{ date: Date; status: S }>): Map<number, S> {
   const rank = { PRESENT: 3, LATE: 2, ABSENT: 1 } as const
-  const byDay = new Map<number, keyof typeof rank>()
+  const byDay = new Map<number, S>()
   for (const row of rows) {
     const day = row.date.getTime()
     const seen = byDay.get(day)
     if (!seen || rank[row.status] > rank[seen]) byDay.set(day, row.status)
   }
-  const statuses = [...byDay.values()]
+  return byDay
+}
+
+function countDays(statuses: ReadonlyArray<'PRESENT' | 'ABSENT' | 'LATE'>, start: Date, end: Date): TermAttendanceSummary {
   const daysPresent = statuses.filter((s) => s === 'PRESENT').length
   const daysAbsent  = statuses.filter((s) => s === 'ABSENT').length
   const daysLate    = statuses.filter((s) => s === 'LATE').length
-
   return {
     daysPresent,
     daysAbsent,
@@ -229,4 +220,74 @@ export async function getAttendanceSummaryForTerm(
     periodStart: start.toISOString().slice(0, 10),
     periodEnd: end.toISOString().slice(0, 10),
   }
+}
+
+export async function getAttendanceSummaryForTerm(
+  studentId:    string,
+  academicYear: string,
+  term:         number,
+): Promise<TermAttendanceSummary> {
+  const { start, end } = await resolveTermDateRange(academicYear, term)
+
+  const rows = await prisma.attendance.findMany({
+    where:  { studentId, date: { gte: start, lte: end } },
+    select: { date: true, status: true },
+  })
+  return countDays([...collapseByDay(rows).values()], start, end)
+}
+
+export interface AbsenceRun {
+  /** First and last marked day of the run, "YYYY-MM-DD". */
+  from: string
+  to: string
+  days: number
+}
+
+export interface AttendanceHistory {
+  /** Oldest first; only terms with at least one marked day. */
+  terms: Array<TermAttendanceSummary & { academicYear: string; term: number }>
+  /** Runs of at least `minRun` marked school days absent. */
+  absenceRuns: AbsenceRun[]
+}
+
+/** Every term the student has attendance in, counted by the same rules as one term (SIS-6). */
+export async function getAttendanceHistory(studentId: string, minRun: number): Promise<AttendanceHistory> {
+  const rows = await prisma.attendance.findMany({
+    where:   { studentId },
+    select:  { date: true, status: true },
+    orderBy: { date: 'asc' },
+  })
+  const days = [...collapseByDay(rows)].sort(([a], [b]) => a - b)
+
+  // A date can belong to the school year that began the September before it, or to the one that begins that year.
+  const startYears = [...new Set(days.flatMap(([day]) => {
+    const year = new Date(day).getUTCFullYear()
+    return [year - 1, year]
+  }))].sort((a, b) => a - b)
+
+  const terms: AttendanceHistory['terms'] = []
+  for (const startYear of startYears) {
+    const academicYear = `${startYear}/${startYear + 1}`
+    for (const term of [1, 2, 3]) {
+      const { start, end } = await resolveTermDateRange(academicYear, term)
+      const inTerm = days.filter(([day]) => day >= start.getTime() && day <= end.getTime())
+      if (inTerm.length === 0) continue
+      terms.push({ academicYear, term, ...countDays(inTerm.map(([, status]) => status), start, end) })
+    }
+  }
+
+  const absenceRuns: AbsenceRun[] = []
+  const iso = (day: number) => new Date(day).toISOString().slice(0, 10)
+  let run: number[] = []
+  const close = () => {
+    if (run.length >= minRun) absenceRuns.push({ from: iso(run[0]!), to: iso(run[run.length - 1]!), days: run.length })
+    run = []
+  }
+  for (const [day, status] of days) {
+    if (status === 'ABSENT') run.push(day)
+    else close()
+  }
+  close()
+
+  return { terms, absenceRuns }
 }

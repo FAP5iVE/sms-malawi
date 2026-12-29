@@ -1,4 +1,10 @@
 /**
+ * [CHANGE TYPE]: MAJOR REWRITE (Student 360 SIS-6.5)
+ * [PURPOSE]: The record is split into tabs: Overview, Story, Academics, Accounts and Care. A tab the viewer holds no
+ *   permission for is not offered. Overview stays mounted (hidden) so Print always prints it, and only it; every
+ *   other tab is mounted when opened, so welfare information is read only when Care is opened. Welfare and Cases
+ *   moved from Overview to Care.
+ *
  * [CHANGE TYPE]: TARGETED EDIT (Student 360 SIS-4.2 / 4.4)
  * [PURPOSE]: An archived student shows an "Exit record" (reason, date, note, what was outstanding), which takes over
  *   the two exit rows of "Home and admission". A login that did not follow the status shows a warning at the top.
@@ -41,7 +47,7 @@
  */
 'use client'
 
-import { useParams } from 'next/navigation'
+import { useParams, useSearchParams } from 'next/navigation'
 import { useState } from 'react'
 import { useRef } from 'react'
 import { useReactToPrint } from 'react-to-print'
@@ -55,8 +61,12 @@ import { ClassHistoryCard, placementClass, placementDay } from '@/components/stu
 import { StudentStatusActions } from '@/components/students/StudentStatusActions'
 import { ExitRecordCard } from '@/components/students/ExitRecordCard'
 import { LoginSyncBanner } from '@/components/students/LoginSyncBanner'
-import { WelfareCard } from '@/components/students/WelfareCard'
-import { CasesCard, RiskCaseLine } from '@/components/cases/StudentCases'
+import { AcademicsTab } from '@/components/students/record/AcademicsTab'
+import { AccountsTab } from '@/components/students/record/AccountsTab'
+import { CareTab } from '@/components/students/record/CareTab'
+import { StoryTab } from '@/components/students/record/StoryTab'
+import { RiskCaseLine } from '@/components/cases/StudentCases'
+import { ModuleTabs } from '@/components/shared/ModuleTabs'
 import { IdentityEditHistory } from '@/components/history/IdentityEditHistory' // HC-SEAM:ui-identity
 import { useAuthStore } from '@/store/authStore'
 import { StudentForm } from '@/components/students/StudentForm'
@@ -74,6 +84,8 @@ import { StatusText, type StatusTone } from '@/components/shared/StatusText'
 import { studentClassWithStream } from '@/lib/hills/studentClass'
 
 const sectionHeading = 'mb-3 font-heading text-sm font-semibold text-body'
+
+type Tab = 'overview' | 'story' | 'academics' | 'accounts' | 'care'
 
 const STATUS_TONES: Record<string, StatusTone> = {
   ACTIVE:                 'success',
@@ -104,6 +116,8 @@ export default function StudentProfilePage() {
 function ProfileContent() {
   const { id } = useParams<{ id: string }>()
   const { data: student, isLoading } = useStudent(id)
+  const searchParams = useSearchParams()
+  const [chosenTab, setTab] = useState<Tab>((searchParams.get('tab') as Tab | null) ?? 'overview')
   const [editing, setEditing] = useState(false)
   const { can } = usePermissions()
   const role = useAuthStore((s) => s.role)
@@ -139,6 +153,21 @@ function ProfileContent() {
     name:      `${student.firstName} ${student.lastName}`,
     riskLines: can('student.viewRiskStatus') ? (student.riskFactors ?? []).map((f) => f.detail) : [],
   }
+
+  // A tab with nothing this viewer may see is left out. The server refuses the same requests.
+  const tabs: Array<{ id: Tab; label: string }> = [
+    { id: 'overview', label: 'Overview' },
+    ...(can('student.view')
+      ? ([{ id: 'story', label: 'Story' }, { id: 'academics', label: 'Academics' }] as const)
+      : []),
+    ...(can('student.viewFeeStatus') || can('student.viewLibraryStatus')
+      ? ([{ id: 'accounts', label: 'Accounts' }] as const)
+      : []),
+    ...(can('student.viewWelfare') || can('student.viewRiskStatus')
+      ? ([{ id: 'care', label: 'Care' }] as const)
+      : []),
+  ]
+  const tab: Tab = tabs.some((t) => t.id === chosenTab) ? chosenTab : 'overview'
 
   const actionBtn =
     'inline-flex min-h-11 items-center gap-1.5 rounded-xl border border-base px-3.5 text-sm font-medium text-body transition-colors hover:bg-page'
@@ -190,173 +219,176 @@ function ProfileContent() {
 
       {student.loginSyncFailed && <LoginSyncBanner studentId={id} />}
 
-      <div ref={printRef}>
-        {/* The same full-width surface every module page uses (edge to edge on a phone). Fee and
-            risk data stay behind student.viewFeeStatus / student.viewRiskStatus. Two stacks on a
-            wide screen so a short block on one side leaves no hole beside a tall one: left is who
-            the student is and how to reach them, right is enrolment, guardians and welfare. */}
-        <ModuleSurface contentClassName="space-y-6 [&>*+*]:border-t [&>*+*]:border-base [&>*+*]:pt-6">
-          <div className="grid gap-x-10 gap-y-6 lg:grid-cols-2">
-            <div className="space-y-6 [&>*+*]:border-t [&>*+*]:border-base [&>*+*]:pt-6">
-              <section>
-                <h2 className={sectionHeading}>Identity</h2>
-                <FactList
-                  rows={[
-                    ['Date of birth', new Date(student.dateOfBirth).toLocaleDateString('en-GB', { day: 'numeric', month: 'long', year: 'numeric' })],
-                    ['Sex', statusWord(student.sex)],
-                    ['Nationality', student.nationality],
-                    ['Religion', student.religion],
-                    ['Home language', student.homeLanguage],
-                    ['NRB / birth cert. no.', student.nrbNumber],
-                  ]}
-                />
-              </section>
+      {/* The same full-width surface every module page uses (edge to edge on a phone). */}
+      <ModuleSurface>
+        <ModuleTabs<Tab> id="student-detail-tabs" tabs={tabs} active={tab} onChange={setTab} variant="underline" />
 
-              <section>
-                <h2 className={sectionHeading}>Contact and address</h2>
-                <FactList
-                  rows={[
-                    ['Phone', student.phone],
-                    ['Email', student.email],
-                    ['Postal address', student.address],
-                    ['Village', student.village],
-                    ['Traditional authority', student.traditionalAuthority],
-                    ['District', student.district],
-                  ]}
-                />
-              </section>
+        {/* Overview stays in the page when another tab is open, because it is what Print prints. */}
+        <div id="tabpanel-overview" role="tabpanel" aria-label="Overview" hidden={tab !== 'overview'}>
+          {/* Fee and risk data stay behind student.viewFeeStatus / student.viewRiskStatus. Two stacks on a
+              wide screen so a short block on one side leaves no hole beside a tall one: left is who
+              the student is and how to reach them, right is enrolment and guardians. */}
+          <div ref={printRef} className="space-y-6 [&>*+*]:border-t [&>*+*]:border-base [&>*+*]:pt-6">
+            <div className="grid gap-x-10 gap-y-6 lg:grid-cols-2">
+              <div className="space-y-6 [&>*+*]:border-t [&>*+*]:border-base [&>*+*]:pt-6">
+                <section>
+                  <h2 className={sectionHeading}>Identity</h2>
+                  <FactList
+                    rows={[
+                      ['Date of birth', new Date(student.dateOfBirth).toLocaleDateString('en-GB', { day: 'numeric', month: 'long', year: 'numeric' })],
+                      ['Sex', statusWord(student.sex)],
+                      ['Nationality', student.nationality],
+                      ['Religion', student.religion],
+                      ['Home language', student.homeLanguage],
+                      ['NRB / birth cert. no.', student.nrbNumber],
+                    ]}
+                  />
+                </section>
 
-              <section>
-                <h2 className={sectionHeading}>Home and admission</h2>
-                <FactList
-                  rows={[
-                    ['Physical address', student.physicalAddress],
-                    ['Admission', ADMISSION_TYPE_LABELS[student.admissionType ?? 'NEW_INTAKE']],
-                    ['Previous school', student.previousSchool],
-                    ['Reason for transfer', student.reasonForTransfer],
-                    ...(student.yearOutcomes && student.yearOutcomes.length > 0
-                      ? ([
-                          ['Times repeated', String(student.yearOutcomes.filter((y) => y.outcome === 'REPEATED').length)],
-                          ['Year history', student.yearOutcomes.map((y) => `${y.academicYear} F${y.form} ${y.outcome === 'REPEATED' ? 'repeated' : y.outcome === 'PROMOTED' ? 'promoted' : y.outcome === 'AWAITING_MANEB' ? 'MANEB' : 'graduated'}`).join(', ')],
-                        ] as const)
-                      : []),
-                    // An archived student's exit has its own card below.
-                    ...(student.exitReason && !exitRecord
-                      ? ([
-                          ['Reason for leaving', EXIT_REASON_LABELS[student.exitReason]],
-                          ['Date left', student.exitDate ? new Date(student.exitDate).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' }) : null],
-                        ] as const)
-                      : []),
-                  ]}
-                />
-              </section>
+                <section>
+                  <h2 className={sectionHeading}>Contact and address</h2>
+                  <FactList
+                    rows={[
+                      ['Phone', student.phone],
+                      ['Email', student.email],
+                      ['Postal address', student.address],
+                      ['Village', student.village],
+                      ['Traditional authority', student.traditionalAuthority],
+                      ['District', student.district],
+                    ]}
+                  />
+                </section>
 
-              {/* HC-SEAM:ui-identity — what these details were before each change. */}
-              {can('student.edit') && <IdentityEditHistory studentId={id} updatedAt={student.updatedAt ?? ''} />}
-            </div>
+                <section>
+                  <h2 className={sectionHeading}>Home and admission</h2>
+                  <FactList
+                    rows={[
+                      ['Physical address', student.physicalAddress],
+                      ['Admission', ADMISSION_TYPE_LABELS[student.admissionType ?? 'NEW_INTAKE']],
+                      ['Previous school', student.previousSchool],
+                      ['Reason for transfer', student.reasonForTransfer],
+                      ...(student.yearOutcomes && student.yearOutcomes.length > 0
+                        ? ([
+                            ['Times repeated', String(student.yearOutcomes.filter((y) => y.outcome === 'REPEATED').length)],
+                            ['Year history', student.yearOutcomes.map((y) => `${y.academicYear} F${y.form} ${y.outcome === 'REPEATED' ? 'repeated' : y.outcome === 'PROMOTED' ? 'promoted' : y.outcome === 'AWAITING_MANEB' ? 'MANEB' : 'graduated'}`).join(', ')],
+                          ] as const)
+                        : []),
+                      // An archived student's exit has its own card below.
+                      ...(student.exitReason && !exitRecord
+                        ? ([
+                            ['Reason for leaving', EXIT_REASON_LABELS[student.exitReason]],
+                            ['Date left', student.exitDate ? new Date(student.exitDate).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' }) : null],
+                          ] as const)
+                        : []),
+                    ]}
+                  />
+                </section>
 
-            <div className="space-y-6 max-lg:border-t max-lg:border-base max-lg:pt-6 [&>*+*]:border-t [&>*+*]:border-base [&>*+*]:pt-6">
-              <section>
-                <h2 className={sectionHeading}>Class and status</h2>
-                <FactList
-                  rows={[
-                    // SIS-2.10: the class the placement ledger holds, and since when.
-                    ['Class', student.placement
-                      ? `${placementClass(student.placement)} · since ${placementDay(student.placement.startDate)}`
-                      : (studentClassWithStream(student) ?? 'No class yet')],
-                    ['Status', <StatusText key="status" tone={STATUS_TONES[student.status] ?? 'neutral'}>{statusWord(student.status)}</StatusText>],
-                    ...(student.maneb
-                      ? ([
-                          [`${student.maneb.examType} ${student.maneb.academicYear}`, student.maneb.registered ? 'Registered' : 'Not registered'],
-                          ...(student.maneb.candidateNo ? ([['Examination number', student.maneb.candidateNo]] as const) : []),
-                          ...(student.maneb.registered
-                            ? ([['Results', student.maneb.resultsEntered ? 'Entered' : student.status === 'AWAITING_MANEB_RESULTS' ? 'Awaited' : 'Not yet']] as const)
-                            : []),
-                        ] as const)
-                      : []),
-                    // The Guardians section below lists every guardian, primary included,
-                    // so repeating the primary here was a duplicate. These three rows
-                    // remain only for a viewer who can't see that section (no student.view).
-                    ...(can('student.view')
-                      ? []
-                      : ([
-                          ['Guardian', student.guardianName],
-                          ['Relation', student.guardianRelation],
-                          ['Guardian phone', student.guardianPhone],
-                        ] as const)),
-                  ]}
-                />
-              </section>
-
-              {exitRecord && <ExitRecordCard record={exitRecord} />}
-
-              {can('student.view') && <ClassHistoryCard studentId={id} />}
-
-              {/* Guardians: visible to anyone who can open the record; only admin,
-                  the headteacher and other non-lower_rank editors can change them
-                  (the server enforces this too). */}
-              {can('student.view') && (
-                <GuardiansCard
-                  studentId={id}
-                  canEdit={can('student.edit') && role !== 'lower_rank' && role !== 'student'}
-                />
-              )}
-
-              {/* Welfare (orphan status, vulnerability, health / medical alert, special needs):
-                  sensitive child data. Rendered only for student.viewWelfare
-                  (admin, headteacher, HR); the data is fetched from its own
-                  endpoint, so a role without the permission never receives it. */}
-              {can('student.viewWelfare') && (
-                // print:hidden - the Print button prints this whole block, and
-                // sensitive welfare data must not end up on paper by default.
-                <div className="print:hidden">
-                  <WelfareCard studentId={id} canEdit={can('student.editWelfare')} />
-                </div>
-              )}
-
-              {/* SIS-5: what is being done about this student. The server returns only the cases this viewer may
-                  see (welfare cases need student.viewWelfare). Never printed. */}
-              {(can('student.viewRiskStatus') || can('student.viewWelfare')) && (
-                <CasesCard student={caseStudent} canOpen={student.status !== 'ARCHIVED'} />
-              )}
-            </div>
-          </div>
-
-          {can('student.viewFeeStatus') && (
-            <section>
-              <h2 className={sectionHeading}>Fee status</h2>
-              <div>
-                <p className="text-xs text-muted mb-1">Outstanding balance</p>
-                <p
-                  className={`text-xl font-heading font-bold ${
-                    (student.feeBalance ?? 0) > 0 ? 'text-tone-coral' : 'text-tone-teal'
-                  }`}
-                >
-                  {formatMWK(student.feeBalance ?? 0)}
-                </p>
+                {/* HC-SEAM:ui-identity — what these details were before each change. */}
+                {can('student.edit') && <IdentityEditHistory studentId={id} updatedAt={student.updatedAt ?? ''} />}
               </div>
-            </section>
-          )}
 
-          {/* Risk is a composite of fees, exam results, attendance and library
-              (riskService), so it gets its own section rather than sitting under
-              "Fee Status". Each factor links to the module that owns it. */}
-          {can('student.viewRiskStatus') && (
-            <section>
-              <h2 className={sectionHeading}>Risk overview</h2>
-              <StudentRiskBadge
-                riskLevel={student.riskLevel ?? 'NONE'}
-                variant="card"
-                factors={student.riskFactors}
-                score={student.riskScore}
-                insights={student.riskInsights}
-                classId={student.classId}
-              />
-              <RiskCaseLine student={caseStudent} canOpen={student.status !== 'ARCHIVED' && (student.riskLevel ?? 'NONE') !== 'NONE'} />
-            </section>
-          )}
-        </ModuleSurface>
-      </div>
+              <div className="space-y-6 max-lg:border-t max-lg:border-base max-lg:pt-6 [&>*+*]:border-t [&>*+*]:border-base [&>*+*]:pt-6">
+                <section>
+                  <h2 className={sectionHeading}>Class and status</h2>
+                  <FactList
+                    rows={[
+                      // SIS-2.10: the class the placement ledger holds, and since when.
+                      ['Class', student.placement
+                        ? `${placementClass(student.placement)} · since ${placementDay(student.placement.startDate)}`
+                        : (studentClassWithStream(student) ?? 'No class yet')],
+                      ['Status', <StatusText key="status" tone={STATUS_TONES[student.status] ?? 'neutral'}>{statusWord(student.status)}</StatusText>],
+                      ...(student.maneb
+                        ? ([
+                            [`${student.maneb.examType} ${student.maneb.academicYear}`, student.maneb.registered ? 'Registered' : 'Not registered'],
+                            ...(student.maneb.candidateNo ? ([['Examination number', student.maneb.candidateNo]] as const) : []),
+                            ...(student.maneb.registered
+                              ? ([['Results', student.maneb.resultsEntered ? 'Entered' : student.status === 'AWAITING_MANEB_RESULTS' ? 'Awaited' : 'Not yet']] as const)
+                              : []),
+                          ] as const)
+                        : []),
+                      // The Guardians section below lists every guardian, primary included,
+                      // so repeating the primary here was a duplicate. These three rows
+                      // remain only for a viewer who can't see that section (no student.view).
+                      ...(can('student.view')
+                        ? []
+                        : ([
+                            ['Guardian', student.guardianName],
+                            ['Relation', student.guardianRelation],
+                            ['Guardian phone', student.guardianPhone],
+                          ] as const)),
+                    ]}
+                  />
+                </section>
+
+                {exitRecord && <ExitRecordCard record={exitRecord} />}
+
+                {can('student.view') && <ClassHistoryCard studentId={id} />}
+
+                {/* Guardians: visible to anyone who can open the record; only admin,
+                    the headteacher and other non-lower_rank editors can change them
+                    (the server enforces this too). */}
+                {can('student.view') && (
+                  <GuardiansCard
+                    studentId={id}
+                    canEdit={can('student.edit') && role !== 'lower_rank' && role !== 'student'}
+                  />
+                )}
+
+              </div>
+            </div>
+
+            {can('student.viewFeeStatus') && (
+              <section>
+                <h2 className={sectionHeading}>Fee status</h2>
+                <div>
+                  <p className="text-xs text-muted mb-1">Outstanding balance</p>
+                  <p
+                    className={`text-xl font-heading font-bold ${
+                      (student.feeBalance ?? 0) > 0 ? 'text-tone-coral' : 'text-tone-teal'
+                    }`}
+                  >
+                    {formatMWK(student.feeBalance ?? 0)}
+                  </p>
+                </div>
+              </section>
+            )}
+
+            {/* Risk is a composite of fees, exam results, attendance and library
+                (riskService), so it gets its own section rather than sitting under
+                "Fee Status". Each factor links to the module that owns it. */}
+            {can('student.viewRiskStatus') && (
+              <section>
+                <h2 className={sectionHeading}>Risk overview</h2>
+                <StudentRiskBadge
+                  riskLevel={student.riskLevel ?? 'NONE'}
+                  variant="card"
+                  factors={student.riskFactors}
+                  score={student.riskScore}
+                  insights={student.riskInsights}
+                  classId={student.classId}
+                />
+                <RiskCaseLine student={caseStudent} canOpen={student.status !== 'ARCHIVED' && (student.riskLevel ?? 'NONE') !== 'NONE'} />
+              </section>
+            )}
+          </div>
+        </div>
+
+        {tab === 'story' && (
+          <div id="tabpanel-story" role="tabpanel" aria-label="Story"><StoryTab studentId={id} /></div>
+        )}
+        {tab === 'academics' && (
+          <div id="tabpanel-academics" role="tabpanel" aria-label="Academics"><AcademicsTab studentId={id} /></div>
+        )}
+        {tab === 'accounts' && (
+          <div id="tabpanel-accounts" role="tabpanel" aria-label="Accounts"><AccountsTab studentId={id} /></div>
+        )}
+        {tab === 'care' && (
+          <div id="tabpanel-care" role="tabpanel" aria-label="Care">
+            <CareTab student={caseStudent} canOpen={student.status !== 'ARCHIVED'} />
+          </div>
+        )}
+      </ModuleSurface>
 
       {editing && <StudentForm studentId={id} onClose={() => setEditing(false)} />}
 

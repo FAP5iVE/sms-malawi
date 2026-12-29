@@ -375,6 +375,10 @@ export const queryKeys = {
     integrity: () => ['students', 'integrity'] as const,
     /** SIS-2 — the placement ledger of one student. */
     placements: (id: string) => ['students', id, 'placements'] as const,
+    /** SIS-6 — the story, newest first, one cache entry per chapter filter. */
+    timeline: (id: string, chapter: string | null) => ['students', id, 'timeline', chapter] as const,
+    /** SIS-6 — one section of the tabbed profile. */
+    section: (id: string, section: 'academics' | 'accounts' | 'care') => ['students', id, '360', section] as const,
     /** SIS-4 — what a student still has outstanding, read before they leave. */
     exitClearance: (id: string) => ['students', id, 'exit-clearance'] as const,
     /** R15 — student-role self-lookup (GET /students/me, useStudentMe). */
