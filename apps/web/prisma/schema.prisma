@@ -6008,3 +6008,38 @@ model TermResultRevision {
   @@index([classId, academicYear, term])
   @@map("term_result_revisions")
 }
+
+// [HC-2.3] Every report card and transcript that was issued. A file is never overwritten: a changed document is a new
+// row and the earlier one is marked superseded. No relation to Student, so the record outlives the row it describes.
+model StudentDocument {
+  id                String         @id @default(cuid())
+  studentId         String
+  kind              DocumentKind
+  scopeKey          String // "TERM:2025/2026:1" or "TRANSCRIPT"; never null, so the unique key dedupes
+  templateVersion   String
+  inputHash         String // sha256 of what the document says, apart from dates, signatures and the letterhead
+  sourceRevisionIds String[] // the TermResultRevision rows it was built from
+  storageKey        String
+  sha256            String
+  sizeBytes         Int
+  status            DocumentStatus @default(CURRENT)
+  issuedAt          DateTime       @default(now())
+  issuedByUid       String?
+  supersededById    String?
+  supersededAt      DateTime?
+  createdAt         DateTime       @default(now())
+
+  @@unique([studentId, kind, scopeKey, templateVersion, inputHash])
+  @@index([studentId, kind, status])
+  @@map("student_documents")
+}
+
+enum DocumentKind {
+  REPORT_CARD
+  TRANSCRIPT
+}
+
+enum DocumentStatus {
+  CURRENT
+  SUPERSEDED
+}

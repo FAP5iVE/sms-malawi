@@ -66,8 +66,7 @@
 
 import 'server-only'
 import { prisma }             from '@/lib/prisma'
-import { logger }             from '@/lib/logger'
-import { uploadFile, getSignedViewUrl, FILE_PREFIX } from '@/lib/storage'
+import { getSignedViewUrl } from '@/lib/storage'
 import * as settingsService   from '@/server/services/settingsService'
 import { getRasterSchoolLogo } from '@/server/services/schoolLogoService'
 import {
@@ -77,6 +76,7 @@ import {
 } from '@/server/services/pdfBranding'
 import { listGradingScales } from '@/server/services/gradeService'
 import { transcriptFromRevisions, transcriptHistory } from '@/server/services/history/transcriptFromRevisions' // HC-SEAM:transcript
+import { issueTranscript } from '@/server/services/history/documentService' // HC-SEAM:transcript
 import { publicationKey, publishedTermKeys } from '@/server/services/termPublication'
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -438,34 +438,17 @@ export function generateTranscriptPDF(data: TranscriptData): Buffer {
 // __self) already implements authenticated-owner-and-staff-only access.
 // ─────────────────────────────────────────────────────────────────────────────
 
-export async function uploadTranscript(
-  buffer:    Buffer,
-  studentId: string,
-): Promise<{ fileId: string; url: string }> {
-  const { fileId } = await uploadFile(
-    FILE_PREFIX.TRANSCRIPT,
-    buffer,
-    `transcript-${studentId}-${Date.now()}.pdf`,
-    'application/pdf',
-  )
-
-  // Persist on student record for quick re-access
-  await prisma.student.update({
-    where: { id: studentId },
-    data:  { transcriptKey: fileId },
-  })
-
-  const url = await getSignedViewUrl(fileId)
-  logger.info({ event: 'transcript.uploaded', studentId, fileId })
-  return { fileId, url }
-}
-
 export async function generateAndUploadTranscript(
   studentId: string,
+  actorUid: string | null = null,
 ): Promise<{ fileId: string; url: string }> {
   const data   = await getTranscriptData(studentId)
-  // The head's scanned signature is added here, where the PDF is built, so getTranscriptData() stays free of it.
+  // [HC-2.3] The stored copy when nothing has changed. The head's scanned signature is added only where the PDF is
+  // built, so getTranscriptData() stays free of it.
   const signed = { ...data, headTeacher: await withSignature(data.headTeacher, 'transcript') }
-  const buffer = generateTranscriptPDF(signed)
-  return uploadTranscript(buffer, studentId)
+  const fileId = await issueTranscript({
+    data, actorUid,
+    render: () => generateTranscriptPDF(signed),
+  })
+  return { fileId, url: await getSignedViewUrl(fileId) }
 }

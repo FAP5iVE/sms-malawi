@@ -35,3 +35,22 @@ export async function sealedContentFor(rows: readonly ResultRow[]): Promise<Map<
   }))
   return new Map(found)
 }
+
+/** The version each of these terms is read from, for the terms of this student that have one. */
+export async function sealedRevisionIds(
+  studentId: string,
+  terms: ReadonlyArray<{ academicYear: string; term: number }>,
+): Promise<string[]> {
+  const rows = await prisma.termResult.findMany({
+    where: { studentId }, select: { id: true, academicYear: true, term: true, currentRevisionId: true },
+  })
+  const wanted = new Set(terms.map((t) => `${t.academicYear}:${t.term}`))
+  const ids = await Promise.all(rows.filter((r) => wanted.has(`${r.academicYear}:${r.term}`)).map(async (row) => (
+    row.currentRevisionId
+    ?? (await prisma.termResultRevision.findFirst({
+      where: { termResultId: row.id }, orderBy: { revisionNo: 'desc' }, select: { id: true },
+    }))?.id
+    ?? null
+  )))
+  return ids.filter((id): id is string => id !== null).sort()
+}

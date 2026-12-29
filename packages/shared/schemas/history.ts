@@ -378,3 +378,10 @@ export interface ReleaseTermResponse {
   sealed: SealedClass[]
   notSealed: ReleaseClassProblem[]
 }
+
+// ─── Issued documents (HC-2.3) ──────────────────────────────────────────────
+
+export const StudentDocumentsQuerySchema = z.object({
+  kind: z.enum(['REPORT_CARD', 'TRANSCRIPT']).optional(),
+  scope: z.string().max(60).optional(),
+})

@@ -17,12 +17,14 @@ const DEFAULTS: Record<string, () => Row> = {
   }),
   termResultRevision: () => ({ policyRevisionId: null, releasedByUid: null, supersedesRevisionId: null, changeReasons: [] }),
   academicPolicyRevision: () => ({ reason: null, createdByUid: null }),
+  studentDocument: () => ({ supersededById: null, supersededAt: null }),
 }
 
 /** Field groups that must be unique, per model. */
 const UNIQUE: Record<string, string[][]> = {
   termResult: [['studentId', 'academicYear', 'term']],
   termResultRevision: [['termResultId', 'revisionNo']],
+  studentDocument: [['studentId', 'kind', 'scopeKey', 'templateVersion', 'inputHash']],
 }
 
 const comparable = (v: unknown) => (v instanceof Date ? v.getTime() : (v as number | string))

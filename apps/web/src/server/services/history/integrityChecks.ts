@@ -77,4 +77,32 @@ const termDatesMissing: IntegrityCheck = {
   },
 }
 
-export const historyIntegrityChecks: IntegrityCheck[] = [releasedResultsSealed, correctionsMatchRegister, termDatesMissing]
+/**
+ * IC-16: a term result or student pointing at a file that is not a current issued document, or a current document
+ * built from a result version that has since been replaced. Issuing the document again repairs both.
+ */
+const documentsCurrent: IntegrityCheck = {
+  code: 'IC-16',
+  title: 'Issued documents that are out of date',
+  severity: 'medium',
+  async run(db) {
+    const [results, students, current] = await Promise.all([
+      db.termResult.findMany({ where: { reportCardKey: { not: null } }, select: { id: true, reportCardKey: true } }),
+      db.student.findMany({ where: { transcriptKey: { not: null } }, select: { id: true, transcriptKey: true } }),
+      db.studentDocument.findMany({ where: { status: 'CURRENT' }, select: { id: true, storageKey: true, sourceRevisionIds: true } }),
+    ])
+    const keys = new Set(current.map((d) => d.storageKey))
+    const replaced = new Set((await db.termResultRevision.findMany({
+      where: { supersedesRevisionId: { in: current.flatMap((d) => d.sourceRevisionIds) } },
+      select: { supersedesRevisionId: true },
+    })).map((r) => r.supersedesRevisionId))
+    const ids = [
+      ...results.filter((r) => !keys.has(r.reportCardKey!)).map((r) => r.id),
+      ...students.filter((s) => !keys.has(s.transcriptKey!)).map((s) => s.id),
+      ...current.filter((d) => d.sourceRevisionIds.some((id) => replaced.has(id))).map((d) => d.id),
+    ].sort()
+    return { count: ids.length, sampleIds: ids.slice(0, 10) }
+  },
+}
+
+export const historyIntegrityChecks: IntegrityCheck[] = [releasedResultsSealed, documentsCurrent, correctionsMatchRegister, termDatesMissing]

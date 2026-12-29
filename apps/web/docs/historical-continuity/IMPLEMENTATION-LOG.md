@@ -390,3 +390,40 @@ With the suite running again: 3,816 tests pass and **23 fail in 10 files**. The 
 - Student integration tests on local Postgres 16: 88 pass, 1 fails (`harness.itest` chart-of-accounts count, not touched by HC; not checked on the untouched branch).
 - Not run: the screens inside the running app, the Neon adapter, `next build`.
 - Review was a self-review.
+
+## 2026-12-29: HC-2.3 register of issued report cards and transcripts
+
+| Check | Result |
+|---|---|
+| HV-12 | No permission key added. |
+| HV-15 | Migration `20270121000000_hc_student_documents`: one new table and two new types. It only adds. |
+| HV-16 | New route `GET /students/:studentId/documents` (`exam.generateReportCard`). Endpoint inventory regenerated. |
+
+**Added**
+
+- `services/history/documentService.ts` (the one way a report card or transcript is saved) and `documentList.ts`.
+- "Issued" list under each student on the report card screen, with "Re-issue" when a copy is out of date.
+- Timeline source `documents`, integrity check IC-16, a retention rule.
+- Seam `doc-serve`.
+
+**Rulings**
+
+| # | Ruling | Why | Cost if wrong |
+|---|---|---|---|
+| R57 | Two copies are the same when what they say about the learner is the same. Issue date, letterhead, signature pictures and the transcript's live head teacher and grade key are not compared | These change without the record changing | A new letterhead appears only when the record changes, or the template number is raised |
+| R58 | A provisional preview is saved but not registered and does not move the stored key | It must not replace the issued copy | One unused file for each preview |
+| R59 | Batch generation no longer returns a stored key without looking | It could hand out a stale or provisional PDF | Each card is built again, but saved only if it differs |
+| R60 | If the record returns to what an earlier copy says, that copy becomes current again | The file already says it | None |
+| R61 | A file is saved before its row is written | A failure then leaves an unused file, never a row without a file | Unused files are not cleaned up (no automatic deletion) |
+
+**Deferred**
+
+- Documents issued before this change are not in the register. The next request for each one registers a copy.
+
+**Verification (on `feat/student-360`)**
+
+- Unit: 4494 pass, 21 fail, the same count as the untouched branch.
+- `typecheck` clean; `lint` 2 errors and 4 warnings, unchanged. `hills:contrast` passes. `hills:ratchets` findings match the untouched branch.
+- Local Postgres 16: all migrations replay. Student integration tests 88 pass, 1 fails (`harness.itest` chart-of-accounts count). A throwaway test of the register with concurrent requests passed.
+- Not run: the screens inside the running app, the Neon adapter, `next build`.
+- Review was a self-review.

@@ -1,11 +1,12 @@
-# Merging HC-2.1 and HC-2.4 into `feat/student-360`
+# Merging Historical Continuity phase 2 and later into `feat/student-360`
 
 Both branches are built on `feat/student-360` at `29d3b3e`.
 
 | Branch | Holds |
 |---|---|
 | `hc/2.1-sealed-results` | HC-2.1 |
-| `hc/2.4-documents-from-revisions` | HC-2.1 and HC-2.4. Merge this one to get both. |
+| `hc/2.4-documents-from-revisions` | HC-2.1 and HC-2.4 |
+| `hc/2.3-document-registry` | HC-2.1, HC-2.4 and HC-2.3 |
 
 ## Merge (PowerShell, from the repository root)
 
@@ -13,7 +14,7 @@ Both branches are built on `feat/student-360` at `29d3b3e`.
 git fetch origin
 git switch feat/student-360
 git pull --ff-only
-git merge --no-ff origin/hc/2.4-documents-from-revisions
+git merge --no-ff origin/hc/2.3-document-registry
 pnpm install --frozen-lockfile
 pnpm --filter web exec prisma generate
 pnpm --filter web typecheck
@@ -25,13 +26,14 @@ If `feat/student-360` has not moved past `29d3b3e`, the merge has no conflicts.
 ## Before this reaches production
 
 1. **Migration `20270120000000_hc_result_revisions`.** It only adds a table and a column. Merging to `main` applies it to the production database. A Vercel preview does not migrate, so results pages on a preview fail unless its database already has it.
-2. **Press Release End-of-Term once for every class and term already released.** Until then, their report cards and transcripts answer "Results are being finalised".
+2. **Migration `20270121000000_hc_student_documents`.** It only adds the `student_documents` table and two types. Same conditions as above.
+3. **Press Release End-of-Term once for every class and term already released.** Until then, their report cards and transcripts answer "Results are being finalised".
 
 ## Where the two lanes touch
 
 - `isTermPublished` (SIS) now also decides when results are sealed. A change to it changes sealing.
 - `server/__integration__/studentPublication.itest.ts` (SIS test) now seals the terms it releases.
-- Seams added: `comment-seal`, `reportcard`, `transcript`. Keep those marked lines; `history/seams.test.ts` checks them.
+- Seams added: `comment-seal`, `reportcard`, `transcript`, `doc-serve`. Keep those marked lines; `history/seams.test.ts` checks them.
 - `examService.ts` has LF line endings on `feat/student-360` and CRLF on `main`. Expect that file to look fully changed when the two are compared.
 
 ## Against `main` and finance

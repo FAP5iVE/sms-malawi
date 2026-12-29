@@ -576,7 +576,7 @@ examsRouter.post('/transcript', verifyAuth, requireRole(['admin', 'exam_officer'
     if (!student) return res.status(404).json({ error: 'Student not found.' })
 
     try {
-      const { fileId, url } = await generateAndUploadTranscript(student.id)
+      const { fileId, url } = await generateAndUploadTranscript(student.id, req.user!.uid)
       return res.status(201).json({ fileId, url })
     } catch (err: unknown) {
       return sendError(res, err, { tags: { module: 'exams', route: 'transcript' } })

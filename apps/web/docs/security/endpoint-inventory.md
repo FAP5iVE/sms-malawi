@@ -8,9 +8,9 @@ Every server entry point, extracted from source by `test/security/endpointInvent
 
 | Measure | Count |
 |---|---:|
-| Express endpoints (mounted under `/api`) | 884 |
+| Express endpoints (mounted under `/api`) | 885 |
 | — mutations (non-GET) | 433 |
-| — with a role/permission gate | 794 (402 mutations) |
+| — with a role/permission gate | 795 (402 mutations) |
 | — signed-in only, with a declared policy | 65 |
 | — public (no identity) | 25 |
 | — declared `cron-or-admin` | 1 |
@@ -848,6 +848,7 @@ Columns: **Client IDs** = path params plus `body` / `query` when the handler rea
 |  | GET | `/api/settings/academic-terms` | `requireRole([admin, high_rank])` |  | query |
 | ● | PUT | `/api/settings/academic-terms` | `requireRole([admin, high_rank])` |  | body, query |
 |  | GET | `/api/students/:studentId/attendance-corrections` | `requireAnyPermission([class.markAttendance, student.viewAttendance])` |  | :studentId, query |
+|  | GET | `/api/students/:studentId/documents` | `requirePermission(exam.generateReportCard)` |  | :studentId, query |
 |  | GET | `/api/students/:studentId/identity-revisions` | `requirePermission(student.edit)` |  | :studentId |
 
 ### holidays

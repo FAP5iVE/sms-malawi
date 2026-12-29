@@ -6,6 +6,7 @@
  */
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { Row } from './memoryDb'
+import { YEAR, seedSchool, seedTerm } from './resultFixture'
 
 const h = vi.hoisted(async () => {
   const { createMemoryDb } = await import('./memoryDb')
@@ -31,7 +32,6 @@ const reportCards = await import('@/server/services/reportCardService')
 const transcripts = await import('@/server/services/transcriptService')
 const { invalidateGradeCache } = await import('@/server/services/gradeService')
 
-const YEAR = '2025/2026'
 const officer = { uid: 'officer', role: 'exam_officer' as const }
 const head = { uid: 'head', role: 'high_rank' as const }
 
@@ -43,18 +43,6 @@ const card = async (studentId = 's1', term: 1 | 2 | 3 = 1) => {
 const transcript = async (studentId = 's1') => {
   const { generatedAt: _made, ...data } = await transcripts.getTranscriptData(studentId)
   return data
-}
-
-function seedTerm(term: number, status = 'RESULTS_APPROVED', classId = 'c1') {
-  for (const [key, subject] of [['math', 'Mathematics'], ['eng', 'English']]) {
-    const id = `e-${key}-${classId}-t${term}`
-    db.insert('exam', {
-      id, subject, title: `${subject} end of term`, classId, academicYear: YEAR, term,
-      type: 'END_TERM', status, maxMark: 100, caSlot: null,
-    })
-    db.insert('examMark', { examId: id, studentId: 's1', mark: 75, absent: false, isDraft: false })
-    db.insert('examMark', { examId: id, studentId: 's2', mark: 55, absent: false, isDraft: false })
-  }
 }
 
 /** One subject out, the other still in review: results can be calculated but the term is not published. */
@@ -79,31 +67,7 @@ beforeEach(() => {
   db.reset()
   written.length = 0
   invalidateGradeCache()
-  db.insert('class', { id: 'c1', name: 'Form 3A', form: 3, teacherId: 'teacher' })
-  for (const [id, firstName] of [['s1', 'Chisomo'], ['s2', 'Thandiwe']]) {
-    db.insert('student', {
-      id, firstName, lastName: 'Banda', registrationNo: `R-${id}`, classId: 'c1', status: 'ACTIVE', sex: 'FEMALE',
-      dateOfBirth: new Date('2010-02-03'),
-    })
-  }
-  db.insert('staffProfile', {
-    uid: 'teacher', firstName: 'Mary', lastName: 'Phiri', jobTitle: 'Teacher', department: 'Science',
-    role: 'teacher', status: 'ACTIVE', departmentRef: null, dateJoined: new Date('2020-01-01'),
-  })
-  db.insert('staffProfile', {
-    uid: 'head', firstName: 'John', lastName: 'Mwale', jobTitle: 'Head Teacher', department: 'Administration',
-    role: 'high_rank', status: 'ACTIVE', departmentRef: null, dateJoined: new Date('2019-01-01'),
-  })
-  for (let grade = 1; grade <= 9; grade++) {
-    db.insert('gradingScale', {
-      examType: 'INTERNAL_F3F4', grade: String(grade), minPercent: grade === 9 ? 0 : 90 - grade * 10,
-      maxPercent: grade === 1 ? 100 : 99 - grade * 10, pass: grade < 9, label: `Label ${grade}`,
-      displayOrder: grade, isActive: true,
-    })
-  }
-  seedTerm(1)
-  db.insert('attendance', { studentId: 's1', status: 'PRESENT', date: new Date('2025-09-10') })
-  db.insert('attendance', { studentId: 's1', status: 'ABSENT', date: new Date('2025-09-11') })
+  seedSchool(db)
 })
 
 describe('report card of a published term', () => {
@@ -169,7 +133,7 @@ describe('report card of a published term', () => {
   })
 
   it('takes the Term 3 outcome from the year outcome, and prints none without one', async () => {
-    seedTerm(3)
+    seedTerm(db, 3)
     await release(3)
     db.insert('annualResult', { studentId: 's1', classId: 'c1', academicYear: YEAR, promoted: true })
 
@@ -228,7 +192,7 @@ describe('transcript', () => {
 
   it('still leaves out a term that is not released', async () => {
     await release()
-    seedTerm(2)
+    seedTerm(db, 2)
     await partlyReleased(2)
 
     const data = await transcript()

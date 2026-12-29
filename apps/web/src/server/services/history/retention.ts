@@ -11,6 +11,7 @@ import type { RetentionContribution } from './contracts'
 
 export const retentionContribution: RetentionContribution = async (db) => [
   { table: 'academic_policy_revisions', rule: 'school configuration: kept', eligibleCount: 0, totalCount: await db.academicPolicyRevision.count() },
+  { table: 'student_documents', rule: 'permanent academic record: kept', eligibleCount: 0, totalCount: await db.studentDocument.count() },
   { table: 'academic_terms', rule: 'school configuration: kept', eligibleCount: 0, totalCount: await db.academicTerm.count() },
   // The free-text note on a correction is nulled by Student 360's redaction step, once that runbook exists.
   { table: 'attendance_corrections', rule: 'with attendance (academic record): kept', eligibleCount: 0, totalCount: await db.attendanceCorrection.count() },

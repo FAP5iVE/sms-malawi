@@ -109,7 +109,7 @@
 import 'server-only'
 import { prisma }            from '@/lib/prisma'
 import { logger }            from '@/lib/logger'
-import { uploadFile, getSignedViewUrl, FILE_PREFIX } from '@/lib/storage'
+import { getSignedViewUrl } from '@/lib/storage'
 import * as settingsService  from '@/server/services/settingsService'
 import * as auditService     from '@/server/services/auditService'
 import { getRasterSchoolLogo } from '@/server/services/schoolLogoService'
@@ -123,6 +123,7 @@ import { loadSignatureImage } from '@/server/services/signatureService'
 import * as attendanceService from '@/server/services/attendanceService'
 import { sealCommentEdit } from '@/server/services/history/resultSealing' // HC-SEAM:comment-seal
 import { manebSitting, publishedReportCard } from '@/server/services/history/reportCardFromRevision' // HC-SEAM:reportcard
+import { issueReportCard } from '@/server/services/history/documentService' // HC-SEAM:doc-serve
 import {
   FORM_NUMBERS, MSCE_AGGREGATE_BEST, MSCE_AGGREGATE_SUBJECT_COUNT, MSCE_AGGREGATE_WORST,
   getGradingTrack, getManebExamType, parseAcademicYear,
@@ -997,34 +998,9 @@ export function generateReportCardPDF(data: PdfReportCardData): Buffer {
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
-// R2 UPLOAD — canonical storage.ts API (uploadFile/getSignedViewUrl),
-// which already implements the authenticated-owner-and-staff-only access
-// model this phase requires (FILE_PREFIX.REPORT_CARD's READ_ROLES entry)
-// and a 1-hour-expiring proxy URL — replacing the previous
-// [read("any")]-granting, non-existent storageClient/BUCKET_ID API.
+// LINKS — saving is documentService (HC-2.3); a stored card is opened through storage.ts, whose
+// READ_ROLES entry for report cards is owner-and-staff only.
 // ─────────────────────────────────────────────────────────────────────────────
-
-export async function uploadReportCard(
-  buffer:       Buffer,
-  academicYear: string,
-  term:         number,
-  studentId:    string,
-): Promise<string> {
-  const { fileId } = await uploadFile(
-    FILE_PREFIX.REPORT_CARD,
-    buffer,
-    `report-card-${studentId}-${academicYear.replace('/', '-')}-t${term}.pdf`,
-    'application/pdf',
-  )
-
-  // Persist the file ID on the student's TermResult for fast retrieval
-  await prisma.termResult.updateMany({
-    where: { studentId, academicYear, term },
-    data:  { reportCardKey: fileId },
-  })
-
-  return fileId
-}
 
 export async function getReportCardUrl(fileId: string): Promise<string> {
   return getSignedViewUrl(fileId)
@@ -1064,10 +1040,11 @@ async function generateForStudent(
   student: { id: string; registrationNo: string; firstName: string; lastName: string },
   term: 1 | 2 | 3,
   academicYear: string,
+  actorUid: string,
 ): Promise<BatchGenerationResult> {
   const data   = await getReportCardData(student.id, term, academicYear, { forPdf: true })
-  const buffer = generateReportCardPDF(data)
-  const fileId = await uploadReportCard(buffer, academicYear, term, student.id)
+  // [HC-2.3] The same content gives back the stored copy; a preview of unreleased results is not registered.
+  const fileId = await issueReportCard({ studentId: student.id, data, actorUid, render: () => generateReportCardPDF(data) })
   const url    = await getReportCardUrl(fileId)
   return {
     studentId:      student.id,
@@ -1089,33 +1066,11 @@ export async function batchGenerateReportCards(
     select: { id: true, registrationNo: true, firstName: true, lastName: true },
   })
 
-  // [PRODUCTION FIX] This previously always regenerated every student's PDF
-  // on every call — opening the "Generate All" screen a second time for a
-  // class/term that already had report cards silently redid the work
-  // (re-rendering + re-uploading every PDF) instead of just showing what
-  // was already there. Existing, already-generated ones are now looked up
-  // once and returned as-is; only students genuinely missing a report card
-  // for this exact (studentId, academicYear, term) go through real
-  // generation. A real regenerate is still one click away via the
-  // per-student Retry button (POST /exams/report-card,
-  // generateSingleReportCard() below), which is unaffected by this check.
-  const existing = await prisma.termResult.findMany({
-    where: {
-      studentId: { in: students.map((s) => s.id) },
-      academicYear,
-      term,
-      reportCardKey: { not: null },
-    },
-    select: { studentId: true, reportCardKey: true },
-  })
-  const existingByStudent = new Map(existing.map((e) => [e.studentId, e.reportCardKey as string]))
-
   logger.info(
     {
       event: 'report-cards.batch.start',
       classId, term, academicYear,
       count: students.length,
-      alreadyGenerated: existingByStudent.size,
       actorUid,
     },
     'Starting batch report card generation',
@@ -1125,19 +1080,8 @@ export async function batchGenerateReportCards(
     students,
     CONCURRENT_LIMIT,
     async (s) => {
-      const existingFileId = existingByStudent.get(s.id)
-      if (existingFileId) {
-        const url = await getReportCardUrl(existingFileId)
-        return {
-          studentId:      s.id,
-          registrationNo: s.registrationNo,
-          fullName:       `${s.firstName} ${s.lastName}`,
-          fileId:         existingFileId,
-          url,
-        }
-      }
       try {
-        return await generateForStudent(s, term, academicYear)
+        return await generateForStudent(s, term, academicYear, actorUid)
       } catch (err) {
         logger.error({ event: 'report-cards.batch.student-error', studentId: s.id, err })
         return {
@@ -1182,7 +1126,7 @@ export async function generateSingleReportCard(
   )
 
   try {
-    const result = await generateForStudent(student, term, academicYear)
+    const result = await generateForStudent(student, term, academicYear, actorUid)
     logger.info({ event: 'report-cards.single.done', studentId, term, academicYear, actorUid })
     return result
   } catch (err) {

@@ -73,6 +73,7 @@ import { openPdfPreview, downloadProtectedFile } from '@/lib/pdfPreview'
 import type { BatchGenerationResult, ReportCommentSheet, ReportCommentKind } from '@/server/services/reportCardService'
 import { useClasses }                   from '@/hooks/useClasses'
 import { useEffectiveViewingPeriod }     from '@/hooks/useViewingPeriod'
+import { StudentDocumentsList, studentDocumentsKey } from '@/components/history/StudentDocumentsList'
 
 // ─────────────────────────────────────────────────────────────────────────────
 // PROGRESS BAR
@@ -136,6 +137,9 @@ function StudentResultRow({
   // Transcript: builds the all-terms transcript for this student on the server
   // (POST /exams/transcript, admin and exam officer only) and saves the PDF.
   const [transcriptBusy, setTranscriptBusy] = useState(false)
+  // [HC-2.3] What has been issued to this student, shown under the row on request.
+  const [showIssued, setShowIssued] = useState(false)
+  const queryClient = useQueryClient()
   const downloadTranscript = useCallback(async () => {
     setTranscriptBusy(true)
     try {
@@ -143,13 +147,14 @@ function StudentResultRow({
         method: 'POST',
         body:   JSON.stringify({ studentId: row.studentId }),
       })
+      await queryClient.invalidateQueries({ queryKey: studentDocumentsKey(row.studentId) })
       await downloadProtectedFile(url, `Transcript - ${row.fullName}.pdf`)
     } catch (err: unknown) {
       toast.error(err instanceof Error ? err.message : 'Could not build this transcript.')
     } finally {
       setTranscriptBusy(false)
     }
-  }, [row.studentId, row.fullName])
+  }, [row.studentId, row.fullName, queryClient])
 
   // [PDF PREVIEW] /api/files/[fileId] requires a live auth token, and a plain
   // browser navigation can never attach an Authorization header (an earlier
@@ -167,7 +172,8 @@ function StudentResultRow({
   }, [row.url])
 
   return (
-    <div className="flex items-center gap-3 px-4 py-3 bg-surface border-b border-base last:border-0">
+    <div className="bg-surface border-b border-base last:border-0">
+    <div className="flex flex-wrap items-center gap-3 px-4 py-3">
       {/* Status icon */}
       <div className="shrink-0 w-6 flex items-center justify-center">
         {row.rowStatus === 'queued'     && <span className="w-2 h-2 rounded-full bg-base border border-muted" />}
@@ -199,6 +205,17 @@ function StudentResultRow({
             {transcriptBusy ? 'Building…' : 'Transcript'}
           </button>
         )}
+        {canTranscript && row.rowStatus !== 'generating' && (
+          <button
+            type="button"
+            onClick={() => setShowIssued((shown) => !shown)}
+            aria-expanded={showIssued}
+            aria-label={`Issued documents for ${row.fullName}`}
+            className="min-h-11 rounded-xl border border-base px-3 text-sm font-medium text-body transition-colors hover:bg-page"
+          >
+            Issued
+          </button>
+        )}
         {row.rowStatus === 'done' && row.url && (
           <button
             type="button"
@@ -221,6 +238,12 @@ function StudentResultRow({
           </button>
         )}
       </div>
+    </div>
+    {showIssued && (
+      <div className="px-4 pb-3">
+        <StudentDocumentsList studentId={row.studentId} />
+      </div>
+    )}
     </div>
   )
 }
