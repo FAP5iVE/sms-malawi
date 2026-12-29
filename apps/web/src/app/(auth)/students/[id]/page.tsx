@@ -58,6 +58,7 @@ import { LoginSyncBanner } from '@/components/students/LoginSyncBanner'
 import { WelfareCard } from '@/components/students/WelfareCard'
 import { CasesCard, RiskCaseLine } from '@/components/cases/StudentCases'
 import { IdentityEditHistory } from '@/components/history/IdentityEditHistory' // HC-SEAM:ui-identity
+import { ResultVersionHistory } from '@/components/history/ResultVersionHistory' // HC-SEAM:ui-versions
 import { useAuthStore } from '@/store/authStore'
 import { StudentForm } from '@/components/students/StudentForm'
 import { StudentRiskBadge } from '@/components/shared/StudentRiskBadge'
@@ -253,6 +254,9 @@ function ProfileContent() {
 
               {/* HC-SEAM:ui-identity — what these details were before each change. */}
               {can('student.edit') && <IdentityEditHistory studentId={id} updatedAt={student.updatedAt ?? ''} />}
+
+              {/* HC-SEAM:ui-versions — what this term's results said each time they were finalised. */}
+              <ResultVersionHistory studentId={id} academicYear={academicYear} term={reportCardTerm} />
             </div>
 
             <div className="space-y-6 max-lg:border-t max-lg:border-base max-lg:pt-6 [&>*+*]:border-t [&>*+*]:border-base [&>*+*]:pt-6">

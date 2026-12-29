@@ -326,6 +326,7 @@ export const ACTION_SEVERITY: Readonly<Record<string, Severity>> = {
   'grading_scale.reset':          SEVERITY.HIGH,
   'promotion_rules.updated':      SEVERITY.HIGH,
   'ca_config.updated':            SEVERITY.HIGH,
+  'exam.results_sealed':          SEVERITY.HIGH,
 }
 
 function resolveSeverity(action: string): Severity {

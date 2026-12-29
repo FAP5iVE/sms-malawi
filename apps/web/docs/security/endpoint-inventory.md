@@ -8,9 +8,9 @@ Every server entry point, extracted from source by `test/security/endpointInvent
 
 | Measure | Count |
 |---|---:|
-| Express endpoints (mounted under `/api`) | 884 |
+| Express endpoints (mounted under `/api`) | 887 |
 | — mutations (non-GET) | 433 |
-| — with a role/permission gate | 794 (402 mutations) |
+| — with a role/permission gate | 797 (402 mutations) |
 | — signed-in only, with a declared policy | 65 |
 | — public (no identity) | 25 |
 | — declared `cron-or-admin` | 1 |
@@ -479,7 +479,7 @@ Columns: **Client IDs** = path params plus `body` / `query` when the handler rea
 |  | GET | `/api/exams/:id/marks` | `requirePermission(exam.viewDraftMarks)` |  | :id |
 | ● | POST | `/api/exams/:id/marks` | `requirePermission(exam.enterOwnClassMarks)` |  | :id, body |
 | ● | POST | `/api/exams/:id/release` | `requirePermission(exam.authorizeRelease)` |  | :id |
-| ● | POST | `/api/exams/:id/unlock` | `requirePermission(exam.unlockMarks)` |  | :id |
+| ● | POST | `/api/exams/:id/unlock` | `requirePermission(exam.unlockMarks)` |  | :id, body |
 |  | GET | `/api/exams/analytics/class` | `requireRole([admin,high_rank,academic,exam_officer])` |  | query |
 |  | GET | `/api/exams/analytics/top-bottom` | `requirePermission(exam.viewClassAnalytics)` |  | query |
 | ● | POST | `/api/exams/compute` | `requirePermission(exam.computeResults)` |  | body |
@@ -848,7 +848,10 @@ Columns: **Client IDs** = path params plus `body` / `query` when the handler rea
 |  | GET | `/api/settings/academic-terms` | `requireRole([admin, high_rank])` |  | query |
 | ● | PUT | `/api/settings/academic-terms` | `requireRole([admin, high_rank])` |  | body, query |
 |  | GET | `/api/students/:studentId/attendance-corrections` | `requireAnyPermission([class.markAttendance, student.viewAttendance])` |  | :studentId, query |
+|  | GET | `/api/students/:studentId/documents` | `requirePermission(exam.generateReportCard)` |  | :studentId, query |
 |  | GET | `/api/students/:studentId/identity-revisions` | `requirePermission(student.edit)` |  | :studentId |
+|  | GET | `/api/students/:studentId/result-versions` | `requirePermission(exam.viewAllResults)` |  | :studentId, query |
+|  | GET | `/api/students/:studentId/result-versions/compare` | `requirePermission(exam.viewAllResults)` |  | :studentId, query |
 
 ### holidays
 

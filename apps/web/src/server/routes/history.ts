@@ -21,8 +21,11 @@ import { getClassDayCorrections, getStudentCorrections } from '@/server/services
 import { getTermCalendar, saveTermCalendar } from '@/server/services/history/academicTerms'
 import { listPolicyRevisions } from '@/server/services/history/policyRevisions'
 import { listIdentityRevisions } from '@/server/services/history/identityHistory'
+import { listStudentDocuments } from '@/server/services/history/documentList'
+import { compareResultVersions, listResultVersions } from '@/server/services/history/resultVersions'
 import {
   AcademicTermsSaveSchema, AcademicYearKeySchema, ClassCorrectionsQuerySchema, PolicyKindSchema, StudentCorrectionsQuerySchema,
+  ResultCompareQuerySchema, ResultVersionsQuerySchema, StudentDocumentsQuerySchema,
 } from '@shared/schemas/history'
 
 export const academicTermsRouter = Router()
@@ -107,5 +110,49 @@ identityRevisionsRouter.get('/', requirePermission('student.edit'), async (req, 
     return res.json(await listIdentityRevisions(studentId))
   } catch (err) {
     return sendError(res, err, { tags: { module: 'history', route: 'identity-revisions' } })
+  }
+})
+
+// ─── Issued documents (HC-2.3) ──────────────────────────────────────────────
+// What was issued is read by those who may issue it.
+
+export const studentDocumentsRouter = Router({ mergeParams: true })
+
+studentDocumentsRouter.get('/', requirePermission('exam.generateReportCard'), async (req, res) => {
+  const { studentId } = req.params as { studentId: string }
+  const query = StudentDocumentsQuerySchema.safeParse(req.query)
+  if (!query.success) return res.status(400).json({ error: 'Choose which documents to show.' })
+  try {
+    return res.json(await listStudentDocuments(studentId, query.data))
+  } catch (err) {
+    return sendError(res, err, { tags: { module: 'history', route: 'student-documents' } })
+  }
+})
+
+// ─── Result versions (HC-2.2) ───────────────────────────────────────────────
+// Staff who may see any student's results. Learners see only the current figures.
+
+export const resultVersionsRouter = Router({ mergeParams: true })
+
+resultVersionsRouter.get('/', requirePermission('exam.viewAllResults'), async (req, res) => {
+  const { studentId } = req.params as { studentId: string }
+  const query = ResultVersionsQuerySchema.safeParse(req.query)
+  if (!query.success) return res.status(400).json({ error: 'Choose a school year and term.' })
+  try {
+    return res.json(await listResultVersions(studentId, query.data.academicYear, query.data.term))
+  } catch (err) {
+    return sendError(res, err, { tags: { module: 'history', route: 'result-versions' } })
+  }
+})
+
+resultVersionsRouter.get('/compare', requirePermission('exam.viewAllResults'), async (req, res) => {
+  const { studentId } = req.params as { studentId: string }
+  const query = ResultCompareQuerySchema.safeParse(req.query)
+  if (!query.success) return res.status(400).json({ error: 'Choose two versions to compare.' })
+  const { academicYear, term, from, to } = query.data
+  try {
+    return res.json(await compareResultVersions(studentId, academicYear, term, from, to))
+  } catch (err) {
+    return sendError(res, err, { tags: { module: 'history', route: 'result-versions-compare' } })
   }
 })

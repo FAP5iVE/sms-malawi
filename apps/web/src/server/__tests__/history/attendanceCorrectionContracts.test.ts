@@ -32,6 +32,8 @@ describe('retention', () => {
   it('keeps corrections with the attendance they describe', async () => {
     const db = {
       academicPolicyRevision: { count: async () => 0 },
+      termResultRevision: { count: async () => 0, findMany: async () => [] },
+      studentDocument: { count: async () => 0, findMany: async () => [] },
       studentIdentityRevision: { count: async () => 0, findMany: async () => [] },
       academicTerm: { count: async () => 0 },
       attendanceCorrection: { count: async () => 4 },
@@ -55,6 +57,8 @@ describe('timeline source', () => {
   const context = (role: UserRole, before?: Date): TimelineSourceContext => ({
     db: {
       attendanceCorrection: { findMany },
+      termResultRevision: { count: async () => 0, findMany: async () => [] },
+      studentDocument: { count: async () => 0, findMany: async () => [] },
       studentIdentityRevision: { findMany: async () => [] },
       studentSupportNeed: { findMany: async () => [] },
       staffProfile: { findMany: async () => [{ uid: 'u2', role: 'academic' }] },

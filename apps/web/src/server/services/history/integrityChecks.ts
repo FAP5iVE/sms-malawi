@@ -9,6 +9,37 @@
 import 'server-only'
 import { getAcademicYearForDate } from '@shared/constants/malawi/academic'
 import type { IntegrityCheck } from './contracts'
+import { isFullyReleased } from './resultSealing'
+
+/**
+ * IC-15: a published term result with no sealed version while its exams are all released, or a result whose version
+ * numbers have a gap. Pressing Release End-of-Term for the term repairs the first.
+ */
+const releasedResultsSealed: IntegrityCheck = {
+  code: 'IC-15',
+  title: 'Released results with no sealed version',
+  severity: 'high',
+  async run(db) {
+    const [unsealed, versions] = await Promise.all([
+      db.termResult.findMany({
+        where: { releasedAt: { not: null }, currentRevisionId: null },
+        select: { id: true, classId: true, academicYear: true, term: true },
+      }),
+      db.termResultRevision.groupBy({ by: ['termResultId'], _count: { _all: true }, _max: { revisionNo: true } }),
+    ])
+    const released = new Map<string, boolean>()
+    const bad = new Set<string>()
+    for (const { id, classId, academicYear, term } of unsealed) {
+      const key = `${classId}:${academicYear}:${term}`
+      if (!released.has(key)) released.set(key, await isFullyReleased(db, { classId, academicYear, term }))
+      if (released.get(key)) bad.add(id)
+    }
+    // Versions are numbered from 1, so as many rows as the highest number means none is missing.
+    for (const v of versions) if (v._count._all !== v._max.revisionNo) bad.add(v.termResultId)
+    const ids = [...bad].sort()
+    return { count: ids.length, sampleIds: ids.slice(0, 10) }
+  },
+}
 
 /** IC-17: a correction history whose attendance row is gone, or whose latest new mark is not the mark on the row. */
 const correctionsMatchRegister: IntegrityCheck = {
@@ -46,4 +77,32 @@ const termDatesMissing: IntegrityCheck = {
   },
 }
 
-export const historyIntegrityChecks: IntegrityCheck[] = [correctionsMatchRegister, termDatesMissing]
+/**
+ * IC-16: a term result or student pointing at a file that is not a current issued document, or a current document
+ * built from a result version that has since been replaced. Issuing the document again repairs both.
+ */
+const documentsCurrent: IntegrityCheck = {
+  code: 'IC-16',
+  title: 'Issued documents that are out of date',
+  severity: 'medium',
+  async run(db) {
+    const [results, students, current] = await Promise.all([
+      db.termResult.findMany({ where: { reportCardKey: { not: null } }, select: { id: true, reportCardKey: true } }),
+      db.student.findMany({ where: { transcriptKey: { not: null } }, select: { id: true, transcriptKey: true } }),
+      db.studentDocument.findMany({ where: { status: 'CURRENT' }, select: { id: true, storageKey: true, sourceRevisionIds: true } }),
+    ])
+    const keys = new Set(current.map((d) => d.storageKey))
+    const replaced = new Set((await db.termResultRevision.findMany({
+      where: { supersedesRevisionId: { in: current.flatMap((d) => d.sourceRevisionIds) } },
+      select: { supersedesRevisionId: true },
+    })).map((r) => r.supersedesRevisionId))
+    const ids = [
+      ...results.filter((r) => !keys.has(r.reportCardKey!)).map((r) => r.id),
+      ...students.filter((s) => !keys.has(s.transcriptKey!)).map((s) => s.id),
+      ...current.filter((d) => d.sourceRevisionIds.some((id) => replaced.has(id))).map((d) => d.id),
+    ].sort()
+    return { count: ids.length, sampleIds: ids.slice(0, 10) }
+  },
+}
+
+export const historyIntegrityChecks: IntegrityCheck[] = [releasedResultsSealed, documentsCurrent, correctionsMatchRegister, termDatesMissing]

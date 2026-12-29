@@ -46,6 +46,7 @@ import { PrintableReportCard } from '@/components/shared/PrintableReportCard'
 import { AlertTriangle, FileText, TrendingUp, Loader2 } from 'lucide-react'
 import type { ApiTermResult } from '@shared/types/api'
 import { Modal } from '@/components/shared/Modal'
+import { ResultVersionHistory } from '@/components/history/ResultVersionHistory' // HC-SEAM:ui-versions
 
 interface Props {
   studentId: string
@@ -281,6 +282,9 @@ export function StudentResultsView({ studentId, bordered = true }: Props) {
           </tbody>
         </table>
       </div>
+
+      {/* HC-SEAM:ui-versions (renders only for staff who may see any student's results) */}
+      {academicYear && <ResultVersionHistory studentId={studentId} academicYear={academicYear} term={term} />}
 
       {/* SR-3: same modal shape as the staff-side student profile screen.
          [PRODUCTION FIX] Portals directly under <body> — same reasoning as
