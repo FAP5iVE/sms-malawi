@@ -207,6 +207,12 @@ async function completeKey(tx: FinancialTx, context: IdempotencyContext, result:
   })
 }
 
+/** [I-30] Remove keys past their 90 days. Run daily; a live retry is never that old. */
+export async function purgeExpiredIdempotencyRecords(now: Date = new Date()): Promise<{ removed: number }> {
+  const { count } = await prisma.idempotencyRecord.deleteMany({ where: { expiresAt: { lt: now } } })
+  return { removed: count }
+}
+
 // ─────────────────────────────────────────────────────────────────────────────
 // UNIT OF WORK
 // ─────────────────────────────────────────────────────────────────────────────

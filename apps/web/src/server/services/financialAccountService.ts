@@ -31,7 +31,7 @@ import { recordFinancial } from '@/server/services/auditService'
 import { assertSegregation, resolvePerson } from '@/server/lib/selfReview'
 import * as chartService from '@/server/services/chartOfAccountsService'
 import { OPEN_TRANSFER_STATUSES } from '@/server/services/accountTransferService' // [P7-01]
-import { chequeNeedsClearing } from '@/server/lib/chequeClearing' // [P7-01]
+import { chequeNeedsClearing, CHEQUE_RECEIVING_USES } from '@/server/lib/chequeClearing' // [P7-01]
 import {
   ACCOUNT_NUMBER_CONTEXT,
   FieldCryptoConfigError,
@@ -563,19 +563,19 @@ export async function listProviders(category?: FinancialAccountCategory): Promis
   })
 }
 
-/** [P7-01] Uses that bring money in from outside, where a cheque can arrive. */
-const CHEQUE_RECEIVING_USES: readonly string[] = ['RECEIVE_STUDENT_PAYMENTS', 'RECEIVE_FINES', 'RECEIVE_SPONSOR_FUNDS']
-
 /**
  * The pick-list a payment screen reads. Only ACTIVE accounts that are open for the workflow, take the method and hold
  * the currency. A draft, an inactive account or an archived one is never offered.
  */
 export async function listSelectable(
-  query: { use: FinancialAccountUse; method?: string; currency?: string },
+  query: { use: FinancialAccountUse; method?: string; currency?: string; incoming?: boolean },
 ): Promise<SelectableAccountView[]> {
   // [P7-01] Cheques are received into a clearing account (cash control on) and are never paid out of one.
-  const receiving = CHEQUE_RECEIVING_USES.includes(query.use)
-  const clearingOnly = receiving && query.method !== undefined && (await chequeNeedsClearing(query.method))
+  // [I-509] `incoming` asks for money coming back on a use that normally pays out (a staff loan repayment).
+  const incoming = query.incoming === true
+  const receiving = incoming || (CHEQUE_RECEIVING_USES as readonly string[]).includes(query.use)
+  const chequeInClearing = incoming && (await chequeNeedsClearing('CHEQUE'))
+  const clearingOnly = !incoming && receiving && query.method !== undefined && (await chequeNeedsClearing(query.method))
   const noClearing = !receiving && query.method === 'CHEQUE'
   const rows = await prisma.financialAccount.findMany({
     where: {
@@ -583,7 +583,9 @@ export async function listSelectable(
       ...(noClearing ? { category: { not: 'CLEARING' as const } } : {}),
       status: 'ACTIVE',
       currency: query.currency ?? 'MWK',
-      allowedUses: { has: query.use },
+      ...(chequeInClearing
+        ? { OR: [{ allowedUses: { has: query.use } }, { category: 'CLEARING' as const, allowedUses: { hasSome: [...CHEQUE_RECEIVING_USES] } }] }
+        : { allowedUses: { has: query.use } }),
       ...(query.method ? { supportedMethods: { has: query.method as PaymentMethod } } : {}),
     },
     select: {
@@ -592,7 +594,15 @@ export async function listSelectable(
     },
     orderBy: { accountCode: 'asc' },
   })
-  return (rows as unknown as AccountRow[]).map((row) => ({
+  const offered = chequeInClearing
+    ? (rows as unknown as AccountRow[]).map((row) => ({
+        ...row,
+        supportedMethods: row.category === 'CLEARING'
+          ? row.supportedMethods.filter((m) => m === 'CHEQUE')
+          : row.supportedMethods.filter((m) => m !== 'CHEQUE'),
+      })).filter((row) => row.supportedMethods.length > 0)
+    : (rows as unknown as AccountRow[])
+  return offered.map((row) => ({
     id: row.id,
     accountCode: row.accountCode,
     displayName: row.displayName,

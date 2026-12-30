@@ -122,13 +122,14 @@ export function useFinancialAccounts(enabled = true) {
 }
 
 /** The pick-list a payment screen reads: active accounts open for this workflow and method. */
-export function useSelectableAccounts(use: FinancialAccountUse | null, method?: string) {
+export function useSelectableAccounts(use: FinancialAccountUse | null, method?: string, incoming = false) {
   return useQuery({
-    queryKey: financialAccountKeys.selectable(use ?? 'RECEIVE_STUDENT_PAYMENTS', method),
+    queryKey: [...financialAccountKeys.selectable(use ?? 'RECEIVE_STUDENT_PAYMENTS', method), ...(incoming ? ['incoming'] : [])],
     enabled: use !== null,
     queryFn: () => {
       const params = new URLSearchParams({ use: use! })
       if (method) params.set('method', method)
+      if (incoming) params.set('incoming', '1')
       return apiFetch<SelectableFinancialAccount[]>(`${BASE}/selectable?${params}`)
     },
   })

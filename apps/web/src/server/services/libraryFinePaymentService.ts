@@ -28,6 +28,8 @@ import {
 import * as financialRegister from '@/server/services/financialRegisterService'
 import * as auditService from '@/server/services/auditService'
 import { assertDateOpen } from '@/server/services/financialPeriodService'
+import { daysBefore } from '@/lib/businessDay'
+import { BACKDATE_OVERRIDE_ROLES } from '@/server/services/paymentV2Service' // [I-417]
 import { createMappingResolver } from '@/server/services/accountMappingService'
 import { restateReversedReceipt } from '@/server/services/accrualRestatement'
 import { standingCutover } from '@/server/services/cutoverState'
@@ -133,6 +135,14 @@ export async function receiveFinePayment(
   }
   const now = new Date()
   const paidAt = businessDate(input.paidAt, now)
+  // [I-417] The same back-dating limit as a fee payment.
+  const maxBackdateDays = await settingsService.get(SETTING_KEYS.FINANCE_PAYMENT_MAX_BACKDATE_DAYS)
+  if (daysBefore(schoolDayOf(now), schoolDayOf(paidAt)) > maxBackdateDays && !BACKDATE_OVERRIDE_ROLES.includes(actorRole)) {
+    throw new FinancialError(
+      'FORBIDDEN', 403,
+      `A payment can be dated at most ${maxBackdateDays} days back. A High Rank approver must record an older one.`,
+    )
+  }
   const allowPartial = (await settingsService.get(SETTING_KEYS.LIBRARY_FINES_ALLOW_PARTIAL)) === true
   const chequeClearing = await chequeNeedsClearing(input.method) // [P7-01]
 

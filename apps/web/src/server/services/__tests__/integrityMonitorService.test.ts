@@ -90,9 +90,9 @@ beforeEach(() => {
 })
 
 describe('the rules', () => {
-  it('cover INV-01, 02, 03, 05, 06, 07, 08, 09, 10, 11, 12, 14, 19, 20, 21, 24, 26, 27, 28 and 29', () => {
+  it('cover INV-01 to 14, 19 to 29 (15 to 18 and 30 are held by the database and the write path)', () => {
     expect([...new Set(INTEGRITY_RULES.map((r) => r.id.split('.')[0]))].sort())
-      .toEqual(['INV-01', 'INV-02', 'INV-03', 'INV-05', 'INV-06', 'INV-07', 'INV-08', 'INV-09', 'INV-10', 'INV-11', 'INV-12', 'INV-14', 'INV-19', 'INV-20', 'INV-21', 'INV-24', 'INV-26', 'INV-27', 'INV-28', 'INV-29'])
+      .toEqual(['INV-01', 'INV-02', 'INV-03', 'INV-04', 'INV-05', 'INV-06', 'INV-07', 'INV-08', 'INV-09', 'INV-10', 'INV-11', 'INV-12', 'INV-13', 'INV-14', 'INV-19', 'INV-20', 'INV-21', 'INV-22', 'INV-23', 'INV-24', 'INV-25', 'INV-26', 'INV-27', 'INV-28', 'INV-29'])
   })
 
   it('have names that cannot be confused in a fingerprint', () => {

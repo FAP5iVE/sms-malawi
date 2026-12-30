@@ -8,9 +8,9 @@ Every server entry point, extracted from source by `test/security/endpointInvent
 
 | Measure | Count |
 |---|---:|
-| Express endpoints (mounted under `/api`) | 880 |
-| — mutations (non-GET) | 437 |
-| — with a role/permission gate | 790 (406 mutations) |
+| Express endpoints (mounted under `/api`) | 883 |
+| — mutations (non-GET) | 439 |
+| — with a role/permission gate | 793 (408 mutations) |
 | — signed-in only, with a declared policy | 65 |
 | — public (no identity) | 25 |
 | — declared `cron-or-admin` | 1 |
@@ -138,6 +138,8 @@ A student token passes `verifyAuth`; any mutation that is reachable without a ga
 | `fixedAsset.manage` | finance | finance | `finance.manageFixedAssets` |
 | `fixedAsset.view` | admin, high_rank, finance | admin, high_rank, finance | `finance.viewFixedAssets` |
 | `forecast.view` | admin, high_rank, finance | high_rank, finance | `finance.viewForecast` |
+| `goLive.sign` | high_rank, finance | admin, high_rank, finance | `finance.viewControlCentre` |
+| `goLive.view` | admin, high_rank, finance | admin, high_rank, finance | `finance.viewControlCentre` |
 | `installment.manage` | admin, finance | finance | `finance.manageInstallmentPlans` |
 | `installment.view` | admin, finance, student | high_rank, finance, student (own) | `finance.viewInstallmentPlans` |
 | `invoice.bulkGenerate` | admin, finance | finance | `finance.bulkGenerateInvoices` |
@@ -555,6 +557,9 @@ Columns: **Client IDs** = path params plus `body` / `query` when the handler rea
 |:-:|---|---|---|---|---|
 |  | GET | `/api/finance-control/audit-chain` | `requireFinancePermission(auditTrail.view)` |  | — |
 |  | GET | `/api/finance-control/audit-trail` | `requireFinancePermission(auditTrail.view)` |  | query |
+|  | GET | `/api/finance-control/go-live` | `requireFinancePermission(goLive.view)` |  | — |
+| ● | POST | `/api/finance-control/go-live/sign-offs` | `requireFinancePermission(goLive.sign)` |  | body |
+| ● | POST | `/api/finance-control/go-live/sign-offs/:id/withdraw` | `requireFinancePermission(goLive.sign)` |  | :id, body |
 |  | GET | `/api/finance-control/summary` | `requireFinancePermission(controlCentre.view)` |  | — |
 
 ### financeInventoryValue

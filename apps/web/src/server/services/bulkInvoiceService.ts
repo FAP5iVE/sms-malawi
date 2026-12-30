@@ -183,8 +183,8 @@ export async function bulkGenerateInvoices(
       const priorArrears = await sumPriorArrears(student.id, academicYear, term)
 
       // Double-billing guard -- see header note 5.
-      const existingInvoice = await prisma.invoice.findUnique({
-        where: { studentId_academicYear_term: { studentId: student.id, academicYear, term } },
+      const existingInvoice = await prisma.invoice.findFirst({
+        where: { studentId: student.id, academicYear, term, status: { not: 'VOID' } },
       })
       if (existingInvoice) {
         const outcome: InvoiceOutcome = existingInvoice.status !== 'UNPAID' ? 'SKIPPED' : 'EXISTING'

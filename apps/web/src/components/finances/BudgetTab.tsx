@@ -11,6 +11,7 @@ import { formatChartValue } from '@/components/shared/chart/chartLabels'
 import { Plus, Loader2 } from 'lucide-react'
 import dynamic from 'next/dynamic'
 import { useTheme } from '@/components/providers/ThemeProvider'
+import { useReasonDialog } from '@/components/shared/ReasonDialog' // [I-207]
 
 // ApexCharts must be dynamically imported — it's not SSR-compatible
 const Chart = dynamic(() => import('react-apexcharts'), { ssr: false })
@@ -18,6 +19,7 @@ const Chart = dynamic(() => import('react-apexcharts'), { ssr: false })
 const EXPENSE_CATEGORIES = ['SALARIES', 'UTILITIES', 'MAINTENANCE', 'PROCUREMENT', 'LIBRARY', 'TRANSPORT', 'MISCELLANEOUS']
 
 export function BudgetTab({ academicYear, term: viewingTerm }: { academicYear: string; term: number }) {
+  const { ask, dialog } = useReasonDialog()
   // [UNIVERSAL PERIOD FILTER] Scoped to the viewing year AND term. A term view
   // includes the full-year (term = null) budgets, which apply to every term.
   const { data: budget = [], isLoading } = useBudgetVsActual(academicYear, viewingTerm)
@@ -364,8 +366,8 @@ export function BudgetTab({ academicYear, term: viewingTerm }: { academicYear: s
                                 <button
                                   type="button"
                                   disabled={rejectStep.isPending}
-                                  onClick={() => {
-                                    const reason = window.prompt('Why is this budget line rejected?')?.trim()
+                                  onClick={async () => {
+                                    const reason = await ask('Why is this budget line rejected?')
                                     if (reason) rejectStep.mutate({ budgetId: b.id, reason })
                                   }}
                                   className="rounded-lg border border-base px-3 py-1.5 text-xs font-semibold min-h-11 disabled:opacity-60"
@@ -385,6 +387,7 @@ export function BudgetTab({ academicYear, term: viewingTerm }: { academicYear: s
           </div>
         </>
       )}
+      {dialog}
     </div>
   )
-}
+}

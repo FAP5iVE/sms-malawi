@@ -1842,6 +1842,9 @@ export const FINANCE_GATES = {
   'repair.review':         { permissions: ['finance.runHistoricalRepair'], before: roles('finance') },
   'repair.approve':        { permissions: ['finance.approveHistoricalRepair'], before: roles('high_rank') },
   'repair.reverse':        { permissions: ['finance.approveHistoricalRepair'], before: roles('high_rank') },
+  // [P9-06] Go-live readiness and UAT sign-off. Finance signs, then High Rank; the service refuses every other role.
+  'goLive.view':           { permissions: ['finance.viewControlCentre'], before: roles('admin', 'high_rank', 'finance') },
+  'goLive.sign':           { permissions: ['finance.viewControlCentre'], before: roles('high_rank', 'finance') },
   // [P8-05] Fixed assets: Finance proposes and requests, High Rank approves; Admin may look.
   'fixedAsset.view':       { permissions: ['finance.viewFixedAssets'], before: roles('admin', 'high_rank', 'finance') },
   'fixedAsset.manage':     { permissions: ['finance.manageFixedAssets'], before: roles('finance') },

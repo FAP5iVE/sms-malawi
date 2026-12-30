@@ -151,13 +151,16 @@ export async function statementData(studentId: string, academicYear: string, ter
     where: { id: studentId }, select: { firstName: true, lastName: true, registrationNo: true },
   })
   if (!student) throw new FinancialError('NOT_FOUND', 404, 'That student does not exist.')
-  const invoice = await prisma.invoice.findUnique({
-    where: { studentId_academicYear_term: { studentId, academicYear, term } },
+  // The live invoice of the term; if the only one was voided, the statement shows that one (I-136).
+  const invoices = await prisma.invoice.findMany({
+    where: { studentId, academicYear, term },
+    orderBy: { createdAt: 'desc' },
     include: {
       lineItems: { orderBy: { createdAt: 'asc' }, select: { feeName: true, amount: true } },
       payments: { orderBy: { paidAt: 'asc' }, select: { paidAt: true, paymentNumber: true, receiptNumber: true, method: true, amount: true, status: true, reversedAt: true } },
     },
   })
+  const invoice = invoices.find((i) => i.status !== 'VOID') ?? invoices[0]
   if (!invoice) throw new FinancialError('NOT_FOUND', 404, 'There is no invoice for this student in that term.')
 
   const [earlier, uses, credits, refunds] = await Promise.all([

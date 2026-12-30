@@ -63,7 +63,8 @@ beforeEach(() => {
   vi.setSystemTime(new Date('2027-03-10T08:00:00Z'))
   tx.libraryFine.create.mockImplementation(async ({ data }: { data: Record<string, unknown> }) => ({ id: 'fine-1', ...data }))
   tx.student.findUnique.mockResolvedValue({ id: 'stu1' })
-  tx.staffProfile.findUnique.mockResolvedValue({ id: 'stf1' })
+  // Each sign-in is its own staff member, so the assessor and the approver are different people (I-431).
+  tx.staffProfile.findUnique.mockImplementation(async ({ where }: { where: { uid?: string } }) => ({ id: where.uid ? `stf-${where.uid}` : 'stf1' }))
   tx.libraryFine.updateMany.mockResolvedValue({ count: 1 })
   tx.fineWaiverRequest.updateMany.mockResolvedValue({ count: 1 })
 })

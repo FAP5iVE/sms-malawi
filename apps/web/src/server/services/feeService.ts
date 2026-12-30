@@ -108,8 +108,8 @@ export async function checkBalanceGate(
   const resolved = await resolveStudentFromUid(studentId)
   const realStudentId = resolved?.id ?? studentId
 
-  const invoice = await prisma.invoice.findUnique({
-    where: { studentId_academicYear_term: { studentId: realStudentId, academicYear, term } },
+  const invoice = await prisma.invoice.findFirst({
+    where: { studentId: realStudentId, academicYear, term, status: { not: 'VOID' } },
     select: { balance: true, status: true },
   })
   if (!invoice) return true
@@ -333,8 +333,8 @@ export async function generateInvoice(
     return created
   }
 
-  const existing = await prisma.invoice.findUnique({
-    where: { studentId_academicYear_term: { studentId: data.studentId, academicYear: data.academicYear, term: data.term } },
+  const existing = await prisma.invoice.findFirst({
+    where: { studentId: data.studentId, academicYear: data.academicYear, term: data.term, status: { not: 'VOID' } },
   })
   if (existing) throw new Error('Invoice already exists for this term')
 

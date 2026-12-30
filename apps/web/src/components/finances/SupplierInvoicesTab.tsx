@@ -19,6 +19,7 @@ import {
 } from '@/hooks/useSupplierInvoices'
 import { useFinanceAccess, usePermissions } from '@/hooks/usePermissions'
 import { formatMWK } from '@shared/constants/malawi'
+import { useReasonDialog } from '@/components/shared/ReasonDialog' // [I-207]
 
 const STATUS_LABEL: Record<SupplierInvoiceRow['status'], string> = {
   RECEIVED: 'Received', MATCHED: 'Matched', DISPUTED: 'Outside tolerance', APPROVED: 'Approved', PAID: 'Paid', VOID: 'Void',
@@ -130,7 +131,7 @@ export function SupplierInvoicesTab() {
   const approve = useInvoiceStep('approve')
   const [recording, setRecording] = useState<AwaitingOrder | null>(null)
 
-  const ask = (text: string) => window.prompt(text)?.trim() ?? ''
+  const { ask, dialog } = useReasonDialog()
 
   return (
     <div className="space-y-6">
@@ -188,12 +189,12 @@ export function SupplierInvoicesTab() {
                     )}
                     {canManage && ['RECEIVED', 'MATCHED'].includes(inv.status) && (
                       <button type="button" disabled={dispute.isPending}
-                        onClick={() => { const reason = ask('Why is this invoice disputed?'); if (reason) dispute.mutate({ id: inv.id, reason }) }}
+                        onClick={async () => { const reason = await ask('Why is this invoice disputed?'); if (reason) dispute.mutate({ id: inv.id, reason }) }}
                         className="text-xs app-action min-h-[44px]" aria-label={`Dispute invoice ${inv.invoiceNumber}`}>Dispute</button>
                     )}
                     {canManage && ['RECEIVED', 'MATCHED', 'DISPUTED'].includes(inv.status) && (
                       <button type="button" disabled={voidStep.isPending}
-                        onClick={() => { const reason = ask('Why is this invoice voided?'); if (reason) voidStep.mutate({ id: inv.id, reason }) }}
+                        onClick={async () => { const reason = await ask('Why is this invoice voided?'); if (reason) voidStep.mutate({ id: inv.id, reason }) }}
                         className="text-xs app-action min-h-[44px]" aria-label={`Void invoice ${inv.invoiceNumber}`}>Void</button>
                     )}
                     {canApprove && inv.status === 'MATCHED' && (
@@ -202,7 +203,7 @@ export function SupplierInvoicesTab() {
                     )}
                     {canApprove && inv.status === 'DISPUTED' && (
                       <button type="button" disabled={approve.isPending}
-                        onClick={() => { const reason = ask('Why is this invoice accepted although it is outside the tolerance?'); if (reason) approve.mutate({ id: inv.id, reason }) }}
+                        onClick={async () => { const reason = await ask('Why is this invoice accepted although it is outside the tolerance?'); if (reason) approve.mutate({ id: inv.id, reason }) }}
                         className="text-xs text-tone-amber app-action font-medium min-h-[44px]" aria-label={`Accept invoice ${inv.invoiceNumber} with a reason`}>Accept with a reason</button>
                     )}
                   </div>
@@ -214,6 +215,7 @@ export function SupplierInvoicesTab() {
       </section>
 
       {recording && <RecordInvoiceDialog order={recording} onClose={() => setRecording(null)} />}
+      {dialog}
     </div>
   )
 }

@@ -112,6 +112,7 @@ import type {
 }                            from '@shared/types/api'
 import { Modal, MODAL_BTN_PRIMARY, MODAL_BTN_SECONDARY } from '@/components/shared/Modal'
 import { PrintLetterhead } from '@/components/shared/PrintLetterhead'
+import { useReasonDialog } from '@/components/shared/ReasonDialog' // [I-207]
 
 /*
  * [CHANGE TYPE]: TARGETED EDIT
@@ -1215,6 +1216,7 @@ function ClearanceCheckerModal({ allFines, onClose }: {
 }
 
 function LibraryContent() {
+  const { ask, dialog } = useReasonDialog()
   const { role, user: authUser }  = useAuthStore()
 
   // R19 — the active tab is derived from ?tab= during render via Next's
@@ -2115,8 +2117,8 @@ function LibraryContent() {
                               aria-label="Approve waiver" className="text-tone-teal min-h-11 min-w-11 flex items-center justify-center disabled:opacity-50">
                               {approveFineWaiver.isPending && approveFineWaiver.variables === w.id ? <Loader2 className="w-4 h-4 animate-spin" /> : <Check className="w-4 h-4" />}
                             </button>
-                            <button type="button" onClick={() => {
-                              const reason = window.prompt('Reason for rejecting this waiver request:')
+                            <button type="button" onClick={async () => {
+                              const reason = await ask('Reason for rejecting this waiver request:')
                               if (reason) rejectFineWaiver.mutate({ id: w.id, reason })
                             }}
                               disabled={approveFineWaiver.isPending || rejectFineWaiver.isPending}
@@ -2453,8 +2455,8 @@ function LibraryContent() {
                           aria-label="Approve recommendation" className="text-tone-teal min-h-11 min-w-11 flex items-center justify-center disabled:opacity-50">
                           {approveRecommendation.isPending && approveRecommendation.variables?.id === r.id ? <Loader2 className="w-4 h-4 animate-spin" /> : <Check className="w-4 h-4" />}
                         </button>
-                        <button type="button" onClick={() => {
-                          const reason = window.prompt('Reason for rejecting this recommendation:')
+                        <button type="button" onClick={async () => {
+                          const reason = await ask('Reason for rejecting this recommendation:')
                           if (reason) rejectRecommendation.mutate({ id: r.id, reason })
                         }}
                           disabled={approveRecommendation.isPending || rejectRecommendation.isPending}
@@ -2808,7 +2810,8 @@ function LibraryContent() {
           onClose={() => setViewingResource(null)}
         />
       )}
+      {dialog}
       </ModuleSurface>
     </div>
   )
-}
+}
