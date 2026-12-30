@@ -40,6 +40,8 @@ import { RoleGuard } from '@/components/shared/RoleGuard'
 import { PermissionGuard } from '@/components/shared/PermissionGuard'
 import { StaffForm } from '@/components/hr/StaffForm'
 import { ROLE_LABELS } from '@shared/types/roles'
+import { ModuleTabs } from '@/components/shared/ModuleTabs'
+import { EntityHistoryList } from '@/components/history/EntityHistoryList'
 import type { ApiStaffDetail } from '@shared/types/api'
 import { ArrowLeft, Pencil, Star } from 'lucide-react'
 
@@ -250,6 +252,7 @@ function StaffProfileContent() {
   const staff = data as ApiStaffDetail | undefined
   const [editing, setEditing] = useState(false)
   const [terminating, setTerminating] = useState(false)
+  const [tab, setTab] = useState<'profile' | 'history'>('profile')
   // Captured once on mount so render stays pure (react-hooks/purity forbids Date.now() in render).
   const [now] = useState(() => Date.now())
   const { can } = usePermissions()
@@ -313,7 +316,26 @@ function StaffProfileContent() {
         </PermissionGuard>
       </div>
 
-      <div className="bg-surface rounded-xl p-5 sm:p-6 divide-y divide-base">
+      {/* [HC-3.3] */}
+      <ModuleTabs
+        id="staff-profile"
+        tabs={[{ id: 'profile', label: 'Profile' }, { id: 'history', label: 'History' }]}
+        active={tab}
+        onChange={setTab}
+      />
+
+      {tab === 'history' && (
+        <div id="tabpanel-history" role="tabpanel" aria-label="History" className="bg-surface rounded-xl p-5 sm:p-6">
+          {/* A new key reads the list again after an edit or an exit on this page. */}
+          <EntityHistoryList
+            key={`${staff.status}|${staff.jobTitle}|${staff.department}|${staff.contractExpiry}`}
+            url={`/hr/${staff.id}/history`}
+          />
+        </div>
+      )}
+
+      {tab === 'profile' && (
+      <div id="tabpanel-profile" role="tabpanel" aria-label="Profile" className="bg-surface rounded-xl p-5 sm:p-6 divide-y divide-base">
         <div className="grid sm:grid-cols-2 gap-x-8 gap-y-5 pb-5">
           <div>
             <p className="font-heading font-semibold text-xs text-muted mb-3">
@@ -513,14 +535,6 @@ function StaffProfileContent() {
 
         {finance.can('libraryFine.staffClearance') && <LibraryClearanceSection staffId={staff.id} />}
 
-        {terminating && (
-          <TerminateStaffModal
-            staffId={staff.id}
-            staffName={`${staff.firstName} ${staff.lastName}`}
-            onClose={() => setTerminating(false)}
-          />
-        )}
-
         {/* Leave balances — current calendar year, grouped by leave type */}
         {staff.leaveBalances.length > 0 && (
           <div className="py-5">
@@ -559,7 +573,15 @@ function StaffProfileContent() {
         {/* Performance: rate, comment, and see the history */}
         <PerformanceSection staffId={staff.id} notes={staff.performanceNotes} />
       </div>
+      )}
 
+      {terminating && (
+        <TerminateStaffModal
+          staffId={staff.id}
+          staffName={`${staff.firstName} ${staff.lastName}`}
+          onClose={() => setTerminating(false)}
+        />
+      )}
       {editing && <StaffForm staffId={id} onClose={() => setEditing(false)} />}
     </div>
   )

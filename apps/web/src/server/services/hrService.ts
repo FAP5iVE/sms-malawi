@@ -344,6 +344,26 @@ export async function deleteAllowance(allowanceId: string, actorUid: string, act
 // employeeNo, role, or status. Role changes and status/termination changes
 // carry their own, more sensitive permissions (hr.assignRole,
 // hr.terminateStaff) and are not handled by this function.
+// [HC-3.3] The HR fields an edit keeps the old and new value of, in the entity history. An edit cannot change the
+// role or the employment status. Pay, bank and identity fields are never copied.
+function hrFieldChanges(before: HrFields, after: HrFields) {
+  const values = (row: HrFields) => ({
+    jobTitle:       row.jobTitle || null,
+    department:     row.department || null,
+    contractExpiry: row.contractExpiry ? row.contractExpiry.toISOString().slice(0, 10) : null,
+  })
+  const from = values(before)
+  const to = values(after)
+  const changed = (Object.keys(to) as Array<keyof typeof to>).filter((key) => from[key] !== to[key])
+  if (changed.length === 0) return null
+  return {
+    before: Object.fromEntries(changed.map((key) => [key, from[key]])),
+    after:  Object.fromEntries(changed.map((key) => [key, to[key]])),
+  }
+}
+
+type HrFields = { jobTitle: string | null; department: string | null; contractExpiry: Date | null }
+
 export async function updateStaff(
   id: string,
   input: UpdateStaffInput,
@@ -425,9 +445,24 @@ export async function updateStaff(
     updateData.trainingRoute     = null
   }
 
-  const updated = await prisma.staffProfile.update({
-    where: { id },
-    data:  updateData,
+  // [HC-3.3] The edit and its history entry are saved together or not at all.
+  const updated = await prisma.$transaction(async (tx) => {
+    const row = await tx.staffProfile.update({
+      where: { id },
+      data:  updateData,
+    })
+    const changes = actor ? hrFieldChanges(before, row) : null
+    if (actor && changes) {
+      await auditService.log({
+        action:     'hr.staff_edited',
+        entityType: 'StaffProfile',
+        entityId:   id,
+        actorUid:   actor.uid,
+        actorRole:  actor.role,
+        metadata:   changes,
+      }, tx)
+    }
+    return row
   })
 
   // Subjects the teacher is qualified to teach: replace the whole set.
@@ -1633,25 +1668,27 @@ export async function terminateStaff(
     throw Object.assign(new Error('This staff member has already been terminated.'), { status: 409 })
   }
 
-  await prisma.staffProfile.update({
-    where: { id },
-    data: {
-      status:     'TERMINATED',
-      exitReason: input.exitReason,
-      exitDate:   new Date(`${input.exitDate}T00:00:00Z`),
-    },
-  })
-
-  await auditService.log({
-    action:     'hr.staff_terminated',
-    entityType: 'StaffProfile',
-    entityId:   id,
-    actorUid:   actor.uid,
-    actorRole:  actor.role,
-    metadata:   {
-      before:  { status: current.status },
-      after:   { status: 'TERMINATED', exitReason: input.exitReason, exitDate: input.exitDate },
-    },
+  // [HC-3.3] One transaction, so employment never ends without the entry that says so.
+  await prisma.$transaction(async (tx) => {
+    await tx.staffProfile.update({
+      where: { id },
+      data: {
+        status:     'TERMINATED',
+        exitReason: input.exitReason,
+        exitDate:   new Date(`${input.exitDate}T00:00:00Z`),
+      },
+    })
+    await auditService.log({
+      action:     'hr.staff_terminated',
+      entityType: 'StaffProfile',
+      entityId:   id,
+      actorUid:   actor.uid,
+      actorRole:  actor.role,
+      metadata:   {
+        before:  { status: current.status },
+        after:   { status: 'TERMINATED', exitReason: input.exitReason, exitDate: input.exitDate },
+      },
+    }, tx)
   })
   return getStaffProfile(id)
 }

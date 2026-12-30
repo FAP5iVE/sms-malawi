@@ -11,6 +11,7 @@
  *   app.use('/students/:studentId/attendance-corrections', verifyAuth, studentAttendanceCorrectionsRouter)
  *   app.use('/grading/policy-revisions', verifyAuth, policyRevisionsRouter)
  *   app.use('/users/:uid/history', verifyAuth, userHistoryRouter)
+ *   app.use('/hr/:id/history', verifyAuth, staffHistoryRouter)
  */
 import 'server-only'
 import { Router, type Request, type Response } from 'express'
@@ -174,3 +175,7 @@ const entityHistory = (kind: HistorySubject['kind'], param: string) => async (re
 
 export const userHistoryRouter = Router({ mergeParams: true })
 userHistoryRouter.get('/', requireRole(['admin']), entityHistory('user', 'uid'))
+
+// The people who can open a staff record (GET /hr/:id).
+export const staffHistoryRouter = Router({ mergeParams: true })
+staffHistoryRouter.get('/', requireRole(['admin', 'hr', 'high_rank']), entityHistory('staff', 'id'))
