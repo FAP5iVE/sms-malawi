@@ -580,6 +580,18 @@ export const INTEGRITY_RULES: readonly IntegrityRule[] = [
       ORDER BY c."id" LIMIT ${ROWS}`,
   },
   {
+    id: 'INV-06.fine-payments', kind: 'SUBLEDGER_MISMATCH', severity: 'ERROR', sourceType: 'LIBRARY_FINE',
+    description: 'What a library fine shows as paid differs from the payments recorded for it (I-425).',
+    query: () => Prisma.sql`
+      SELECT f."id" AS "sourceId",
+             jsonb_build_object('paid', f."amountPaid"::text, 'payments', p."sum"::text) AS "detail"
+      FROM "library_fines" f
+      CROSS JOIN LATERAL (SELECT COUNT(*) AS "n", COALESCE(SUM(x."amount") FILTER (WHERE x."status" = 'RECORDED'), 0) AS "sum"
+        FROM "library_fine_payments" x WHERE x."fineId" = f."id") p
+      WHERE p."n" > 0 AND p."sum" <> f."amountPaid"
+      ORDER BY f."id" LIMIT ${ROWS}`,
+  },
+  {
     id: 'INV-13.reconciliation', kind: 'INVARIANT_VIOLATION', severity: 'ERROR', sourceType: 'RECONCILIATION',
     description: 'An approved reconciliation has a difference that was never booked.',
     query: () => Prisma.sql`

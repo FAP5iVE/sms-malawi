@@ -302,6 +302,11 @@ After the merge: `_prisma_migrations` shows all three with `finished_at` set; `S
 - Set an account's opening balance **before** moving legacy cash to it, or leave the opening balance out. Afterwards it is refused on any day when legacy cash held money (I-781).
 - What no statement or count supports stays on account 1000.
 
+### 2m. P9-06 enforcement (`20270115000000_p9_06_enforcement`)
+Branch the database first. The migration swaps one unique constraint for a partial index, rewrites a few demo
+scholarship rows, validates constraints and re-creates four foreign keys (brief table locks). It is one transaction and
+safe to run twice. The previous app version keeps working against it, so rolling the app back needs no database change.
+
 ## 3. Rolling a migration back
 
 Because migrations are additive, the first response to a problem is **to switch the module's flag off**

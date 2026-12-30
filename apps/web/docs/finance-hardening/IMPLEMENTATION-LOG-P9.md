@@ -2,7 +2,7 @@
 
 Branch `finance-hardening/p9-historical-repair`, from `main` at `973ae20` (P8 merged). Decisions: `DECISIONS-P9.md` (I-700 onward). Merge notes: `runbooks/backup-and-freeze.md` §2i. Freeze rules: same file, §4.
 
-Status: P9-01 to P9-05 done. P9-06 not started. P8-05 and P8-06 built (see the last section; they were gated, and the owner asked on 2026-12-22 for them to be built).
+Status: P9-01 to P9-05 done. P9-06 built (see the last section). P8-05 and P8-06 built (see the last section; they were gated, and the owner asked on 2026-12-22 for them to be built).
 
 ## P9-01 Scan engine and Repair console (dry run only)
 
@@ -90,3 +90,22 @@ Decisions I-715 to I-741 in this folder's `DECISIONS-P9.md`. Merge notes: `runbo
 1. Run `repairScan.itest.ts` on a Neon branch (command in the file header). Expect every rule to run; if one is reported failed, its error names the column to fix.
 2. Do the rolled-back trial of the migration (runbook §2) before merging.
 3. After the merge, Finance runs a first scan on a copy of production data and reads it with High Rank. Nothing is changed by that.
+
+## P9-06: final verification, sign-off and enforcement (2026-12-31)
+
+Branch `finance-hardening/p9-06-verification-decisions`.
+
+- Migration `20270115000000_p9_06_enforcement`: live-invoice uniqueness, demo award fix, constraint validation,
+  no cascading finance deletes, `golive_signoffs`.
+- Go-live readiness and UAT sign-off (service, three routes, panel in the Control centre).
+- Integrity rules INV-04, 06.fine-payments, 13, 22, 23, 25.
+- The decisions of [DECISIONS-FINAL.md](DECISIONS-FINAL.md); UAT scripts in `runbooks/uat-scripts.md`.
+- Feature flags: not changed. All ten `finance.v2.*` flags have been on in production since 2026-11-24.
+
+**Verification** (local Postgres 16, Prisma's engine-free client because the engine download is blocked here):
+type check clean; unit failures are the ones `main` already has; integration failures match `main`, plus one transfer
+test that fails the same way on `main` when run alone. Not tested on Neon; the new panel and dialog were not viewed in a
+browser.
+
+**Not done here:** UAT and the sign-offs (people), the accrual cutover (Finance prepares, High Rank approves),
+registering payment accounts.
