@@ -172,7 +172,7 @@ describe('the History list of a user account', () => {
     const { entries } = await list()
 
     expect(entries.map((entry) => entry.sentence)).toEqual([
-      'Must change password changed: Yes → No',
+      'Temporary password replaced',
       'Account enabled',
       'Account disabled',
       'Role changed: Lower Rank Staff → High Rank Staff',

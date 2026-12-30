@@ -337,7 +337,7 @@ hrRouter.post('/', verifyAuth, requireRole([...HR_ADMIN]),
   async (req, res) => {
     const parsed = CreateStaffSchema.safeParse(req.body)
     if (!parsed.success) return res.status(400).json({ errors: parsed.error.flatten() })
-    return res.status(201).json(await hrService.createStaff(parsed.data, req.user!.uid))
+    return res.status(201).json(await hrService.createStaff(parsed.data, req.user!.uid, req.user!.role))
   })
 
 // POST /hr/:id/photo/upload-ticket — mints a presigned R2 upload

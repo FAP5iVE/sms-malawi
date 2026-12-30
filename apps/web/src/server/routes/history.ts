@@ -10,9 +10,10 @@
  *   app.use('/attendance/corrections', verifyAuth, attendanceCorrectionsRouter)
  *   app.use('/students/:studentId/attendance-corrections', verifyAuth, studentAttendanceCorrectionsRouter)
  *   app.use('/grading/policy-revisions', verifyAuth, policyRevisionsRouter)
+ *   app.use('/users/:uid/history', verifyAuth, userHistoryRouter)
  */
 import 'server-only'
-import { Router } from 'express'
+import { Router, type Request, type Response } from 'express'
 import { requireRole } from '@/lib/verifyAuth'
 import { requireAnyPermission, requirePermission } from '@/server/middleware/verifyPermission'
 import { sendError } from '@/server/lib/sendError'
@@ -23,9 +24,10 @@ import { listPolicyRevisions } from '@/server/services/history/policyRevisions'
 import { listIdentityRevisions } from '@/server/services/history/identityHistory'
 import { listStudentDocuments } from '@/server/services/history/documentList'
 import { compareResultVersions, listResultVersions } from '@/server/services/history/resultVersions'
+import { list as listEntityHistory, type HistorySubject } from '@/server/services/history/entityHistoryService'
 import {
   AcademicTermsSaveSchema, AcademicYearKeySchema, ClassCorrectionsQuerySchema, PolicyKindSchema, StudentCorrectionsQuerySchema,
-  ResultCompareQuerySchema, ResultVersionsQuerySchema, StudentDocumentsQuerySchema,
+  ResultCompareQuerySchema, ResultVersionsQuerySchema, StudentDocumentsQuerySchema, EntityHistoryQuerySchema,
 } from '@shared/schemas/history'
 
 export const academicTermsRouter = Router()
@@ -156,3 +158,19 @@ resultVersionsRouter.get('/compare', requirePermission('exam.viewAllResults'), a
     return sendError(res, err, { tags: { module: 'history', route: 'result-versions-compare' } })
   }
 })
+
+// ─── Staff, user and asset history (HC-3) ───────────────────────────────────
+// Each route uses the gate of the screen it sits on; the service decides which fields may be shown.
+
+const entityHistory = (kind: HistorySubject['kind'], param: string) => async (req: Request, res: Response) => {
+  const query = EntityHistoryQuerySchema.safeParse(req.query)
+  if (!query.success) return res.status(400).json({ error: query.error.issues[0]?.message ?? 'Open the history again.' })
+  try {
+    return res.json(await listEntityHistory({ kind, id: String((req.params as Record<string, string>)[param]) }, query.data.before))
+  } catch (err) {
+    return sendError(res, err, { tags: { module: 'history', route: `${kind}-history` } })
+  }
+}
+
+export const userHistoryRouter = Router({ mergeParams: true })
+userHistoryRouter.get('/', requireRole(['admin']), entityHistory('user', 'uid'))

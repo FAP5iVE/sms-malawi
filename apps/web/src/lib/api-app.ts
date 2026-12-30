@@ -126,6 +126,7 @@ import {
   identityRevisionsRouter,             // [HC-1.4]
   studentDocumentsRouter,              // [HC-2.3]
   resultVersionsRouter,                // [HC-2.2]
+  userHistoryRouter,                   // [HC-3.2]
 } from '@/server/routes/history'
 import { signaturesRouter }    from '@/server/routes/signatures'
 import { auditRouter }         from '@/server/routes/audit'
@@ -281,6 +282,7 @@ export function createApiApp() {
   // [Issue 6] Wide aggregate reads: verified per-user limit (verifyAuth is
   // reused by the routers' own gates, not re-run — see lib/verifyAuth.ts).
   app.use('/reports',         verifyAuth, rateLimit('report-read'), reportsRouter)
+  app.use('/users/:uid/history', verifyAuth, userHistoryRouter) // [HC-3.2]
   app.use('/users',           usersRouter)
   app.use('/health',          healthRouter)
   // R15: settings.ts's own header documents this exact mount shape

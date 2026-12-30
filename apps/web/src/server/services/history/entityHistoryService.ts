@@ -90,7 +90,7 @@ const ACTIONS: Record<HistorySubject['kind'], Record<string, string | null>> = {
     'user.role_changed': null,
     'user.suspended': 'Account disabled',
     'user.reactivated': 'Account enabled',
-    'user.claims_updated': null,
+    'user.claims_updated': 'Temporary password replaced',
   },
   staff: {
     'hr.staff_edited': null,

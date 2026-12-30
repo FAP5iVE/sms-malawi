@@ -549,7 +549,7 @@ async function createWithNextEmployeeNo<T>(create: (employeeNo: string) => Promi
 // email is best-effort and sent LAST — a mail failure does not roll back a
 // successfully-created staff member (the admin/HR user still sees the temp
 // password in the create response and can relay it manually).
-export async function createStaff(data: CreateStaffInput, actorUid: string) {
+export async function createStaff(data: CreateStaffInput, actorUid: string, actorRole: string) {
   // Reject a duplicate NRB before provisioning a login, so it can't orphan one.
   await assertStaffNrbAvailable(blankToNull(data.nrbNumber))
 
@@ -611,44 +611,56 @@ export async function createStaff(data: CreateStaffInput, actorUid: string) {
   //    of this fails, roll back the Auth account so it isn't orphaned.
   let staff: Awaited<ReturnType<typeof prisma.staffProfile.create>>
   try {
-    const createProfile = (employeeNo: string) => prisma.staffProfile.create({
-      data: {
-        employeeNo,
-        firstName:         data.firstName,
-        lastName:          data.lastName,
-        sex:               data.sex ?? null,
-        email:             data.email,
-        role:              data.role,
-        department:        data.department,
-        jobTitle:          data.jobTitle,
-        employmentType:    data.employmentType,
-        dateJoined:        new Date(data.dateJoined),
-        uid:               authUser.uid,   // the real Firebase Auth UID — not a form placeholder
-        // Full-time staff have no end date, even if one was sent.
-        contractExpiry:    data.employmentType !== 'FULL_TIME' && data.contractExpiry ? new Date(data.contractExpiry) : null,
-        phone:             data.phone ?? null,
-        salaryStructureId: data.salaryStructureId ?? null,
-        dateOfBirth:       data.dateOfBirth ? new Date(data.dateOfBirth) : null,
-        nationality:       blankToNull(data.nationality) ?? 'Malawian',
-        homeDistrict:      blankToNull(data.homeDistrict),
-        nrbNumber:         blankToNull(data.nrbNumber),
-        tpin:              blankToNull(data.tpin),
-        nextOfKinName:     blankToNull(data.nextOfKinName),
-        nextOfKinPhone:    blankToNull(data.nextOfKinPhone),
-        nextOfKinRelation: blankToNull(data.nextOfKinRelation),
-        // Licence, training route and qualified subjects are kept for teaching staff only.
-        isTeaching:           data.isTeaching ?? false,
-        tcmRegistrationNo:    data.isTeaching ? blankToNull(data.tcmRegistrationNo) : null,
-        tcmLicenceNo:         data.isTeaching ? blankToNull(data.tcmLicenceNo) : null,
-        tcmLicenceExpiry:     data.isTeaching && data.tcmLicenceExpiry ? new Date(data.tcmLicenceExpiry) : null,
-        employmentCategory:   data.employmentCategory ? data.employmentCategory : null,
-        highestQualification: data.highestQualification ? data.highestQualification : null,
-        qualificationProgram: qualificationNeedsProgram(data.highestQualification) ? blankToNull(data.qualificationProgram) : null,
-        trainingRoute:        data.isTeaching && data.trainingRoute ? data.trainingRoute : null,
-        qualifiedSubjects:    data.isTeaching && data.qualifiedSubjects?.length
-          ? { create: [...new Set(data.qualifiedSubjects)].map((subject) => ({ subject })) }
-          : undefined,
-      },
+    // [HC-3.2] The account's history entry is written with the profile: without it there is no staff member.
+    const createProfile = (employeeNo: string) => prisma.$transaction(async (tx) => {
+      const created = await tx.staffProfile.create({
+        data: {
+          employeeNo,
+          firstName:         data.firstName,
+          lastName:          data.lastName,
+          sex:               data.sex ?? null,
+          email:             data.email,
+          role:              data.role,
+          department:        data.department,
+          jobTitle:          data.jobTitle,
+          employmentType:    data.employmentType,
+          dateJoined:        new Date(data.dateJoined),
+          uid:               authUser.uid,   // the real Firebase Auth UID — not a form placeholder
+          // Full-time staff have no end date, even if one was sent.
+          contractExpiry:    data.employmentType !== 'FULL_TIME' && data.contractExpiry ? new Date(data.contractExpiry) : null,
+          phone:             data.phone ?? null,
+          salaryStructureId: data.salaryStructureId ?? null,
+          dateOfBirth:       data.dateOfBirth ? new Date(data.dateOfBirth) : null,
+          nationality:       blankToNull(data.nationality) ?? 'Malawian',
+          homeDistrict:      blankToNull(data.homeDistrict),
+          nrbNumber:         blankToNull(data.nrbNumber),
+          tpin:              blankToNull(data.tpin),
+          nextOfKinName:     blankToNull(data.nextOfKinName),
+          nextOfKinPhone:    blankToNull(data.nextOfKinPhone),
+          nextOfKinRelation: blankToNull(data.nextOfKinRelation),
+          // Licence, training route and qualified subjects are kept for teaching staff only.
+          isTeaching:           data.isTeaching ?? false,
+          tcmRegistrationNo:    data.isTeaching ? blankToNull(data.tcmRegistrationNo) : null,
+          tcmLicenceNo:         data.isTeaching ? blankToNull(data.tcmLicenceNo) : null,
+          tcmLicenceExpiry:     data.isTeaching && data.tcmLicenceExpiry ? new Date(data.tcmLicenceExpiry) : null,
+          employmentCategory:   data.employmentCategory ? data.employmentCategory : null,
+          highestQualification: data.highestQualification ? data.highestQualification : null,
+          qualificationProgram: qualificationNeedsProgram(data.highestQualification) ? blankToNull(data.qualificationProgram) : null,
+          trainingRoute:        data.isTeaching && data.trainingRoute ? data.trainingRoute : null,
+          qualifiedSubjects:    data.isTeaching && data.qualifiedSubjects?.length
+            ? { create: [...new Set(data.qualifiedSubjects)].map((subject) => ({ subject })) }
+            : undefined,
+        },
+      })
+      await auditService.log({
+        action:     'user.created',
+        entityType: 'User',
+        entityId:   authUser.uid,
+        actorUid,
+        actorRole,
+        metadata:   { after: { role: data.role, disabled: false, requiresPasswordChange: true, subtitle: data.jobTitle } },
+      }, tx)
+      return created
     })
     staff = await createWithNextEmployeeNo(createProfile)
 
