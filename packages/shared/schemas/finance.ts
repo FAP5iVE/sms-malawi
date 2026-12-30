@@ -468,7 +468,7 @@ export const OUTGOING_FINANCIAL_ACCOUNT_USES: readonly z.infer<typeof FinancialA
 
 const OptionalText = (max: number) => z.string().trim().max(max).nullable().optional()
 
-/** A fee the provider takes, e.g. 1.5% or a flat MK 500. Only recorded now; reconciliation (P7) uses it. */
+/** A fee the provider takes, e.g. 1.5% or a flat MWK 500. Only recorded now; reconciliation (P7) uses it. */
 export const ExpectedFeeRuleSchema = z.object({
   percent:    z.number().min(0).max(100).optional(),
   flatAmount: z.number().min(0).max(1_000_000_000).optional(),

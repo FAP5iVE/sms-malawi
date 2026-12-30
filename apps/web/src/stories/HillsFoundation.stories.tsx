@@ -45,7 +45,7 @@ function SkyPanel({ sky }: { sky: Sky }) {
       <div className="hills-glass" style={{ marginTop: 22, padding: 20 }}>
         <p className="hills-title" style={{ margin: 0 }}>Welcome back</p>
         <p className="hills-body" style={{ margin: '6px 0 14px' }}>
-          Fees due: MK 1,250,000 · Term 2 · Form 4A
+          Fees due: MWK 1,250,000 · Term 2 · Form 4A
         </p>
         <button
           type="button"

@@ -145,7 +145,7 @@ export function strokeColor(doc: jsPDF, c: RGB): void { doc.setDrawColor(c[0], c
 // FORMATTING
 // ─────────────────────────────────────────────────────────────────────────────
 
-/** "MK 153,250.00" — the system's own formatter, with Intl's non-breaking
+/** "MWK 153,250.00" — the system's own formatter, with Intl's non-breaking
  *  spaces normalised so measured widths are predictable. */
 export function money(amount: number): string {
   return formatMWK(amount).replace(/[\u00a0\u202f]/g, ' ')

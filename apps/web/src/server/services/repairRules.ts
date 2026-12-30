@@ -20,7 +20,7 @@ import type { ProposedRepairEntry, RepairClass, RepairOwner, RepairRuleId } from
 import type { MissingRow, MissingSource } from '@/server/services/postingRecoveryService'
 
 /** Rises whenever a rule is added, removed or changed, so two reports are never compared as if they used the same rules. */
-export const REPAIR_RULES_VERSION = 1
+export const REPAIR_RULES_VERSION = 3
 /** Records listed per rule. The count is exact whatever this is. */
 export const ITEM_LIMIT = 50
 
@@ -35,14 +35,21 @@ export interface RuleRow {
   totalAmount: string | null
 }
 
+/** A wrapped query back to the rule's own, for the steps that need every record rather than a page. */
+export const innerOf = new WeakMap<Prisma.Sql, Prisma.Sql>()
+
 /** Wraps a rule's own query: orders it, keeps the first ITEM_LIMIT rows and adds the exact total and the amount total. */
-export const paged = (inner: Prisma.Sql): Prisma.Sql => Prisma.sql`
+export const paged = (inner: Prisma.Sql): Prisma.Sql => {
+  const wrapped = Prisma.sql`
   WITH q ("sourceType", "sourceId", "amount", "occurredAt", "evidence") AS (${inner})
   SELECT q."sourceType", q."sourceId", q."amount"::text AS "amount", q."occurredAt", q."evidence",
          (COUNT(*) OVER ())::int AS "total", (SUM(q."amount") OVER ())::text AS "totalAmount"
   FROM q
   ORDER BY q."occurredAt" NULLS LAST, q."sourceId"
   LIMIT ${ITEM_LIMIT}`
+  innerOf.set(wrapped, inner)
+  return wrapped
+}
 
 /** The references the old code built (Part 1 §3.3). Fee payments share one reference per invoice, so they are not here. */
 const LEGACY_SOURCE_REF = '^(EXP|LIB|EXP-PAY)-[0-9A-Z]{8}$|^PAY-[0-9]{4}-[0-9]{2}$'
@@ -61,7 +68,7 @@ export interface CustomRule extends RuleBase { kind: 'custom'; sources: MissingS
 export type RepairRule = SqlRule | CustomRule
 
 // An approved expense with no budget, and how many budgets fit it: year, category and the term (or a whole-year budget).
-const EXPENSE_BUDGET_CANDIDATES = Prisma.sql`
+export const EXPENSE_BUDGET_CANDIDATES = Prisma.sql`
   SELECT x."id", x."amount", x."incurredAt", x."academicYear", x."term", x."category"::text AS category,
          COUNT(b."id")::int AS n, MIN(b."id") AS "budgetId"
   FROM "expenses" x
@@ -70,9 +77,24 @@ const EXPENSE_BUDGET_CANDIDATES = Prisma.sql`
   WHERE x."status" = 'APPROVED' AND x."budgetId" IS NULL
   GROUP BY x."id"`
 
-const NO_RECOGNITION_ROW = Prisma.sql`
-  NOT EXISTS (SELECT 1 FROM "financial_transactions" t
-              WHERE t."sourceType" = 'PAYROLL_RUN' AND t."sourceId" = r."id" AND t."type" = 'PAYROLL_RECOGNITION')`
+/** True when no live mirror reverses the entry `je`. An entry reversed the current way stays stored beside its mirror. */
+export const NOT_MIRRORED = Prisma.sql`
+  NOT EXISTS (SELECT 1 FROM "journal_entries" m WHERE m."reversalOfId" = je."id" AND m."status" <> 'REVERSED')`
+
+/** Entries the old code posted under a per-record reference, and their old-style "VOID-" reversals (RB-2, RB-3). */
+export const LEGACY_SOURCE_ENTRIES = Prisma.sql`
+  SELECT je."id", je."entryDate", je."createdAt", je."reference", regexp_replace(je."reference", '^VOID-', '') AS ref,
+         je."status"::text AS status, je."sourceId",
+         (SELECT COALESCE(SUM(jl."debit"), 0) FROM "journal_lines" jl WHERE jl."journalEntryId" = je."id") AS amt,
+         (SELECT string_agg(a."code" || ':' || jl."debit"::text || ':' || jl."credit"::text, ',' ORDER BY a."code", jl."debit", jl."credit")
+            FROM "journal_lines" jl JOIN "chart_of_accounts" a ON a."id" = jl."accountId" WHERE jl."journalEntryId" = je."id") AS lines
+  FROM "journal_entries" je
+  WHERE je."isPosted" = true AND je."financialTransactionId" IS NULL AND je."reversalOfId" IS NULL AND ${NOT_MIRRORED}
+    AND regexp_replace(je."reference", '^VOID-', '') ~ ${LEGACY_SOURCE_REF}`
+
+// A run booked by the detailed calculation has its remittance rows from the moment it is locked; an old one has none.
+export const OLD_FORM_RUN = Prisma.sql`
+  NOT EXISTS (SELECT 1 FROM "statutory_remittances" sr WHERE sr."payrollRunId" = r."id")`
 
 // Legacy reference for a run: PAY-YYYY-MM.
 const RUN_REFERENCE = Prisma.sql`SELECT 'PAY-' || r."year"::text || '-' || lpad(r."month"::text, 2, '0') AS ref`
@@ -87,7 +109,7 @@ export const REPAIR_RULES: RepairRule[] = [
       SELECT 'PAYMENT' AS "sourceType", p."id" AS "sourceId", p."amount" AS "amount", p."paidAt" AS "occurredAt",
              jsonb_build_object('allocationsWithoutApplied', COUNT(*)::int) AS "evidence"
       FROM "payments" p JOIN "payment_allocations" pa ON pa."paymentId" = p."id"
-      WHERE pa."appliedAmount" IS NULL
+      WHERE pa."appliedAmount" IS NULL AND p."status" <> 'REVERSED'
       GROUP BY p."id"`),
   },
   {
@@ -140,7 +162,7 @@ export const REPAIR_RULES: RepairRule[] = [
              jsonb_build_object('staffUid', s."staffUid", 'run', r."year"::text || '-' || lpad(r."month"::text, 2, '0'))
       FROM "payslips" s JOIN "payroll_runs" r ON r."id" = s."payrollRunId"
       WHERE r."status" = 'LOCKED' AND s."loanDeduction" > 0 AND s."loanRepaymentId" IS NULL
-        AND NOT EXISTS (SELECT 1 FROM "staff_loan_repayments" x WHERE x."payslipId" = s."id")`),
+        AND NOT EXISTS (SELECT 1 FROM "staff_loan_repayments" x WHERE x."payslipId" = s."id" AND x."reversedAt" IS NULL)`),
   },
   {
     kind: 'sql', id: 'RA-7', class: 'A', owner: 'Finance',
@@ -164,16 +186,12 @@ export const REPAIR_RULES: RepairRule[] = [
     title: 'Old entries posted more than once for the same source',
     action: 'Reverse each extra entry (a mirror of the entry reversed), after approval.',
     query: paged(Prisma.sql`
-      WITH e AS (
-        SELECT je."id", je."entryDate", je."reference", regexp_replace(je."reference", '^VOID-', '') AS ref,
-               (SELECT COALESCE(SUM(jl."debit"), 0) FROM "journal_lines" jl WHERE jl."journalEntryId" = je."id") AS amt
-        FROM "journal_entries" je
-        WHERE je."isPosted" = true AND je."financialTransactionId" IS NULL AND je."reversalOfId" IS NULL
+      WITH e AS (${LEGACY_SOURCE_ENTRIES}
       ), f AS (
         SELECT ref, MAX(amt) AS amt, MIN("entryDate") AS first,
                (COUNT(*) FILTER (WHERE reference NOT LIKE 'VOID-%'))::int AS posted,
                (COUNT(*) FILTER (WHERE reference LIKE 'VOID-%'))::int AS voided
-        FROM e WHERE ref ~ ${LEGACY_SOURCE_REF} GROUP BY ref
+        FROM e GROUP BY ref
       )
       SELECT 'JOURNAL_REFERENCE', f.ref, f.amt * (f.posted - f.voided - 1), f.first,
              jsonb_build_object('reference', f.ref, 'posted', f.posted, 'reversed', f.voided, 'extraEntries', f.posted - f.voided - 1)
@@ -184,16 +202,12 @@ export const REPAIR_RULES: RepairRule[] = [
     title: 'Old entries reversed more times than they were posted',
     action: 'Reverse each surplus reversal, after approval.',
     query: paged(Prisma.sql`
-      WITH e AS (
-        SELECT je."id", je."entryDate", je."reference", regexp_replace(je."reference", '^VOID-', '') AS ref,
-               (SELECT COALESCE(SUM(jl."debit"), 0) FROM "journal_lines" jl WHERE jl."journalEntryId" = je."id") AS amt
-        FROM "journal_entries" je
-        WHERE je."isPosted" = true AND je."financialTransactionId" IS NULL AND je."reversalOfId" IS NULL
+      WITH e AS (${LEGACY_SOURCE_ENTRIES}
       ), f AS (
         SELECT ref, MAX(amt) AS amt, MIN("entryDate") AS first,
                (COUNT(*) FILTER (WHERE reference NOT LIKE 'VOID-%'))::int AS posted,
                (COUNT(*) FILTER (WHERE reference LIKE 'VOID-%'))::int AS voided
-        FROM e WHERE ref ~ ${LEGACY_SOURCE_REF} GROUP BY ref
+        FROM e GROUP BY ref
       )
       SELECT 'JOURNAL_REFERENCE', f.ref, f.amt * (f.voided - f.posted), f.first,
              jsonb_build_object('reference', f.ref, 'posted', f.posted, 'reversed', f.voided, 'surplusReversals', f.voided - f.posted)
@@ -211,7 +225,11 @@ export const REPAIR_RULES: RepairRule[] = [
         FROM "journal_entries" je
         JOIN "journal_lines" jl ON jl."journalEntryId" = je."id"
         JOIN "chart_of_accounts" a ON a."id" = jl."accountId"
-        WHERE je."isPosted" = true AND je."financialTransactionId" IS NULL AND a."code" = '4000'
+        WHERE je."isPosted" = true AND (je."financialTransactionId" IS NULL OR je."entryKind" = 'BACKFILL')
+          AND je."reversalOfId" IS NULL AND ${NOT_MIRRORED} AND a."code" = '4000'
+          AND NOT EXISTS (SELECT 1 FROM "repair_items" i CROSS JOIN LATERAL jsonb_array_elements(i."change" -> 'actions') AS x(act)
+                          WHERE i."ruleId" = 'RB-4' AND i."status" = 'APPLIED' AND je."sourceType" = 'PAYMENT'
+                            AND x.act ->> 'model' = 'payment' AND x.act ->> 'id' = je."sourceId")
         GROUP BY 1 HAVING SUM(jl."credit") - SUM(jl."debit") <> 0
       ) m`),
   },
@@ -223,10 +241,13 @@ export const REPAIR_RULES: RepairRule[] = [
       SELECT 'PAYROLL_RUN', r."id", SUM(jl."credit"), make_date(r."year", r."month", 1), jsonb_build_object('reference', k.ref)
       FROM "payroll_runs" r
       CROSS JOIN LATERAL (${RUN_REFERENCE}) k
-      JOIN "journal_entries" je ON je."reference" = k.ref AND je."isPosted" = true AND je."reversalOfId" IS NULL
+      JOIN "journal_entries" je ON je."reference" = k.ref AND je."isPosted" = true AND je."reversalOfId" IS NULL AND ${NOT_MIRRORED}
       JOIN "journal_lines" jl ON jl."journalEntryId" = je."id" AND jl."credit" > 0
       JOIN "chart_of_accounts" a ON a."id" = jl."accountId" AND a."code" = '2000'
-      WHERE r."status" = 'LOCKED' AND ${NO_RECOGNITION_ROW}
+      WHERE r."status" = 'LOCKED' AND ${OLD_FORM_RUN}
+        AND EXISTS (SELECT 1 FROM "payslips" s WHERE s."payrollRunId" = r."id"
+                    AND s."paye" + s."pension" + s."loanDeduction" + s."fineDeduction" > 0)
+        AND NOT EXISTS (SELECT 1 FROM "repair_items" i WHERE i."ruleId" = 'RB-5' AND i."sourceId" = r."id" AND i."status" = 'APPLIED')
       GROUP BY r."id", r."year", r."month", k.ref`),
   },
   {
@@ -235,12 +256,20 @@ export const REPAIR_RULES: RepairRule[] = [
     action: 'Finance attests each batch (dates, account, evidence); each attested batch posts the disbursement and remittance entries. Unattested runs stay open liabilities.',
     query: paged(Prisma.sql`
       SELECT 'PAYROLL_RUN', r."id", r."totalNet", make_date(r."year", r."month", 1),
-             jsonb_build_object('reference', k.ref)
+             jsonb_build_object('reference', k.ref, 'net', r."totalNet"::text, 'paye', t.paye::text, 'pension', t.pension::text,
+                                'attested', d.done)
       FROM "payroll_runs" r
       CROSS JOIN LATERAL (${RUN_REFERENCE}) k
-      WHERE r."status" = 'LOCKED' AND NOT (r."totalGross" = 0 AND r."totalNet" = 0) AND ${NO_RECOGNITION_ROW}
+      CROSS JOIN LATERAL (SELECT COALESCE(SUM(s."paye"), 0) AS paye, COALESCE(SUM(s."pension"), 0) AS pension
+                          FROM "payslips" s WHERE s."payrollRunId" = r."id") t
+      CROSS JOIN LATERAL (SELECT COALESCE(array_agg(i."sourceType"), '{}') AS done FROM "repair_items" i
+                          WHERE i."ruleId" = 'RB-6' AND i."sourceId" = r."id" AND i."status" = 'APPLIED') d
+      WHERE r."status" = 'LOCKED' AND NOT (r."totalGross" = 0 AND r."totalNet" = 0) AND ${OLD_FORM_RUN}
         AND NOT EXISTS (SELECT 1 FROM "payslips" s JOIN "payslip_payments" pp ON pp."payslipId" = s."id"
-                        WHERE s."payrollRunId" = r."id")`),
+                        WHERE s."payrollRunId" = r."id")
+        AND ((r."totalNet" > 0 AND NOT ('PAYROLL_NET' = ANY (d.done)))
+          OR (t.paye > 0 AND NOT ('PAYROLL_PAYE' = ANY (d.done)))
+          OR (t.pension > 0 AND NOT ('PAYROLL_PENSION' = ANY (d.done))))`),
   },
   {
     kind: 'sql', id: 'RB-7', class: 'B', owner: 'HR',
@@ -250,7 +279,8 @@ export const REPAIR_RULES: RepairRule[] = [
       SELECT 'STAFF_LOAN', l."id", l."amount", l."disbursedAt", jsonb_build_object('status', l."status"::text)
       FROM "staff_loans" l
       WHERE l."status" IN ('DISBURSED', 'REPAYING', 'SETTLED') AND l."disbursedAt" IS NOT NULL
-        AND NOT EXISTS (SELECT 1 FROM "staff_loan_disbursements" d WHERE d."loanId" = l."id")`),
+        AND NOT EXISTS (SELECT 1 FROM "staff_loan_disbursements" d WHERE d."loanId" = l."id")
+        AND NOT EXISTS (SELECT 1 FROM "repair_items" i WHERE i."ruleId" = 'RB-7' AND i."sourceId" = l."id" AND i."status" = 'APPLIED')`),
   },
   {
     kind: 'sql', id: 'RB-8', class: 'B', owner: 'Finance',

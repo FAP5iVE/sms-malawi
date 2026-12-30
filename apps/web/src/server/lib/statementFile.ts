@@ -262,7 +262,7 @@ export const centsText = (cents: number): string => {
 }
 
 const shown = (cents: number) =>
-  `MK ${(cents / 100).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
+  `MWK ${(cents / 100).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
 
 export function parseStatement(
   rows: readonly string[][],

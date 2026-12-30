@@ -8,9 +8,9 @@
  *   Read only and as at today (a sub-ledger holds its current balance, not its history).
  *
  *   A tie the system cannot work out from stored fields is reported NOT_CHECKED with the reason, never guessed:
- *     1150 staff loans   the loan balance holds principal and interest together; the ledger holds only the principal.
  *     2100 salaries      net pay less payments needs the payroll run state; the payroll reconciliation covers it.
- *     2210 deferred fee  the deferred schedule is released by the daily job; its tie arrives with the cutover (P9).
+ *   [P9-04] 1150 is tied on principal (the loan less the principal of its repayments) and 2210 on what is left to
+ *   recognise on the lines of posted invoices.
  *
  *   Before the accrual cutover the ledger does not yet carry the sub-ledger balances, so a difference is expected and is
  *   shown with that note. After it, a difference is an exception (the integrity monitor raises it, INV-09).
@@ -29,7 +29,7 @@ export const CONTROL_TIES: readonly TieDef[] = [
   { code: '1100', subLedger: 'Open student invoices', natural: 1, key: 'invoices' },
   { code: '1110', subLedger: 'Unpaid library fines', natural: 1, key: 'libraryFines' },
   { code: '1120', subLedger: 'Open sponsor charges', natural: 1, key: 'sponsorCharges' },
-  { code: '1150', subLedger: 'Staff loans', natural: 1, key: null, note: 'The loan balance holds principal and interest together; the ledger holds the principal, so this tie is not worked out yet.' },
+  { code: '1150', subLedger: 'Staff loan principal still owed', natural: 1, key: 'loanPrincipal' },
   { code: '1160', subLedger: 'Asset advances outstanding', natural: 1, key: 'advances' },
   { code: '2000', subLedger: 'Approved expenses not fully paid', natural: -1, key: 'expenses' },
   { code: '2100', subLedger: 'Payroll runs', natural: -1, key: null, note: 'Covered by the payroll reconciliation, which needs each run\'s state.' },
@@ -38,7 +38,7 @@ export const CONTROL_TIES: readonly TieDef[] = [
   { code: '2121', subLedger: 'Employer pension still to pay over', natural: -1, key: 'pensionEmployer' },
   { code: '2130', subLedger: 'Other statutory amounts still to pay over', natural: -1, key: 'otherStatutory' },
   { code: '2200', subLedger: 'Open student credits', natural: -1, key: 'studentCredits' },
-  { code: '2210', subLedger: 'Deferred fee schedule', natural: -1, key: null, note: 'The deferred schedule is tied when the accrual cutover is applied.' },
+  { code: '2210', subLedger: 'Deferred fee schedule', natural: -1, key: 'deferredFees' },
   { code: '2250', subLedger: 'Approved refunds not yet paid', natural: -1, key: 'refunds' },
   { code: '1400', subLedger: 'Fixed-asset register, cost', natural: 1, key: 'fixedCost' },
   { code: '1410', subLedger: 'Fixed-asset register, accumulated depreciation', natural: -1, key: 'accumulatedDepreciation' },
@@ -56,6 +56,13 @@ async function subLedgerTotals(): Promise<Totals> {
       (SELECT COALESCE(SUM("balance"), 0) FROM "invoices" WHERE "status" <> 'VOID') AS "invoices",
       (SELECT COALESCE(SUM("amount" - "amountPaid"), 0) FROM "library_fines" WHERE "status" IN ('PENDING', 'PARTIALLY_PAID')) AS "libraryFines",
       (SELECT COALESCE(SUM("amount" - "paidAmount"), 0) FROM "sponsor_charges" WHERE "status" IN ('OPEN', 'PARTIAL')) AS "sponsorCharges",
+      (SELECT COALESCE(SUM(l."amount" - COALESCE((SELECT SUM(r."principalPortion") FROM "staff_loan_repayments" r
+          WHERE r."loanId" = l."id" AND r."reversedAt" IS NULL), 0)), 0)
+        FROM "staff_loans" l WHERE l."status" IN ('DISBURSED', 'REPAYING')) AS "loanPrincipal",
+      (SELECT COALESCE(SUM(li."amount" + li."sponsorFundedShare" - li."recognisedAmount"), 0)
+        FROM "invoice_line_items" li JOIN "invoices" i ON i."id" = li."invoiceId"
+        WHERE i."status" <> 'VOID' AND i."recognitionStatus" <> 'NOT_POSTED'
+          AND li."grossAmount" IS NOT NULL AND li."recognitionDate" IS NOT NULL) AS "deferredFees",
       (SELECT COALESCE(SUM("amount" - "expendedTotal" - "returnedTotal" - "writtenOffTotal"), 0) FROM "asset_advances") AS "advances",
       (SELECT COALESCE(SUM("amount" - "paidTotal"), 0) FROM "expenses" WHERE "status" = 'APPROVED') AS "expenses",
       (SELECT COALESCE(SUM("amountDue" - "amountPaid"), 0) FROM "statutory_remittances" WHERE "kind" = 'PAYE' AND "status" <> 'CANCELLED') AS "paye",
@@ -82,7 +89,7 @@ export async function controlAccountReport(now: Date = new Date()): Promise<Cont
       GROUP BY a."code", a."name"`,
     subLedgerTotals(),
     prisma.$queryRaw<Array<{ applied: boolean }>>`
-      SELECT EXISTS (SELECT 1 FROM "financial_transactions" WHERE "type" = 'ACCRUAL_TRANSITION' AND "status" = 'POSTED') AS "applied"`,
+      SELECT EXISTS (SELECT 1 FROM "repair_batches" WHERE "repairClass" = 'CUTOVER' AND "status" = 'APPLIED') AS "applied"`,
   ])
   const cutoverApplied = cutover[0]?.applied === true
   const byCode = new Map(ledgerRows.map((r) => [r.code, r]))

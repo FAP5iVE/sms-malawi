@@ -305,9 +305,9 @@ export function FinanceFeeStructureTab({ academicYear, term }: { academicYear: s
 // length -- computed from real formatMWK() output at representative
 // amounts, not guessed.
 function fontSizeForValue(value: string): string {
-  if (value.length <= 13) return 'text-lg'   // up to ~MK 250,000.00
-  if (value.length <= 15) return 'text-base' // up to ~MK 9,999,999.00
-  if (value.length <= 17) return 'text-sm'   // up to ~MK 99,999,999.00
+  if (value.length <= 13) return 'text-lg'   // up to ~MWK 250,000.00
+  if (value.length <= 15) return 'text-base' // up to ~MWK 9,999,999.00
+  if (value.length <= 17) return 'text-sm'   // up to ~MWK 99,999,999.00
   return 'text-xs'
 }
 

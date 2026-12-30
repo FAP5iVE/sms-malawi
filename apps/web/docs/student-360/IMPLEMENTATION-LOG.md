@@ -384,8 +384,8 @@ Built on `feat/student-360` (29d3b3e). No migration.
 | 6.7 | Role-matrix tests against the real permission map (`student360.itest.ts`). |
 
 INT-1 (HC timeline sources and the Records chapter) is done. INT-4 is partly done: identity edits stay in Overview
-and past support needs show inside the welfare card. There are no result-version or issued-document screens to mount,
-and the as-at picker is not built. INT-3 is not part of this phase.
+and past support needs show inside the welfare card. The result-version history and issued documents
+arrived with HC phase 2 and are mounted where HC put them. The as-at picker is not built. INT-3 is not part of this phase.
 
 ### Choices made where the plan was silent or differs
 - **V-11:** the Academics results block and chapter are gated on `exam.viewReleasedResults`, not

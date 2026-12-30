@@ -28,6 +28,7 @@ import { add, eq, gt, lte, round2, sub, sum, toNumber, ZERO, type MoneyLike } fr
 import { FinancialError, runFinancialTransaction } from '@/server/lib/financialUnitOfWork'
 import * as financialRegister from '@/server/services/financialRegisterService'
 import { createMappingResolver } from '@/server/services/accountMappingService'
+import { restateReversedReceipt } from '@/server/services/accrualRestatement'
 import {
   journalLinesFrom, receivablesCodes, recognitionPlan, type PlanContext,
 } from '@/server/services/invoiceAccrualService'
@@ -347,6 +348,22 @@ export async function approvePaymentReversal(
       },
     })
 
+    // [P9-04] A receipt from before accrual went to income: put what is owed again back where it belongs.
+    if (invoice.recognitionStatus === 'POSTED' || invoice.recognitionStatus === 'DEFERRED') {
+      const codes = await createMappingResolver(tx).codes(['AR.STUDENT', 'LIAB.STUDENT_CREDIT'] as const)
+      await restateReversedReceipt(tx, {
+        journalEntryId: original.journalEntryId,
+        legs: [
+          { accountCode: codes['AR.STUDENT'], amount: plan.total, description: 'Fees owed again' },
+          { accountCode: codes['LIAB.STUDENT_CREDIT'], amount: payment.creditAmount, description: 'Credit taken back' },
+        ],
+        sourceType: 'PAYMENT', sourceId: payment.id, eventKey: 'RESTATE',
+        reference: `${payment.paymentNumber ?? payment.id}-RESTATE`,
+        party: { partyType: 'STUDENT', partyId: invoice.studentId },
+        actorUid: approverUid, actorRole: approverRole, now,
+      })
+    }
+
     await tx.paymentReversalRequest.update({
       where: { id: requestId },
       data: { reversalTransactionId: reversal.transactionId },
@@ -569,6 +586,15 @@ export async function approveInvoiceAdjustment(
       await resyncInstallmentPlan(tx, invoice.id, ZERO, { actorUid: approverUid, actorRole: approverRole, now })
       // [P3-08] What a sponsor owes on this invoice goes with it; refused when the sponsor has already paid on it.
       const sponsorCharge = await voidChargeForInvoice(tx, invoice.id, now)
+
+      // [P9-04] An invoice from before accrual may have had credit taken off its total but not off its fees: a void posts
+      // from the fees, so it would take more off the receivable than was ever put there.
+      if (posts && !eq(sum(invoice.lineItems.map((l) => l.amount)), invoice.totalAmount)) {
+        throw new FinancialError(
+          'STATE_CONFLICT', 409,
+          `The fees on invoice ${invoice.invoiceNumber} add up to more than its total, so it cannot be voided. Use credit notes to bring what is owed to zero.`,
+        )
+      }
 
       let transactionId: string | null = null
       if (posts) {

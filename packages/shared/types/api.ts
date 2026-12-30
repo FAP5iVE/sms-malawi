@@ -1773,7 +1773,7 @@ export interface ApiLibraryStats {
   activeBorrowings: number
   overdueBorrowings: number
   pendingFines: number
-  /** R21 — MK total of PENDING library fines (pendingFines above stayed a
+  /** R21 — MWK total of PENDING library fines (pendingFines above stayed a
    *  count; the redesigned summary tile needs the amount too). */
   pendingFinesAmount: number
   digitalCount: number

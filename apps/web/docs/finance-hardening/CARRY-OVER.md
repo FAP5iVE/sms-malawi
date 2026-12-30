@@ -237,7 +237,7 @@ Possible. Part 6 §2: P3 depends on P2, and P4 depends on P2 only. Conditions:
 
 ## 13. What P9-01 leaves for later
 
-- P9-02 to P9-06 are not started: Class A backfills, Class B adjusting entries, the accrual cutover, the legacy `1000` reclassification, and the final verification and flag flips. Read `DECISIONS-P9.md` (I-711) for what the scan deliberately does not prove yet.
+- P9-02 to P9-05 have since been built (see `IMPLEMENTATION-LOG-P9.md`). P9-06, the final verification and flag flips, is not started. Read `DECISIONS-P9.md` (I-711) for what the scan deliberately does not prove yet.
 - `repairScan.itest.ts` has not run, and the Repair screen has not been looked at in a browser.
 
 ## 14. What P8-05 and P8-06 leave for later

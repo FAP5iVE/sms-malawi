@@ -46,6 +46,9 @@ let requests: Row[]
 let evidence: Row[]
 let revisions: Row[]
 let held: { debit: number; credit: number }
+/** [P9-05] A repair item that moved legacy cash here, and what legacy cash held on the opening date. */
+let moved: Row | null
+let legacy: number
 
 const file = { buffer: Buffer.from('statement'), originalname: 'june.pdf', mimetype: 'application/pdf' }
 const input = { financialAccountId: 'fa-1', asOfDate: '2026-11-30', amount: '1250000.50' }
@@ -59,6 +62,7 @@ beforeEach(() => {
     openingEntryId: null, openingBalanceDate: null, ledgerAccountId: 'l-1', ledgerAccount: { id: 'l-1', code: '1100' },
   }
   requests = []; evidence = []; revisions = []; held = { debit: 0, credit: 0 }
+  moved = null; legacy = 0
 
   h.tx.financialAccount = {
     findUnique: vi.fn(async () => ({ ...account })),
@@ -72,7 +76,14 @@ beforeEach(() => {
       return { count: 1 }
     }),
   }
-  h.tx.journalLine = { aggregate: vi.fn(async () => ({ _sum: { debit: new Decimal(held.debit), credit: new Decimal(held.credit) } })) }
+  h.tx.journalLine = {
+    aggregate: vi.fn(async ({ where }: Row) => ({
+      _sum: where.account
+        ? { debit: new Decimal(legacy), credit: new Decimal(0) }
+        : { debit: new Decimal(held.debit), credit: new Decimal(held.credit) },
+    })),
+  }
+  h.tx.repairBatchItem = { findFirst: vi.fn(async () => moved) }
   h.tx.openingBalance = {
     findFirst: vi.fn(async ({ where }: Row) => requests.find((r) => r.financialAccountId === where.financialAccountId && where.status.in.includes(r.status)) ?? null),
     findUnique: vi.fn(async ({ where }: Row) => {
@@ -219,5 +230,18 @@ describe('deciding it (SoD-01)', () => {
     h.tx.financialAccount.updateMany.mockResolvedValueOnce({ count: 0 })
     await expect(svc.decideOpeningBalance(id, 'APPROVE', undefined, 'high-1')).rejects.toMatchObject({ code: 'STATE_CONFLICT' })
     expect(h.recordAndPost).not.toHaveBeenCalled()
+  })
+})
+
+describe('legacy cash moved to the account (P9-05)', () => {
+  it('refuses a balance on a day when legacy cash already held money: it would be counted twice', async () => {
+    moved = { id: 'ri-1' }; legacy = 500
+    await expect(prepare()).rejects.toMatchObject({ code: 'STATE_CONFLICT', message: expect.stringContaining('count it twice') })
+    expect(h.upload).not.toHaveBeenCalled()
+  })
+
+  it('allows one dated before legacy cash held anything', async () => {
+    moved = { id: 'ri-1' }
+    await expect(prepare()).resolves.toMatchObject({ id: 'ob-1' })
   })
 })

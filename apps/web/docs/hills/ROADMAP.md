@@ -64,7 +64,7 @@ one must still be declared:
    rollback line in the migration comment. Run `prisma validate` and `prisma generate`; the sandbox cannot
    download the engine, so the owner runs `prisma migrate deploy` himself and the phase notes say so.
 4. Every new screen follows the RULEBOOK (sentence case, verb-first buttons, no raw enum values, status as
-   text, MK money, no "portal", no border inside a surface).
+   text, MWK money, no "portal", no border inside a surface).
 5. The owner pushes branches himself. Never push.
 
 ## Order and why

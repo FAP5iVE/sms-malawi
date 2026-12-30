@@ -13,17 +13,17 @@ import {
 
 describe('formatMwk', () => {
   it('groups thousands and drops zero decimals', () => {
-    expect(formatMwk(0)).toBe('MK 0')
-    expect(formatMwk(950)).toBe('MK 950')
-    expect(formatMwk(150000)).toBe('MK 150,000')
-    expect(formatMwk(1234567)).toBe('MK 1,234,567')
+    expect(formatMwk(0)).toBe('MWK 0')
+    expect(formatMwk(950)).toBe('MWK 950')
+    expect(formatMwk(150000)).toBe('MWK 150,000')
+    expect(formatMwk(1234567)).toBe('MWK 1,234,567')
   })
   it('keeps two decimals only when there is a fraction', () => {
-    expect(formatMwk(1250.5)).toBe('MK 1,250.50')
-    expect(formatMwk(0.1 + 0.2)).toBe('MK 0.30')
+    expect(formatMwk(1250.5)).toBe('MWK 1,250.50')
+    expect(formatMwk(0.1 + 0.2)).toBe('MWK 0.30')
   })
   it('shows a credit as negative and an unknown amount as a dash, never NaN', () => {
-    expect(formatMwk(-500)).toBe('-MK 500')
+    expect(formatMwk(-500)).toBe('-MWK 500')
     for (const bad of [null, undefined, NaN, Infinity]) expect(formatMwk(bad as number | null), String(bad)).toBe('—')
   })
 })
