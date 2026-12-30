@@ -15,7 +15,8 @@
  *
  * Money records with NO entry at all are listed by the posting-recovery job (P1-07), not here.
  * INV-05 (budget spent = its allocations) was added by P4-01 and INV-21 (expense payments) by P4-03.
- * INV-03, INV-04 and INV-09 onwards are added by later phases.
+ * INV-03 and INV-09 onwards were added by later phases; INV-04, 13, 22, 23 and 25 by P9-06. INV-15, 16, 17, 18 and 30 are
+ * held by database constraints and the write path rather than by a nightly query (DECISIONS-FINAL.md).
  * [P5] INV-10 (payroll run totals), INV-20 (salary payments), INV-26 (remittance rows) and INV-11 (staff loan balances) are
  *   the last five rules in the list.
  *
@@ -551,6 +552,80 @@ export const INTEGRITY_RULES: readonly IntegrityRule[] = [
       const verdict = await verifyFinancialAuditChain()
       return verdict.ok ? [] : [{ sourceId: `seq-${verdict.brokenAt}`, detail: { brokenAt: verdict.brokenAt, reason: verdict.reason, checked: verdict.checked } }]
     },
+  },
+  {
+    id: 'INV-04.credit', kind: 'SUBLEDGER_MISMATCH', severity: 'ERROR', sourceType: 'STUDENT_CREDIT',
+    description: 'A student credit shows more money left than what was received, less what was applied and refunded.',
+    query: () => Prisma.sql`
+      SELECT c."id" AS "sourceId",
+             jsonb_build_object('original', c."originalAmount"::text, 'applied', a."applied"::text,
+               'refunded', c."refundedAmount"::text, 'remaining', c."amount"::text) AS "detail"
+      FROM "student_credits" c
+      CROSS JOIN LATERAL (SELECT COALESCE(SUM(x."amount"), 0) AS "applied" FROM "credit_applications" x
+        WHERE x."creditId" = c."id" AND x."reversedAt" IS NULL) a
+      WHERE c."status" <> 'REVERSED' AND c."amount" > c."originalAmount" - a."applied" - c."refundedAmount"
+      ORDER BY c."id" LIMIT ${ROWS}`,
+  },
+  {
+    id: 'INV-04.unrecorded', kind: 'SUBLEDGER_MISMATCH', severity: 'WARNING', sourceType: 'STUDENT_CREDIT',
+    description: 'Part of a student credit was used without a record of where it went.',
+    query: () => Prisma.sql`
+      SELECT c."id" AS "sourceId",
+             jsonb_build_object('original', c."originalAmount"::text, 'applied', a."applied"::text,
+               'refunded', c."refundedAmount"::text, 'remaining', c."amount"::text) AS "detail"
+      FROM "student_credits" c
+      CROSS JOIN LATERAL (SELECT COALESCE(SUM(x."amount"), 0) AS "applied" FROM "credit_applications" x
+        WHERE x."creditId" = c."id" AND x."reversedAt" IS NULL) a
+      WHERE c."status" <> 'REVERSED' AND c."amount" < c."originalAmount" - a."applied" - c."refundedAmount"
+      ORDER BY c."id" LIMIT ${ROWS}`,
+  },
+  {
+    id: 'INV-13.reconciliation', kind: 'INVARIANT_VIOLATION', severity: 'ERROR', sourceType: 'RECONCILIATION',
+    description: 'An approved reconciliation has a difference that was never booked.',
+    query: () => Prisma.sql`
+      SELECT r."id" AS "sourceId",
+             jsonb_build_object('number', r."reconciliationNumber", 'difference', r."adjustedDifference"::text) AS "detail"
+      FROM "reconciliations" r
+      WHERE r."status" IN ('APPROVED', 'LOCKED') AND r."adjustedDifference" <> 0 AND r."differenceTransactionId" IS NULL
+      ORDER BY r."id" LIMIT ${ROWS}`,
+  },
+  {
+    id: 'INV-22.supplier_match', kind: 'INVARIANT_VIOLATION', severity: 'ERROR', sourceType: 'SUPPLIER_INVOICE',
+    description: 'A supplier invoice was approved although it did not match and no reason for the variance was recorded.',
+    query: () => Prisma.sql`
+      SELECT s."id" AS "sourceId",
+             jsonb_build_object('number', s."invoiceNumber", 'total', s."total"::text, 'status', s."status"::text) AS "detail"
+      FROM "supplier_invoices" s
+      WHERE s."status" IN ('APPROVED', 'PAID') AND COALESCE(s."matchResult"->>'matched', 'false') <> 'true'
+        AND length(btrim(COALESCE(s."acceptedVarianceReason", ''))) = 0
+      ORDER BY s."id" LIMIT ${ROWS}`,
+  },
+  {
+    id: 'INV-23.instalment_plan', kind: 'SUBLEDGER_MISMATCH', severity: 'ERROR', sourceType: 'INSTALLMENT_PLAN',
+    description: 'The instalments of a plan do not add up to the plan total, or one was paid more than its amount.',
+    query: () => Prisma.sql`
+      SELECT p."id" AS "sourceId",
+             jsonb_build_object('total', p."totalAmount"::text, 'instalments', i."sum"::text, 'overpaid', i."over") AS "detail"
+      FROM "installment_plans" p
+      CROSS JOIN LATERAL (SELECT COALESCE(SUM(x."amount"), 0) AS "sum",
+        COUNT(*) FILTER (WHERE x."paidAmount" > x."amount")::int AS "over"
+        FROM "installments" x WHERE x."planId" = p."id") i
+      WHERE i."sum" <> p."totalAmount" OR i."over" > 0
+      ORDER BY p."id" LIMIT ${ROWS}`,
+  },
+  {
+    id: 'INV-25.sponsor_charge', kind: 'SUBLEDGER_MISMATCH', severity: 'WARNING', sourceType: 'INVOICE',
+    description: 'The sponsor is charged a different amount from the sponsor-funded share of the invoice.',
+    query: () => Prisma.sql`
+      SELECT v."id" AS "sourceId",
+             jsonb_build_object('sponsorShare', l."share"::text, 'charged', c."charged"::text) AS "detail"
+      FROM "invoices" v
+      CROSS JOIN LATERAL (SELECT COALESCE(SUM(x."sponsorFundedShare"), 0) AS "share"
+        FROM "invoice_line_items" x WHERE x."invoiceId" = v."id") l
+      CROSS JOIN LATERAL (SELECT COALESCE(SUM(y."amount"), 0) AS "charged"
+        FROM "sponsor_charges" y WHERE y."invoiceId" = v."id" AND y."voidedAt" IS NULL) c
+      WHERE v."status" <> 'VOID' AND l."share" <> c."charged"
+      ORDER BY v."id" LIMIT ${ROWS}`,
   },
 ]
 

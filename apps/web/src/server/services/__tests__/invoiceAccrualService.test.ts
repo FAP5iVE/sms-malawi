@@ -290,7 +290,7 @@ describe('generateInvoiceV2', () => {
     h.isFinanceV2.mockResolvedValue(true)
     h.prisma.$transaction.mockImplementation(async (fn: (c: unknown) => unknown) => fn(h.prisma))
     h.prisma.$queryRaw.mockResolvedValue([])
-    h.prisma.invoice.findUnique.mockResolvedValue(null)
+    h.prisma.invoice.findFirst.mockResolvedValue(null)
     h.prisma.feeStructure.findMany.mockResolvedValue(feeRows)
     h.prisma.scholarship.findFirst.mockResolvedValue(null)
     h.nextInvoiceNumber.mockResolvedValue('INV-2026-000001')
@@ -375,9 +375,9 @@ describe('generateInvoiceV2', () => {
   })
 
   it('refuses a second invoice for the same term, before and at the database', async () => {
-    h.prisma.invoice.findUnique.mockResolvedValue({ id: 'old' })
+    h.prisma.invoice.findFirst.mockResolvedValue({ id: 'old' })
     await expect(generateInvoiceV2(data, 'uid-1', 'finance', {})).rejects.toThrow('Invoice already exists for this term')
-    h.prisma.invoice.findUnique.mockResolvedValue(null)
+    h.prisma.invoice.findFirst.mockResolvedValue(null)
     h.prisma.invoice.create.mockRejectedValue({ code: 'P2002', meta: { target: ['studentId', 'academicYear', 'term'] } })
     await expect(generateInvoiceV2(data, 'uid-1', 'finance', {})).rejects.toThrow('Invoice already exists for this term')
   })

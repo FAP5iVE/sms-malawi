@@ -1299,3 +1299,15 @@ export const AuditTrailQuerySchema = z.object({
   to:         z.coerce.date().optional(),
   beforeSeq:  z.coerce.number().int().min(1).optional(),
 }).strict()
+
+// ─── GO-LIVE SIGN-OFF  [P9-06] ───────────────────────────
+export const GoLiveSignSchema = z.object({
+  /** The UAT scripts the signer ran and passed: every one for their role. */
+  scripts: z.array(z.string().trim().min(1).max(40)).min(1).max(20),
+  /** Where the backup made before go-live is: a Neon branch name or an export file. */
+  backupReference: z.string().trim().min(3).max(200),
+  note: z.string().trim().max(1000).optional(),
+}).strict()
+export type GoLiveSignInput = z.infer<typeof GoLiveSignSchema>
+
+export const GoLiveWithdrawSchema = z.object({ reason: z.string().trim().min(5).max(1000) }).strict()

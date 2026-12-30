@@ -48,3 +48,48 @@ export interface AuditTrailPage {
   /** Pass as `beforeSeq` for the next, older page; null on the last page. */
   nextBeforeSeq: number | null
 }
+
+// ─── Go-live  [P9-06] ────────────────────────────────────────────────────────
+
+export type GoLiveRole = 'finance' | 'high_rank'
+
+/** The UAT scripts of Part 6 §6.4 (docs/finance-hardening/runbooks/uat-scripts.md), and who confirms each. */
+export const UAT_SCRIPTS = [
+  { id: 'counter', title: 'Counter day', roles: ['finance'] },
+  { id: 'approvals', title: 'Approvals day', roles: ['high_rank'] },
+  { id: 'procurement', title: 'Procurement to payment', roles: ['finance'] },
+  { id: 'payroll', title: 'Payroll month', roles: ['finance', 'high_rank'] },
+  { id: 'library', title: 'Library fines', roles: ['finance'] },
+  { id: 'month-end', title: 'Month end', roles: ['finance', 'high_rank'] },
+  { id: 'audit', title: 'Audit and Admin', roles: ['high_rank'] },
+] as const satisfies ReadonlyArray<{ id: string; title: string; roles: readonly GoLiveRole[] }>
+
+export const uatScriptsFor = (role: GoLiveRole) => UAT_SCRIPTS.filter((s) => (s.roles as readonly string[]).includes(role))
+
+export interface GoLiveCheck {
+  id: string
+  label: string
+  /** A `blocker` that is not ok stops sign-off; a `warning` is shown and does not. */
+  level: 'blocker' | 'warning'
+  ok: boolean
+  detail: string
+}
+
+export interface GoLiveSignoffView {
+  id: string
+  role: GoLiveRole
+  signedByUid: string
+  signedByName: string | null
+  signedAt: string
+  backupReference: string
+  note: string | null
+}
+
+export interface GoLiveStatus {
+  generatedAt: string
+  checks: GoLiveCheck[]
+  ready: boolean
+  signoffs: GoLiveSignoffView[]
+  /** Both signatures are in force and nothing blocks. */
+  live: boolean
+}

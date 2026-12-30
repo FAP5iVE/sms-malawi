@@ -20,6 +20,7 @@ import {
   useRetryPosting, type AuditTrailFilter, type ExceptionView,
 } from '@/hooks/useFinanceControl'
 import { useFinanceAccess } from '@/hooks/usePermissions'
+import { GoLivePanel } from '@/components/finances/GoLivePanel' // [P9-06]
 import { useAuthStore } from '@/store/authStore'
 import type { ApiPostingException } from '@shared/types/api'
 import type { ControlCentreSummary } from '@shared/types/finance-control'
@@ -348,6 +349,7 @@ export function ControlCentreTab() {
       {summary.data && <Headlines data={summary.data} />}
       <Problems canAct={finance.can('exception.resolve')} technical={technical} />
       {finance.can('auditTrail.view') && <AuditTrail technical={technical} />}
+      {finance.can('goLive.view') && <GoLivePanel />}
     </div>
   )
 }
