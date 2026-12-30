@@ -12,6 +12,7 @@
  *   app.use('/grading/policy-revisions', verifyAuth, policyRevisionsRouter)
  *   app.use('/users/:uid/history', verifyAuth, userHistoryRouter)
  *   app.use('/hr/:id/history', verifyAuth, staffHistoryRouter)
+ *   app.use('/assets/:id/history', verifyAuth, assetHistoryRouter)
  */
 import 'server-only'
 import { Router, type Request, type Response } from 'express'
@@ -179,3 +180,7 @@ userHistoryRouter.get('/', requireRole(['admin']), entityHistory('user', 'uid'))
 // The people who can open a staff record (GET /hr/:id).
 export const staffHistoryRouter = Router({ mergeParams: true })
 staffHistoryRouter.get('/', requireRole(['admin', 'hr', 'high_rank']), entityHistory('staff', 'id'))
+
+// The people who can view the asset register (GET /assets/:id).
+export const assetHistoryRouter = Router({ mergeParams: true })
+assetHistoryRouter.get('/', requirePermission('assets.viewRegister'), entityHistory('asset', 'id'))

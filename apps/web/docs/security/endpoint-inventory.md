@@ -8,9 +8,9 @@ Every server entry point, extracted from source by `test/security/endpointInvent
 
 | Measure | Count |
 |---|---:|
-| Express endpoints (mounted under `/api`) | 889 |
+| Express endpoints (mounted under `/api`) | 890 |
 | — mutations (non-GET) | 433 |
-| — with a role/permission gate | 799 (402 mutations) |
+| — with a role/permission gate | 800 (402 mutations) |
 | — signed-in only, with a declared policy | 65 |
 | — public (no identity) | 25 |
 | — declared `cron-or-admin` | 1 |
@@ -843,6 +843,7 @@ Columns: **Client IDs** = path params plus `body` / `query` when the handler rea
 
 | M | Method | Path | Access | Declared policy | Client IDs |
 |:-:|---|---|---|---|---|
+|  | GET | `/api/assets/:id/history` | `requirePermission(assets.viewRegister)` |  | :id |
 |  | GET | `/api/attendance/corrections` | `requireAnyPermission([class.markAttendance, student.viewAttendance])` |  | query |
 |  | GET | `/api/grading/policy-revisions` | `requireRole([admin, high_rank, exam_officer])` |  | query |
 |  | GET | `/api/hr/:id/history` | `requireRole([admin, hr, high_rank])` |  | :id |

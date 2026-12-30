@@ -128,6 +128,7 @@ import {
   resultVersionsRouter,                // [HC-2.2]
   userHistoryRouter,                   // [HC-3.2]
   staffHistoryRouter,                  // [HC-3.3]
+  assetHistoryRouter,                  // [HC-3.4]
 } from '@/server/routes/history'
 import { signaturesRouter }    from '@/server/routes/signatures'
 import { auditRouter }         from '@/server/routes/audit'
@@ -285,6 +286,7 @@ export function createApiApp() {
   app.use('/reports',         verifyAuth, rateLimit('report-read'), reportsRouter)
   app.use('/users/:uid/history', verifyAuth, userHistoryRouter) // [HC-3.2]
   app.use('/hr/:id/history', verifyAuth, staffHistoryRouter) // [HC-3.3]
+  app.use('/assets/:id/history', verifyAuth, assetHistoryRouter) // [HC-3.4]
   app.use('/users',           usersRouter)
   app.use('/health',          healthRouter)
   // R15: settings.ts's own header documents this exact mount shape
