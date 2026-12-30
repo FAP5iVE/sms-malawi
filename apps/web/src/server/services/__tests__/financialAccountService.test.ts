@@ -53,11 +53,13 @@ const { state } = h
 
 function matches(row: Row, where: Row): boolean {
   return Object.entries(where).every(([key, cond]) => {
+    if (key === 'OR') return (cond as Row[]).some((w) => matches(row, w))
     const value = row[key]
     if (cond && typeof cond === 'object' && !(cond instanceof Date) && !Array.isArray(cond)) {
       if ('not' in cond) return value !== cond.not
       if ('in' in cond) return cond.in.includes(value)
       if ('has' in cond) return Array.isArray(value) && value.includes(cond.has)
+      if ('hasSome' in cond) return Array.isArray(value) && (cond.hasSome as unknown[]).some((x) => value.includes(x))
       return true
     }
     return value === cond
@@ -544,6 +546,18 @@ describe('selectable accounts', () => {
     expect((await svc.listSelectable({ use: 'PAY_PAYROLL' })).map((a) => a.displayName)).toEqual(['Standard payroll'])
     expect(await svc.listSelectable({ use: 'RECEIVE_STUDENT_PAYMENTS', method: 'CHEQUE' })).toEqual([])
     expect((await svc.listSelectable({ use: 'RECEIVE_STUDENT_PAYMENTS', currency: 'USD' })).map((a) => a.displayName)).toEqual(['USD account'])
+  })
+
+  it('with cash control on, a loan repayment by cheque is offered a clearing account, and other methods the rest (I-509)', async () => {
+    const bank = await activeBank({ supportedMethods: ['BANK_TRANSFER', 'CHEQUE'], allowedUses: ['DISBURSE_LOANS'] })
+    const clearing = await activeBank({
+      displayName: 'Cheques', accountNumber: '5000000005', supportedMethods: ['CHEQUE'], allowedUses: ['RECEIVE_STUDENT_PAYMENTS'],
+    })
+    state.accounts.get(clearing.id)!.category = 'CLEARING'
+    state.cashControl = true
+
+    const offered = await svc.listSelectable({ use: 'DISBURSE_LOANS', incoming: true })
+    expect(offered.map((a) => [a.id, a.supportedMethods])).toEqual([[bank.id, ['BANK_TRANSFER']], [clearing.id, ['CHEQUE']]])
   })
 
   it('with cash control on, offers only a clearing account for a cheque being received, and never one for a cheque being paid', async () => {

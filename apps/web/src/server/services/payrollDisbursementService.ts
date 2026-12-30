@@ -7,6 +7,7 @@
  *
  *   createDisbursement   a batch: which payslips, from which registry account (open for PAY_PAYROLL), by which method,
  *                        with a reference and a bank or mobile-money file as evidence. Nothing is posted yet.
+ *   [I-320] The person who created a batch cannot confirm it.
  *   confirmDisbursement  per payslip: PAID or FAILED. The salaries that were PAID are posted in one entry (PR-18):
  *                        Dr 2100 Salaries payable, Cr the paying account. A batch is DISBURSED when every payment is
  *                        PAID, PARTIAL while some are paid and some are not, and FAILED when none can be.
@@ -150,6 +151,10 @@ export async function confirmDisbursement(
     const disbursement = await tx.payrollDisbursement.findUniqueOrThrow({
       where: { id: disbursementId }, include: { payments: true },
     })
+    // [I-320] Maker and checker: whoever prepared the batch does not say the money arrived.
+    if (disbursement.createdByUid === actorUid) {
+      throw new FinancialError('SEGREGATION_VIOLATION', 403, 'You prepared this salary batch, so someone else must confirm it.')
+    }
     const byId = new Map(disbursement.payments.map((p) => [p.id, p]))
     for (const item of items) {
       const payment = byId.get(item.paymentId)

@@ -62,6 +62,8 @@ import type { FineKind, LibraryFine } from '@prisma/client'
 import { prisma }    from '@/lib/prisma'
 import { logger }    from '@/lib/logger'
 import { assertNotSelfReview, assertSegregation, resolvePerson } from '@/server/lib/selfReview'
+import { SETTING_KEYS } from '@shared/types/settings'
+import * as notificationFeedService from '@/server/services/notificationFeedService'
 import * as settingsService from '@/server/services/settingsService'
 import {
   FinancialError, runFinancialTransaction, type FinancialTx, type IdempotencyContext,
@@ -249,7 +251,28 @@ export async function assessFine(
     return created
   })
   logger.info({ event: 'library.fine.assessed', fineId: fine.id, actorUid })
+  await notifyBorrower(fine) // [I-441]
   return fine
+}
+
+/** Tell the borrower what was charged and how to pay. Best-effort: the fine is already saved. */
+async function notifyBorrower(fine: LibraryFine): Promise<void> {
+  try {
+    const borrowerUid = fine.studentId
+      ? (await prisma.student.findUnique({ where: { id: fine.studentId }, select: { firebaseUid: true } }))?.firebaseUid
+      : (await prisma.staffProfile.findUnique({ where: { id: fine.staffId ?? '' }, select: { uid: true } }))?.uid
+    if (!borrowerUid) return
+    const how = await settingsService.get(SETTING_KEYS.LIBRARY_FINES_PAY_INSTRUCTIONS)
+    await notificationFeedService.pushToFeed(borrowerUid, {
+      title: 'Library fine added',
+      body: `MWK ${Number(fine.amount).toLocaleString('en-GB')} for "${fine.bookTitle}": ${fine.reason}. ${how}`.trim(),
+      type: 'WARNING',
+      category: 'library_fine',
+      actionUrl: fine.studentId ? '/reports?tab=library' : '/library',
+    })
+  } catch (err) {
+    logger.error({ err, fineId: fine.id }, '[library] fine notification failed')
+  }
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -388,7 +411,6 @@ export async function approveFineWaiver(
   actorUid:  string,
   options:   { idempotency?: IdempotencyContext } = {},
 ): Promise<void> {
-  const segregate = await settingsService.isFinanceV2('permissions')
   await runFinancialTransaction({ actorUid, idempotency: options.idempotency }, async (tx) => {
     const first = await tx.fineWaiverRequest.findUnique({ where: { id: waiverId } })
     if (!first) throw new FinancialError('NOT_FOUND', 404, 'Waiver request not found.')
@@ -399,14 +421,12 @@ export async function approveFineWaiver(
     const what = kind === 'CANCEL' ? 'fine cancellation' : 'fine waiver'
     // [Issue 7] A request may not be decided by the person who made it.
     assertNotSelfReview(waiver.requestedByUid, actorUid, `${what} request`)
-    // [P1-10] Nor, with finance.v2.permissions on, by whoever assessed the fine or by the person who owes it.
-    if (segregate) {
-      const actor = await resolvePerson(tx, actorUid)
-      assertSegregation('SoD-14', actor, { staffId: fine.staffId },
-        `You cannot ${kind === 'CANCEL' ? 'cancel' : 'waive'} your own fine. Ask another authorised user.`)
-      assertSegregation('SoD-07', actor, await resolvePerson(tx, fine.markedByUid),
-        `You assessed this fine, so another authorised user must decide the ${kind === 'CANCEL' ? 'cancellation' : 'waiver'}.`)
-    }
+    // [P1-10, I-431] Nor by whoever assessed the fine or by the person who owes it, whatever the permissions flag says.
+    const actor = await resolvePerson(tx, actorUid)
+    assertSegregation('SoD-14', actor, { staffId: fine.staffId },
+      `You cannot ${kind === 'CANCEL' ? 'cancel' : 'waive'} your own fine. Ask another authorised user.`)
+    assertSegregation('SoD-07', actor, await resolvePerson(tx, fine.markedByUid),
+      `You assessed this fine, so another authorised user must decide the ${kind === 'CANCEL' ? 'cancellation' : 'waiver'}.`)
 
     if (!isOpen(fine.status)) throw fineAlreadySettled(fine.status)
     const paid = money(fine.amountPaid ?? 0)

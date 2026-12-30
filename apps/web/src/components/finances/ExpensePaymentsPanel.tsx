@@ -11,8 +11,10 @@ import { Check, X } from 'lucide-react'
 import { useApproveExpensePayment, useExpensePaymentList, useRejectExpensePayment } from '@/hooks/useFinances'
 import { useAuthStore } from '@/store/authStore'
 import { formatMWK } from '@shared/constants/malawi'
+import { useReasonDialog } from '@/components/shared/ReasonDialog' // [I-207]
 
 export function ExpensePaymentsPanel({ canApprove }: { canApprove: boolean }) {
+  const { ask, dialog } = useReasonDialog()
   const { data: waiting = [] } = useExpensePaymentList('PENDING_APPROVAL')
   const approve = useApproveExpensePayment()
   const reject = useRejectExpensePayment()
@@ -46,8 +48,8 @@ export function ExpensePaymentsPanel({ canApprove }: { canApprove: boolean }) {
                     </button>
                     <button
                       type="button" disabled={reject.isPending}
-                      onClick={() => {
-                        const reason = window.prompt('Why is this payment rejected?')?.trim()
+                      onClick={async () => {
+                        const reason = await ask('Why is this payment rejected?')
                         if (reason) reject.mutate({ paymentId: p.id, reason })
                       }}
                       className="flex items-center gap-1 text-xs text-tone-coral app-action font-medium min-h-[44px]"
@@ -62,6 +64,7 @@ export function ExpensePaymentsPanel({ canApprove }: { canApprove: boolean }) {
           )
         })}
       </ul>
+      {dialog}
     </div>
   )
 }

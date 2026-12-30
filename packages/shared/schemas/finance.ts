@@ -540,6 +540,8 @@ export const SelectableFinancialAccountsQuerySchema = z.object({
   use:      FinancialAccountUseSchema,
   method:   PaymentMethodSchema.optional(),
   currency: z.string().trim().toUpperCase().regex(/^[A-Z]{3}$/).default('MWK'),
+  /** [I-509] Money coming back on a use that normally pays out, so a cheque is offered the clearing account. */
+  incoming: z.enum(['1']).transform(() => true).optional(),
 })
 
 export const CheckFinancialAccountDuplicateSchema = z.object({

@@ -126,7 +126,7 @@ export function LoanMoneyActions({ loan, canDisburse, canRepay }: { loan: ApiSta
       )}
       {dialog === 'repay' && (
         <MoneyOutForm
-          title="Record a repayment" use="DISBURSE_LOANS" submitLabel="Record repayment" pending={repay.isPending} error={error}
+          title="Record a repayment" use="DISBURSE_LOANS" incoming submitLabel="Record repayment" pending={repay.isPending} error={error}
           description={`${formatMWK(loan.balance)} is still owed. A repayment is shared between principal and interest in proportion.`}
           extraValid={/^\d{1,10}(\.\d{1,2})?$/.test(amount) && Number(amount) > 0 && Number(amount) <= loan.balance + 0.0001}
           onCancel={close}

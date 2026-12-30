@@ -40,6 +40,7 @@ import { reconciliationOverdueJob } from '@/server/jobs/reconciliationOverdueJob
 import { SETTING_KEYS } from '@shared/types/settings'
 import * as Sentry from '@sentry/nextjs'
 import { ensureUpcomingPeriods } from '@/server/services/financialPeriodService'
+import { purgeExpiredIdempotencyRecords } from '@/server/lib/financialUnitOfWork' // [I-30]
 
 export const runtime = 'nodejs'
 export const dynamic = 'force-dynamic'
@@ -99,6 +100,7 @@ export async function GET() {
         // creates the new year's balances from zero, so nothing carries over.
         await runTask('leave-status-sync', hrService.syncLeaveStatuses),
         await runTask('leave-balances', () => hrService.refreshLeaveBalances()),
+        await runTask('idempotency-purge', () => purgeExpiredIdempotencyRecords()), // [I-30]
       ]
     },
     {

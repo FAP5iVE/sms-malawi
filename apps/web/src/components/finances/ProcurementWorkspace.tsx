@@ -17,6 +17,7 @@ import {
   type PurchaseRequisition, type RFQRow, type QuotationRow, type PurchaseOrderRow, type Supplier,
 } from '@/hooks/useProcurement'
 import { Loader2, Plus, Send, Check, X, RotateCcw, Ban, Truck } from 'lucide-react'
+import { useReasonDialog } from '@/components/shared/ReasonDialog' // [I-207]
 
 // [CHANGE TYPE]: REWORK (R22) — this supersedes the partner's draft, which had
 // several forms that would always fail validation as written (RFQ creation
@@ -74,6 +75,7 @@ function Requisitions({ academicYear, term }: { academicYear: string; term: numb
 }
 
 function RequisitionRow({ row, academicYear, term }: { row: PurchaseRequisition; academicYear: string; term: number }) {
+  const { ask, dialog } = useReasonDialog()
   const submit = useSubmitRequisition(); const approve = useApproveRequisition(); const ret = useReturnRequisition(); const reject = useRejectRequisition(); const cancel = useCancelRequisition()
   const amount = (row.lines ?? []).reduce((sum, l) => sum + Number(l.quantity) * Number(l.estimatedUnitCost), 0)
   const err = submit.error || approve.error || ret.error || reject.error || cancel.error
@@ -95,8 +97,8 @@ function RequisitionRow({ row, academicYear, term }: { row: PurchaseRequisition;
     if (!pickedBudget) return
     approve.mutate({ id: row.id, data: { budgetId: pickedBudget } }, { onSuccess: () => setChoosing(false) })
   }
-  function returnWithNote() { const note = window.prompt('What needs to change before this can be resubmitted?'); if (note?.trim()) ret.mutate({ id: row.id, data: { reviewNote: note.trim() } }) }
-  function rejectWithNote() { const note = window.prompt('Reason for rejecting this requisition:'); if (note?.trim()) reject.mutate({ id: row.id, data: { reviewNote: note.trim() } }) }
+  async function returnWithNote() { const note = await ask('What needs to change before this can be resubmitted?'); if (note) ret.mutate({ id: row.id, data: { reviewNote: note } }) }
+  async function rejectWithNote() { const note = await ask('Reason for rejecting this requisition:'); if (note) reject.mutate({ id: row.id, data: { reviewNote: note } }) }
   return <tr className="border-b border-base last:border-0">
     <td className="px-4 py-3 font-medium">{row.requisitionNumber}</td>
     <td className="px-4 py-3 text-xs font-mono">{row.departmentId}</td>
@@ -132,6 +134,7 @@ function RequisitionRow({ row, academicYear, term }: { row: PurchaseRequisition;
         </div>
       )}
       {err && <p className="text-xs text-tone-coral mt-1">{errorMessage(err, 'Action failed.')}</p>}
+      {dialog}
     </td>
   </tr>
 }

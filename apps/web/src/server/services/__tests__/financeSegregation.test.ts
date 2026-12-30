@@ -146,9 +146,9 @@ describe('library fines (SoD-07, SoD-14)', () => {
     expect(h.prisma.libraryFine.updateMany).not.toHaveBeenCalled()
   })
 
-  it('with the flag off, the person who assessed a fine may still approve its waiver', async () => {
+  it('even with the flag off, the person who assessed a fine cannot approve its waiver (I-431)', async () => {
     h.permissionsV2.mockResolvedValue(false)
-    await expect(approveFineWaiver('w1', 'marker')).resolves.toBeUndefined()
+    await expect(approveFineWaiver('w1', 'marker')).rejects.toMatchObject({ code: 'SEGREGATION_VIOLATION' })
   })
 })
 
