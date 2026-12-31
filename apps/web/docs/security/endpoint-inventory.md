@@ -8,9 +8,9 @@ Every server entry point, extracted from source by `test/security/endpointInvent
 
 | Measure | Count |
 |---|---:|
-| Express endpoints (mounted under `/api`) | 907 |
+| Express endpoints (mounted under `/api`) | 910 |
 | — mutations (non-GET) | 443 |
-| — with a role/permission gate | 817 (412 mutations) |
+| — with a role/permission gate | 820 (412 mutations) |
 | — signed-in only, with a declared policy | 65 |
 | — public (no identity) | 25 |
 | — declared `cron-or-admin` | 1 |
@@ -863,8 +863,10 @@ Columns: **Client IDs** = path params plus `body` / `query` when the handler rea
 
 | M | Method | Path | Access | Declared policy | Client IDs |
 |:-:|---|---|---|---|---|
+|  | GET | `/api/assets/:id/history` | `requirePermission(assets.viewRegister)` |  | :id |
 |  | GET | `/api/attendance/corrections` | `requireAnyPermission([class.markAttendance, student.viewAttendance])` |  | query |
 |  | GET | `/api/grading/policy-revisions` | `requireRole([admin, high_rank, exam_officer])` |  | query |
+|  | GET | `/api/hr/:id/history` | `requireRole([admin, hr, high_rank])` |  | :id |
 |  | GET | `/api/settings/academic-terms` | `requireRole([admin, high_rank])` |  | query |
 | ● | PUT | `/api/settings/academic-terms` | `requireRole([admin, high_rank])` |  | body, query |
 |  | GET | `/api/students/:studentId/attendance-corrections` | `requireAnyPermission([class.markAttendance, student.viewAttendance])` |  | :studentId, query |
@@ -872,6 +874,7 @@ Columns: **Client IDs** = path params plus `body` / `query` when the handler rea
 |  | GET | `/api/students/:studentId/identity-revisions` | `requirePermission(student.edit)` |  | :studentId |
 |  | GET | `/api/students/:studentId/result-versions` | `requirePermission(exam.viewAllResults)` |  | :studentId, query |
 |  | GET | `/api/students/:studentId/result-versions/compare` | `requirePermission(exam.viewAllResults)` |  | :studentId, query |
+|  | GET | `/api/users/:uid/history` | `requireRole([admin])` |  | :uid |
 
 ### holidays
 

@@ -18,6 +18,8 @@ const DEFAULTS: Record<string, () => Row> = {
   termResultRevision: () => ({ policyRevisionId: null, releasedByUid: null, supersedesRevisionId: null, changeReasons: [] }),
   academicPolicyRevision: () => ({ reason: null, createdByUid: null }),
   studentDocument: () => ({ supersededById: null, supersededAt: null }),
+  asset: () => ({ status: 'IN_STORE' }),
+  assetAssignment: () => ({ status: 'ACTIVE', returnedAt: null }),
 }
 
 /** Field groups that must be unique, per model. */

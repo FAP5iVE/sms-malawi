@@ -49,6 +49,10 @@ function serializeAsset<T extends { acquisitionCost: Decimal | number | null }>(
   return { ...asset, acquisitionCost: toNumber(asset.acquisitionCost) }
 }
 
+// [HC-3.4] The fields the asset's History tab shows. Their old values go into the audit entry, and the entry is
+// saved in the same transaction as the change.
+const HISTORY_SELECT = { id: true, condition: true, status: true, location: true } as const
+
 // [ALGOLIA ROLLOUT — Tier 1/2 item 11] Shared by every write below —
 // one mapping from an Asset Prisma row to the search record.
 function toAlgoliaAsset(asset: {
@@ -129,7 +133,8 @@ export async function createAsset(data: CreateAssetInput, actorUid: string, acto
   })
   await auditService.log({
     action: 'asset.create', entityType: 'Asset', entityId: asset.id,
-    actorUid, actorRole, metadata: { after: { name: asset.name, category: asset.category, quantity: asset.quantity } },
+    actorUid, actorRole,
+    metadata: { after: { name: asset.name, category: asset.category, quantity: asset.quantity, condition: asset.condition, status: asset.status, location: asset.location } },
   })
   logger.info({ event: 'asset.create', assetId: asset.id, actorUid })
   void algolia.indexAsset(toAlgoliaAsset(asset))
@@ -137,10 +142,11 @@ export async function createAsset(data: CreateAssetInput, actorUid: string, acto
 }
 
 export async function updateAsset(id: string, data: UpdateAssetInput, actorUid: string, actorRole: UserRole) {
-  const existing = await prisma.asset.findUnique({ where: { id }, select: { id: true } })
+  const existing = await prisma.asset.findUnique({ where: { id }, select: HISTORY_SELECT })
   if (!existing) throw Object.assign(new Error('Asset not found.'), { status: 404 })
 
-  const asset = await prisma.asset.update({
+  const asset = await prisma.$transaction(async (tx) => {
+    const row = await tx.asset.update({
     where: { id },
     data: {
       ...(data.name            !== undefined ? { name: data.name } : {}),
@@ -156,26 +162,36 @@ export async function updateAsset(id: string, data: UpdateAssetInput, actorUid: 
       ...(data.warrantyExpiry  !== undefined ? { warrantyExpiry: data.warrantyExpiry ? new Date(data.warrantyExpiry) : null } : {}),
       ...(data.notes           !== undefined ? { notes: data.notes } : {}),
     },
-  })
-  await auditService.log({
-    action: 'asset.update', entityType: 'Asset', entityId: asset.id,
-    actorUid, actorRole, metadata: { after: data as Record<string, unknown> },
+    })
+    await auditService.log({
+      action: 'asset.update', entityType: 'Asset', entityId: row.id,
+      actorUid, actorRole,
+      metadata: {
+        before: { condition: existing.condition, status: existing.status, location: existing.location },
+        after: data as Record<string, unknown>,
+      },
+    }, tx)
+    return row
   })
   void algolia.updateAsset(toAlgoliaAsset(asset))
   return serializeAsset(asset)
 }
 
 export async function markCondition(id: string, data: MarkAssetConditionInput, actorUid: string, actorRole: UserRole) {
-  const existing = await prisma.asset.findUnique({ where: { id }, select: { id: true } })
+  const existing = await prisma.asset.findUnique({ where: { id }, select: HISTORY_SELECT })
   if (!existing) throw Object.assign(new Error('Asset not found.'), { status: 404 })
 
-  const asset = await prisma.asset.update({
-    where: { id },
-    data: { condition: data.condition, notes: data.notes ?? undefined },
-  })
-  await auditService.log({
-    action: 'asset.markCondition', entityType: 'Asset', entityId: asset.id,
-    actorUid, actorRole, metadata: { after: { condition: data.condition, notes: data.notes } },
+  const asset = await prisma.$transaction(async (tx) => {
+    const row = await tx.asset.update({
+      where: { id },
+      data: { condition: data.condition, notes: data.notes ?? undefined },
+    })
+    await auditService.log({
+      action: 'asset.markCondition', entityType: 'Asset', entityId: row.id,
+      actorUid, actorRole,
+      metadata: { before: { condition: existing.condition }, after: { condition: data.condition, notes: data.notes } },
+    }, tx)
+    return row
   })
   return serializeAsset(asset)
 }
@@ -193,13 +209,17 @@ export async function disposeAsset(id: string, data: DisposeAssetInput, actorUid
     )
   }
 
-  const asset = await prisma.asset.update({
-    where: { id },
-    data: { status: 'DISPOSED', notes: data.notes ?? undefined },
-  })
-  await auditService.log({
-    action: 'asset.dispose', entityType: 'Asset', entityId: asset.id,
-    actorUid, actorRole, metadata: { after: { notes: data.notes } },
+  const asset = await prisma.$transaction(async (tx) => {
+    const row = await tx.asset.update({
+      where: { id },
+      data: { status: 'DISPOSED', notes: data.notes ?? undefined },
+    })
+    await auditService.log({
+      action: 'asset.dispose', entityType: 'Asset', entityId: row.id,
+      actorUid, actorRole,
+      metadata: { before: { status: existing.status }, after: { status: 'DISPOSED', notes: data.notes } },
+    }, tx)
+    return row
   })
   logger.info({ event: 'asset.dispose', assetId: asset.id, actorUid })
   void algolia.updateAsset({ objectID: asset.id, status: asset.status })
@@ -223,8 +243,8 @@ export async function allocateAsset(assetId: string, data: AllocateAssetInput, a
     if (!staff) throw Object.assign(new Error('Staff member not found.'), { status: 400 })
   }
 
-  const [assignment, updatedAsset] = await prisma.$transaction([
-    prisma.assetAssignment.create({
+  const [assignment, updatedAsset] = await prisma.$transaction(async (tx) => {
+    const created = await tx.assetAssignment.create({
       data: {
         assetId,
         assignedToType:   data.assignedToType,
@@ -234,9 +254,15 @@ export async function allocateAsset(assetId: string, data: AllocateAssetInput, a
         assignedByUid:    actorUid,
         notes:            data.notes ?? null,
       },
-    }),
-    prisma.asset.update({ where: { id: assetId }, data: { status: 'ALLOCATED' } }),
-  ])
+    })
+    const row = await tx.asset.update({ where: { id: assetId }, data: { status: 'ALLOCATED' } })
+    // [HC-3.4] The asset's own entry; the custody entry below is unchanged.
+    await auditService.log({
+      action: 'asset.allocate', entityType: 'Asset', entityId: assetId,
+      actorUid, actorRole, metadata: { before: { status: asset.status }, after: { status: 'ALLOCATED' } },
+    }, tx)
+    return [created, row] as const
+  })
 
   await auditService.log({
     action: 'asset.allocate', entityType: 'AssetAssignment', entityId: assignment.id,
@@ -260,8 +286,9 @@ export async function returnAsset(assignmentId: string, data: ReturnAssetInput, 
 
   const newAssetStatus = data.conditionOnReturn === 'DAMAGED' ? 'UNDER_REPAIR' : 'IN_STORE'
 
-  const [updated, updatedAsset] = await prisma.$transaction([
-    prisma.assetAssignment.update({
+  const [updated, updatedAsset] = await prisma.$transaction(async (tx) => {
+    const previous = await tx.asset.findUnique({ where: { id: assignment.assetId }, select: HISTORY_SELECT })
+    const returned = await tx.assetAssignment.update({
       where: { id: assignmentId },
       data: {
         status:            'RETURNED',
@@ -269,15 +296,24 @@ export async function returnAsset(assignmentId: string, data: ReturnAssetInput, 
         conditionOnReturn: data.conditionOnReturn ?? null,
         notes:             data.notes ?? undefined,
       },
-    }),
-    prisma.asset.update({
+    })
+    const row = await tx.asset.update({
       where: { id: assignment.assetId },
       data: {
         status:    newAssetStatus,
         ...(data.conditionOnReturn ? { condition: data.conditionOnReturn } : {}),
       },
-    }),
-  ])
+    })
+    await auditService.log({
+      action: 'asset.return', entityType: 'Asset', entityId: assignment.assetId,
+      actorUid, actorRole,
+      metadata: {
+        before: { status: previous?.status, condition: previous?.condition },
+        after: { status: row.status, condition: row.condition },
+      },
+    }, tx)
+    return [returned, row] as const
+  })
 
   await auditService.log({
     action: 'asset.return', entityType: 'AssetAssignment', entityId: updated.id,

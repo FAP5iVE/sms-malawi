@@ -15,14 +15,24 @@
  * [DEPENDS ON]: R1 (this route is called via the R1-consolidated apiFetch
  *   from change-password/page.tsx)
  */
-import { Router } from 'express'
+import { Router, type Response } from 'express'
 import { z } from 'zod'
 import { verifyAuth, requireRole } from '@/lib/verifyAuth'
 import { CreateUserSchema, UpdateUserRoleSchema, NotificationPrefSchema } from '@shared/schemas/admin'
 import * as userService from '@/server/services/userManagementService'
+import { sendError } from '@/server/lib/sendError'
 import type { UserRole } from '@shared/types/roles'
 
 export const usersRouter = Router()
+
+/**
+ * [HC-3.2] A change that was made but not recorded is a 500 whose message the admin must see, so that they repeat
+ * it. Every other error goes on to the app's error handler as before.
+ */
+function answerHistoryFailure(res: Response, err: unknown) {
+  if (!(err instanceof Error) || err.name !== 'AccountHistoryError') throw err
+  return sendError(res, err, { publicMessage: err.message, tags: { module: 'users', route: 'account-history' } })
+}
 
 // GET /users — list all Firebase Auth users (admin only)
 usersRouter.get('/', verifyAuth, requireRole(['admin']),
@@ -37,12 +47,12 @@ usersRouter.post('/', verifyAuth, requireRole(['admin']),
     const parsed = CreateUserSchema.safeParse(req.body)
     if (!parsed.success) return res.status(400).json({ errors: parsed.error.flatten() })
     try {
-      return res.status(201).json(await userService.createUser(parsed.data, req.user!.uid))
+      return res.status(201).json(await userService.createUser(parsed.data, req.user!.uid, req.user!.role))
     } catch (err: unknown) {
       const e = err as Error & { code?: string }
       if (e.code === 'auth/email-already-exists')
         return res.status(409).json({ error: 'A user with this email already exists.' })
-      throw e
+      return answerHistoryFailure(res, e)
     }
   })
 
@@ -51,7 +61,11 @@ usersRouter.patch('/role', verifyAuth, requireRole(['admin']),
   async (req, res) => {
     const parsed = UpdateUserRoleSchema.safeParse(req.body)
     if (!parsed.success) return res.status(400).json({ errors: parsed.error.flatten() })
-    return res.json(await userService.updateUserRole(parsed.data.uid, parsed.data.role as UserRole, req.user!.uid, req.user!.superUser === true))
+    try {
+      return res.json(await userService.updateUserRole(parsed.data.uid, parsed.data.role as UserRole, req.user!.uid, req.user!.superUser === true, req.user!.role))
+    } catch (err: unknown) {
+      return answerHistoryFailure(res, err)
+    }
   })
 
 // PATCH /users/:uid/disable
@@ -60,7 +74,11 @@ usersRouter.patch('/:uid/disable', verifyAuth, requireRole(['admin']),
     // [Issue 7] Runtime-validate the flag — a TypeScript cast lets the string "false" through as truthy.
     const parsedBody = z.object({ disabled: z.boolean() }).strict().safeParse(req.body)
     if (!parsedBody.success) return res.status(400).json({ error: '"disabled" must be true or false.' })
-    await userService.toggleUserDisabled(String(req.params.uid), parsedBody.data.disabled, req.user!.uid, req.user!.superUser === true)
+    try {
+      await userService.toggleUserDisabled(String(req.params.uid), parsedBody.data.disabled, req.user!.uid, req.user!.superUser === true, req.user!.role)
+    } catch (err: unknown) {
+      return answerHistoryFailure(res, err)
+    }
     return res.json({ success: true })
   })
 
@@ -94,6 +112,10 @@ usersRouter.patch('/me/notification-prefs', verifyAuth,
 // an ability to "only your own account" grants nothing extra.
 usersRouter.post('/me/clear-password-change-flag', verifyAuth,
   async (req, res) => {
-    await userService.clearPasswordChangeRequirement(req.user!.uid)
+    try {
+      await userService.clearPasswordChangeRequirement(req.user!.uid, req.user!.role)
+    } catch (err: unknown) {
+      return answerHistoryFailure(res, err)
+    }
     return res.json({ ok: true })
   })

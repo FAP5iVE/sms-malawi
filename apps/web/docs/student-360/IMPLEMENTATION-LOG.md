@@ -471,5 +471,11 @@ details and keeps each type.
 
 ### Still open
 - The privacy notice still says "[School's full legal name]".
-- `main` moved to `f508f01` (finance P9-06) and was not merged in; only the endpoint inventory overlaps.
+- `main` moved to `f508f01` (finance P9-06) and was not merged in. Merging it conflicts in `prisma/schema.prisma` and
+  the endpoint inventory; the steps are in `../historical-continuity/MERGE-NOTES-student-360.md`.
 - Before release: press "Fix missing placements"; press Release End-of-Term for terms released before versions.
+
+### After merging HC-3 (`faf2537`)
+HC-3 was pushed to the branch while this was being finished. It was merged in and everything was run again: typecheck
+and `next build` pass, lint is unchanged, unit 4,690 pass with the same 21 failures, and the full integration suite has
+the same 25 failures as `9b92e7c` and no others. The `hills` results are unchanged.
