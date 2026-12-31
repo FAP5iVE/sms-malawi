@@ -456,3 +456,64 @@ With the suite running again: 3,816 tests pass and **23 fail in 10 files**. The 
 - Not run: the screens inside the running app, a real-database test of the two new reads, `next build`.
 - Review was a self-review.
 
+
+## 2026-12-31: HC-3 staff, user and asset history (HC-3.1 to HC-3.4)
+
+Built on `hc/3-change-history` from `feat/student-360` at `8935f85` (`main` was `485b606`). Before the merge back, `feat/student-360` moved to `9b92e7c` (SIS-6 and finance P9) and was merged into this branch.
+
+| Check | Result |
+|---|---|
+| HV-01 | Re-read `auditService`, `userManagementService`, `hrService`, `assetService` and the three screens. |
+| HV-06 | `auditService.log` takes a transaction client. `queryByEntity` is unchanged. |
+| HV-07 | HR fields are `jobTitle`, `department`, `contractExpiry` and `status`. An edit cannot change `role` or `status`. Writers of the listed asset fields: `assetService` and the approval of a fixed-asset disposal. |
+| HV-10 | The staff read path is `GET /hr/:id/history` (the HR API is mounted at `/hr`). The others are `GET /users/:uid/history` and `GET /assets/:id/history`. |
+| HV-12 | Users: admin. Staff: admin, HR, high_rank (who can open the record). Assets: `assets.viewRegister`. No key added. |
+| HV-15 | No migration. |
+| HV-16 | Three routes added. Endpoint inventory regenerated. |
+
+**Added**
+
+- `queryByEntityPage`, `services/history/entityHistoryService.ts`, `EntityHistoryList`.
+- History on each account in User management, a History tab on a staff record, a History tab on an asset.
+- Account changes, HR field changes and asset changes are recorded with the old and new value.
+- The change-password screen says when the new password was saved and only the last step failed.
+
+**Rulings**
+
+| # | Ruling | Why | Cost if wrong |
+|---|---|---|---|
+| R65 | Work on `hc/3-change-history`, merged into `feat/student-360` with `--no-ff` | As HC-1 and HC-2. `main` is not touched | None |
+| R66 | `list(subject, before)` has no `viewer` argument | The route gate is the only gate; nothing shown differs by viewer | A field that depends on the viewer needs a signature change |
+| R67 | `queryByEntityPage` also takes `actions`; the cursor is time and id | Filtering in the query avoids short pages | None |
+| R68 | An entry with no listed field changed is left out, except events that mean something alone | Empty lines are noise | An edit to another field is seen only in the audit log |
+| R69 | A retry after a failed history write records the event but not the old value. Nothing is reverted | Reverting a disable would reopen an account | One line without a "from" |
+| R70 | If `createUser` cannot record, nothing is deleted | No automatic deletion | An admin sends a password reset by hand |
+| R71 | `user.created` is also written when a staff member is added | That is the path "Add user → Staff" takes | None |
+| R72 | A student's login switching on exit or return is read from `student.auth_synced` | No edit to a Student 360 file | Renaming that action removes the lines |
+| R73 | User management History is a button on each row opening a dialog, not a tab | There is no page for one user | A small UI change |
+| R74 | `employmentType` is not listed | The plan's field list does not have it | A move to full time shows only as the contract end date cleared |
+| R75 | Automatic Active and On leave switches are not recorded | Leave records have their own trail | No "On leave" lines |
+| R76 | Role changes show in account history only | A staff profile's role never changes after creation | HR looks in the wrong place |
+| R77 | Allocate and return write a second audit entry on the asset | The custody entries had no old value and are read by assignment | Two audit log lines for each |
+| R78 | Approved fixed-asset disposals are read from the finance table (status only) | No finance file changed | Depends on finance keeping `APPROVED` and `LOST` |
+| R79 | An asset change and its audit entry are saved together or not at all | The same rule as staff | A fault in the audit table blocks asset edits |
+| R80 | The change-password page was edited, outside the HC folders | HC-3.2 added a new way for its last step to fail | A merge conflict if another lane edits it |
+
+**Deferred**
+
+- Creating a student or parent account writes no "Account created" line.
+- Assets created by procurement have no "Added to the register" line.
+- Allocations and returns made before this change are not in asset history. Custody history still shows them.
+- Two people editing one staff member or asset at the same moment can record a stale old value.
+- A hand-typed cursor with an impossible date answers 500, not 400.
+- `PATCH /hr/:id` returns the raw error text on a 500. This is older behaviour.
+
+**Verification (merged with `feat/student-360` `9b92e7c`)**
+
+- Unit: 4670 pass, 21 fail. The same 21 fail on the untouched branch.
+- `typecheck` clean; `lint` 2 errors and 4 warnings, unchanged. `next build` passes. `hills:contrast` passes. `hills:test` output matches the untouched branch.
+- `hills:ratchets` and `hills:inventory:check` fail as they do on the untouched branch. The inventory now also lists the new buttons, tabs and `EntityHistoryList`.
+- Trial merge with `main` `f508f01`: typecheck clean, the same 21 unit failures.
+- Local Postgres 16, before `feat/student-360` was merged in (no table HC-3 reads changed in that merge): all migrations applied; paging under concurrent inserts, rollback of HR and asset changes, and the two outside sources passed (5 tests, not committed).
+- Not run: the screens inside the running app, the Neon adapter.
+- Review was a self-review.
