@@ -10,10 +10,17 @@
  *   today's statement, so a statement as at today is the same statement. Read only: nothing is written.
  */
 import 'server-only'
+import { prisma } from '@/lib/prisma'
 import { add, round2, sub, sum, toNumber, ZERO, type MoneyLike } from '@/lib/money'
+import { FinancialError } from '@/server/lib/financialUnitOfWork'
+import { PAYMENT_METHOD_LABELS } from '@shared/constants/malawi'
+import { endOfSchoolDay } from '@shared/utils/assignment'
+import { getPdfBranding } from '@/server/services/pdfBranding'
 import {
-  buildStatementRows, type StatementCreditUse, type StatementPayment, type StatementRow,
+  buildStatementPdf, buildStatementRows,
+  type StatementCreditUse, type StatementData, type StatementPayment, type StatementRow,
 } from '@/server/services/studentStatementService'
+import { defaultPlacementReader, type PlacementReader } from './ports'
 
 export interface AsAtPayment extends StatementPayment {
   /** The part that became student credit; 0 on payments recorded before the new receivables rules. */
@@ -119,4 +126,64 @@ export function statementOn(
     invoiceNumber: invoice.invoiceNumber, status, dueDate: invoice.dueDate, createdAt: invoice.createdAt,
     broughtForward: toNumber(broughtForward), rows, closing,
   }
+}
+
+// ─── DATA ────────────────────────────────────────────────────────────────────
+
+/** The class the student was in that term; null leaves the line off the page. */
+async function classNameFor(reader: PlacementReader, studentId: string, academicYear: string, term: number): Promise<string | null> {
+  const placement = await reader.classForPeriod(studentId, academicYear, term)
+  if (!placement) return null
+  const found = await prisma.class.findUnique({ where: { id: placement.classId }, select: { name: true } })
+  return found?.name ?? null
+}
+
+/**
+ * The statement as at the end of `day` ("YYYY-MM-DD", school time). Credit not yet used and refunds are left off:
+ * what the records hold for them is today's position, which would read as the position on that day.
+ */
+export async function statementDataAsAt(
+  studentId: string, academicYear: string, term: number, day: string, reader: PlacementReader = defaultPlacementReader,
+): Promise<StatementData> {
+  const student = await prisma.student.findUnique({
+    where: { id: studentId }, select: { firstName: true, lastName: true, registrationNo: true },
+  })
+  if (!student) throw new FinancialError('NOT_FOUND', 404, 'That student does not exist.')
+
+  const invoices = await prisma.invoice.findMany({
+    where: { studentId, OR: [{ academicYear: { lt: academicYear } }, { academicYear, term: { lte: term } }] },
+    include: {
+      lineItems: { orderBy: { createdAt: 'asc' }, select: { feeName: true, amount: true, createdAt: true } },
+      payments: {
+        orderBy: { paidAt: 'asc' },
+        select: {
+          paidAt: true, paymentNumber: true, receiptNumber: true, method: true, amount: true, status: true, reversedAt: true,
+          creditAmount: true, studentCredits: { select: { originalAmount: true } },
+        },
+      },
+      creditApplications: { orderBy: { appliedAt: 'asc' }, select: { appliedAt: true, amount: true, reversedAt: true } },
+    },
+  })
+  const view = statementOn(
+    invoices.map((i) => ({ ...i, lines: i.lineItems, creditUses: i.creditApplications })),
+    academicYear, term, endOfSchoolDay(day),
+    (m) => (PAYMENT_METHOD_LABELS as Record<string, string>)[m] ?? m,
+  )
+  if (!view) throw new FinancialError('NOT_FOUND', 404, 'That term had not been invoiced for this student by that date.')
+
+  return {
+    studentName: `${student.firstName} ${student.lastName}`.trim(),
+    registrationNo: student.registrationNo ?? '',
+    academicYear, term, invoiceNumber: view.invoiceNumber, status: view.status, dueDate: view.dueDate,
+    broughtForward: view.broughtForward, rows: view.rows, closing: view.closing,
+    credit: 0, refunds: [], asAt: day, classLine: await classNameFor(reader, studentId, academicYear, term),
+  }
+}
+
+export async function generateStatementAsAt(
+  studentId: string, academicYear: string, term: number, day: string,
+): Promise<{ pdf: Buffer; filename: string }> {
+  const [b, data] = await Promise.all([getPdfBranding(), statementDataAsAt(studentId, academicYear, term, day)])
+  const name = `statement-${data.registrationNo || studentId}-${academicYear.replace(/[^0-9A-Za-z-]/g, '-')}-T${term}-as-at-${day}.pdf`
+  return { pdf: buildStatementPdf(b, data), filename: name }
 }
