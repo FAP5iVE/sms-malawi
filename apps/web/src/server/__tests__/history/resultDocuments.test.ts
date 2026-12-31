@@ -15,13 +15,18 @@ const h = vi.hoisted(async () => {
 
 /** PDF pages are compressed, so what a document says is read from the calls that write its text. */
 const written = vi.hoisted(() => [] as string[])
+const stamps = vi.hoisted(() => [] as unknown[])
 vi.mock('@/server/services/pdfBranding', async (original) => {
   const real = await original<typeof import('@/server/services/pdfBranding')>()
   const put: typeof real.put = (...args) => {
     written.push(String(args[1]))
     return real.put(...args)
   }
-  return { ...real, put }
+  const drawStamp: typeof real.drawStamp = (...args) => {
+    stamps.push(args[1])
+    return real.drawStamp(...args)
+  }
+  return { ...real, put, drawStamp }
 })
 vi.mock('@/lib/prisma', async () => ({ prisma: (await h).client }))
 vi.mock('@/server/services/announcementService', () => ({ createAnnouncement: async () => ({ id: 'a1' }) }))
@@ -66,6 +71,7 @@ function moveOn() {
 beforeEach(() => {
   db.reset()
   written.length = 0
+  stamps.length = 0
   invalidateGradeCache()
   seedSchool(db)
 })
@@ -129,7 +135,21 @@ describe('report card of a published term', () => {
 
     expect(data.provisional).toBe(true)
     moveOn()
-    expect((await card()).student.className).toBe('Form 4A')
+    // Live, so the class's new name shows; still the class the term was sat in, not the one held today (INT-5).
+    const after = await card()
+    expect(after.student.className).toBe('Form 3 Blue')
+    expect(after.classTeacher).toBe('Grace Mwale')
+  })
+
+  it('takes the class of an unpublished term from the placement history (INT-5)', async () => {
+    await partlyReleased()
+    moveOn()
+    db.insert('studentEnrollment', {
+      studentId: 's1', academicYear: YEAR, classId: 'c2', form: 4,
+      startDate: new Date('2025-09-01'), endDate: null, createdAt: new Date('2025-09-01'),
+    })
+
+    expect(await card()).toMatchObject({ classForm: 4, student: { className: 'Form 4A' } })
   })
 
   it('takes the Term 3 outcome from the year outcome, and prints none without one', async () => {
@@ -247,5 +267,16 @@ describe('provisional report card PDF', () => {
     await release()
     const published: Row = await reportCards.getReportCardData('s1', 1, YEAR) as unknown as Row
     expect(published.provisional).toBeUndefined()
+  })
+
+  it('carries no validation stamp until the results are released', async () => {
+    await partlyReleased()
+    reportCards.generateReportCardPDF(await reportCards.getReportCardData('s1', 1, YEAR))
+    expect(stamps).toEqual([])
+
+    db.rows('exam').find((e) => e.id === 'e-eng-c1-t1')!.status = 'RESULTS_APPROVED'
+    await release()
+    reportCards.generateReportCardPDF(await reportCards.getReportCardData('s1', 1, YEAR))
+    expect(stamps).toHaveLength(1)
   })
 })

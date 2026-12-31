@@ -15,8 +15,14 @@ describe('lane imports', () => {
     expect(crossImportViolations(productionFiles())).toEqual([])
   })
 
-  it('fail when an HC service imports a Student 360 module', () => {
+  it('let the placement port use the one module INT-5 gave it, and no other', () => {
     const path = `${svc}/history/ports.ts`
+    expect(found(path, `import { x } from '@/server/services/enrollmentService'\n`)).toEqual([])
+    expect(found(path, `import { x } from '@/server/services/lifecycleService'\n`)).toHaveLength(1)
+  })
+
+  it('fail when an HC service imports a Student 360 module', () => {
+    const path = `${svc}/history/retention.ts`
     expect(found(path, `import { x } from '@/server/services/enrollmentService'\n`)).toEqual([
       `${path}:1 HC file imports Student 360 module "@/server/services/enrollmentService"`,
     ])

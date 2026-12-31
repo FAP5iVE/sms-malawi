@@ -16,9 +16,10 @@ import { RoleGuard } from '@/components/shared/RoleGuard'
 import { ModuleSurface } from '@/components/shared/ModuleSurface'
 import { StatusText, type StatusTone } from '@/components/shared/StatusText'
 import { Button } from '@/components/ui/button'
+import { RecordLinks } from '@/components/monitoring/RecordLinks'
 import { Skeleton } from '@/components/ui/skeleton'
 import { useReconcilePlacements, useStudentIntegrityReport } from '@/hooks/useStudents'
-import type { ApiIntegrityCheck, ApiIntegritySample } from '@shared/types/api'
+import type { ApiIntegrityCheck } from '@shared/types/api'
 
 function statusOf(check: ApiIntegrityCheck): { tone: StatusTone; word: string } {
   if (check.unavailable) return { tone: 'warning', word: 'Not checked' }
@@ -26,10 +27,6 @@ function statusOf(check: ApiIntegrityCheck): { tone: StatusTone; word: string } 
   return check.severity === 'high'
     ? { tone: 'danger', word: 'High priority' }
     : { tone: 'warning', word: 'Needs review' }
-}
-
-function sampleHref(sample: ApiIntegritySample): string {
-  return sample.entity === 'student' ? `/students/${sample.id}` : `/applications/${sample.id}`
 }
 
 function CheckRow({ check }: { check: ApiIntegrityCheck }) {
@@ -62,15 +59,7 @@ function CheckRow({ check }: { check: ApiIntegrityCheck }) {
       </div>
       {open && check.count > 0 && (
         <div id={listId} className="app-tint mt-3 rounded-xl p-3">
-          <ul>
-            {check.samples.map((sample, index) => (
-              <li key={`${sample.entity}-${sample.id}-${index}`}>
-                <Link href={sampleHref(sample)} className="app-action flex min-h-11 items-center text-sm">
-                  {sample.label ?? (sample.entity === 'student' ? 'Open student' : 'Open application')}
-                </Link>
-              </li>
-            ))}
-          </ul>
+          <RecordLinks samples={check.samples} />
           {check.count > check.samples.length && (
             <p className="mt-2 text-sm text-muted">
               Showing the first {check.samples.length} of {check.count}. Fix these, then run the checks again.

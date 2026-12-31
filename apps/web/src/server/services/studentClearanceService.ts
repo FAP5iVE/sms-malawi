@@ -50,6 +50,17 @@ function activeScholarshipWhere(studentId: string, academicYear: string, now: Da
   }
 }
 
+/** Which of these students still owe fees, by the same rule the clearance uses (SIS-7.1 retention review). */
+export async function studentsOwingFees(studentIds: string[]): Promise<Set<string>> {
+  if (studentIds.length === 0) return new Set()
+  const rows = await prisma.invoice.findMany({
+    where:    { studentId: { in: studentIds }, status: { not: 'VOID' }, balance: { gt: 0 } },
+    select:   { studentId: true },
+    distinct: ['studentId'],
+  })
+  return new Set(rows.map((r) => r.studentId))
+}
+
 /** The scholarships counted as active above, named (SIS-6.3, the Accounts tab). */
 export async function listActiveScholarships(studentId: string, academicYear: string) {
   return prisma.scholarship.findMany({

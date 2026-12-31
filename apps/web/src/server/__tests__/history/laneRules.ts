@@ -97,6 +97,8 @@ const SHARED_FILES = new Set([
 export const SEAM_IDS = [
   'att-upsert', 'att-range', 'identity', 'reportcard', 'transcript', 'doc-serve', 'ui-versions', 'ui-att', 'ui-identity',
   'support-need', 'comment-seal', 'timeline',
+  // Integration tasks INT-3 and INT-6 (Part 7 §7): the two lists Student 360 reads from HC.
+  'integrity', 'retention',
 ] as const
 export type SeamId = (typeof SEAM_IDS)[number]
 
@@ -116,7 +118,9 @@ export const PLACED_SEAMS: readonly PlacedSeam[] = [
   { id: 'transcript', file: `${WEB}/server/services/transcriptService.ts` },
   { id: 'doc-serve', file: `${WEB}/server/services/reportCardService.ts` },
   { id: 'ui-versions', file: `${WEB}/components/exams/StudentResultsView.tsx` },
-  { id: 'ui-versions', file: `${WEB}/app/(auth)/students/[id]/page.tsx` },
+  { id: 'ui-versions', file: `${WEB}/components/students/record/AcademicsTab.tsx` }, // moved by INT-4
+  { id: 'integrity', file: `${WEB}/server/services/studentIntegrityService.ts` },
+  { id: 'retention', file: `${WEB}/server/services/retentionReportService.ts` },
 ]
 
 const SEAM_MARKER = /HC-SEAM:([a-z][a-z-]*)/g
@@ -168,6 +172,11 @@ function resolveImport(fromFile: string, specifier: string): string | null {
   return null
 }
 
+/** Imports the integration tasks wired on purpose (Part 7 §7): the file, and the one Student 360 module it may use. */
+const INTEGRATED_IMPORTS: Readonly<Record<string, string>> = {
+  [`${WEB}/server/services/history/ports.ts`]: 'enrollmentService', // INT-5
+}
+
 export function crossImportViolations(files: readonly SourceFile[]): string[] {
   const out: string[] = []
   for (const file of files) {
@@ -179,7 +188,7 @@ export function crossImportViolations(files: readonly SourceFile[]): string[] {
     for (const { specifier, line } of moduleSpecifiers(parse(file))) {
       const target = resolveImport(file.path, specifier)
       if (!target) continue
-      if (hc && SIS_MODULES.has(moduleName(target))) {
+      if (hc && SIS_MODULES.has(moduleName(target)) && INTEGRATED_IMPORTS[file.path] !== moduleName(target)) {
         out.push(`${file.path}:${line} HC file imports Student 360 module "${specifier}"`)
       } else if (guarded && isHcModule(target) && !lines[line - 1]!.includes('HC-SEAM:')) {
         out.push(`${file.path}:${line} imports HC module "${specifier}" without an HC-SEAM marker`)
@@ -241,6 +250,14 @@ export function unfilteredSupportNeedReads(files: readonly SourceFile[]): Suppor
  * stays empty: the counts must match exactly, and a new unfiltered reader fails.
  */
 export const PENDING_READERS: Readonly<Record<string, number>> = {}
+
+/**
+ * Readers that must see ended needs as well, on purpose. The retention review (SIS-7.1) counts every need that still
+ * holds written details; its second read is the `supportNeeds` column of an application, not this table.
+ */
+export const ALL_NEEDS_READERS: Readonly<Record<string, number>> = {
+  [`${WEB}/server/services/retentionReportService.ts`]: 2,
+}
 
 export function pendingReaderViolations(
   found: readonly SupportNeedRead[],

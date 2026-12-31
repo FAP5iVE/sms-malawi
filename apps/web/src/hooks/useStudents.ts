@@ -48,6 +48,7 @@ import type {
   ApiSupportNeed,
   ApiWelfareSummary,
   ApiIntegrityReport,
+  ApiRetentionReport,
   ApiStudentPlacement,
   ApiStudentUpdateResult,
 } from '@shared/types/api'
@@ -232,6 +233,14 @@ export function useStudentPhotoUrl(studentId: string, hasPhoto: boolean) {
 }
 
 // ─── DATA CHECKS (admin) ─────────────────────────────────────────────────────
+
+// [Student 360 SIS-7.1] What has passed its retention period (admin only, read-only).
+export function useRetentionReport() {
+  return useQuery({
+    queryKey: queryKeys.students.retention(),
+    queryFn: () => apiFetch<ApiRetentionReport>('/students/retention-report'),
+  })
+}
 
 export function useStudentIntegrityReport(enabled: boolean) {
   return useQuery({

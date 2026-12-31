@@ -13,7 +13,7 @@ import type { ReportCardData } from '@/components/shared/PrintableReportCard'
 import { isTermPublished } from '@/server/services/termPublication'
 import { FORM_NUMBERS, getManebExamType } from '@shared/constants/malawi'
 import type { SealedTermResult } from '@shared/schemas/history'
-import { defaultPlacementReader } from './ports'
+import { placementReader } from './ports'
 import { sealedContentFor } from './publishedResults'
 
 type SealedCardFields = Pick<ReportCardData,
@@ -95,13 +95,22 @@ export async function publishedReportCard(
 
 export interface SatClass { name: string; form: number; teacherId: string | null }
 
+/** The class the student was in for that term, from the placement history (INT-5). Null when nothing records it. */
+export async function classSatIn(studentId: string, academicYear: string, term: number): Promise<SatClass | null> {
+  const placement = await placementReader.classForPeriod(studentId, academicYear, term)
+  if (!placement) return null
+  return prisma.class.findUnique({
+    where: { id: placement.classId }, select: { name: true, form: true, teacherId: true },
+  })
+}
+
 /**
  * The class a MANEB candidate sat the exam in, or null when the term is not a MANEB term for them. Where no class was
  * recorded for that year, the MANEB record still says which exam, so which form, it was.
  */
 export async function manebSitting(studentId: string, academicYear: string, term: number): Promise<SatClass | null> {
   if (term !== 3) return null
-  const placement = await defaultPlacementReader.classForPeriod(studentId, academicYear, term)
+  const placement = await placementReader.classForPeriod(studentId, academicYear, term)
   if (placement) {
     if (!getManebExamType(placement.form, 3)) return null
     const klass = await prisma.class.findUnique({

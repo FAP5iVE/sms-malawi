@@ -1,0 +1,100 @@
+# Runbook: retention (redact, anonymise, delete)
+
+Student 360 SIS-7.3, policy D-22. **Nothing is removed automatically.** A person runs these steps, from what the
+Retention review page (`/monitoring/retention`) lists. The periods are the ones in the privacy notice, section 10;
+if one changes, change the other, the report service and `retention-redact.sql` together.
+
+## When the first run is due
+
+| Rule | First date anything can be due |
+|---|---|
+| Refused applications | the first decision to refuse, plus 12 months |
+| Support needs, welfare, cases, guardian details, portal logins | the first leaving or graduation date, plus 2 years |
+
+Find those two dates (read-only):
+
+```sql
+SELECT min(COALESCE("reviewedAt", "updatedAt")) + interval '12 months' AS first_application_due
+FROM "applications" WHERE "status" = 'DENIED';
+
+SELECT min(d) + interval '2 years' AS first_leaver_due FROM (
+  SELECT "exitDate" AS d FROM "students" WHERE "status" = 'ARCHIVED'
+  UNION ALL
+  SELECT e."endDate" FROM "student_enrollments" e WHERE e."endReason" = 'GRADUATED'
+  UNION ALL
+  SELECT y."createdAt" FROM "student_year_outcomes" y WHERE y."outcome" = 'GRADUATED'
+) left_dates;
+```
+
+Then open the Retention review once a year, at the start of the academic year.
+
+## Before
+
+1. Open `/monitoring/retention` and save what it lists (counts per rule).
+2. Settle anything marked **decide**:
+   - an application never decided: decide it in Applications, or leave it. Refusing it starts its 12 months today.
+   - a student with no leaving date: correct the record (Data checks lists them too).
+3. Have the head of school approve the counts, in writing.
+4. Take a backup (`docs/finance-hardening/runbooks/backup-and-freeze.md`, backup steps) and run the whole procedure
+   on a Neon branch of production first.
+
+## 1. Redact and anonymise (database)
+
+`retention-redact.sql` opens a transaction and does not commit.
+
+```bash
+psql "$DIRECT_URL" -v ON_ERROR_STOP=1
+\i apps/web/docs/student-360/runbooks/retention-redact.sql
+```
+
+Check each `UPDATE n` against what the review listed, then type `COMMIT;` (or `ROLLBACK;` to change nothing).
+Open the review again: everything except portal logins, held guardian details and undecided applications should
+show nothing due.
+
+What stays, on purpose: the student's identity, class history, results, outcomes and transcripts; that a support
+need or case existed, with its type, dates and outcome; all finance records and audit entries.
+
+## 2. Portal logins of students who left without graduating
+
+1. List them:
+
+   ```sql
+   SELECT "registrationNo", "firebaseUid" FROM "students"
+   WHERE "status" = 'ARCHIVED' AND "firebaseUid" IS NOT NULL AND "exitDate" <= now() - interval '2 years';
+   ```
+
+2. Delete each account in the Firebase console (Authentication, search by UID). Do not delete a graduate's account.
+3. Only for the accounts you deleted:
+
+   ```sql
+   UPDATE "students" SET "firebaseUid" = NULL WHERE "firebaseUid" IN ('<uid>', '<uid>');
+   ```
+
+## 3. Parent portal accounts (manual check)
+
+The review does not count parent portal accounts, because one account can cover several children. This lists the
+accounts whose every child left or graduated more than 2 years ago; for each, remove it through User Management
+unless fees are owing or the parent still needs it.
+
+```sql
+SELECT p."id", p."fullName" FROM "guardian_profiles" p
+WHERE EXISTS (SELECT 1 FROM "guardian_links" l WHERE l."profileId" = p."id")
+  AND NOT EXISTS (
+    SELECT 1 FROM "guardian_links" l
+    JOIN "students" s ON s."id" = l."studentId"
+    LEFT JOIN "student_enrollments" e ON e."studentId" = s."id" AND e."endReason" = 'GRADUATED'
+    WHERE l."profileId" = p."id" AND (
+      s."status" NOT IN ('ARCHIVED', 'GRADUATED')
+      OR COALESCE(s."exitDate", e."endDate", now()) > now() - interval '2 years'));
+```
+
+## 4. After
+
+Record the date, who ran it, the counts and who approved it, and keep that with the school's records.
+
+## Not covered
+
+- The "Redacted" title, note or name is what marks a record as cleared. Do not type that word into these fields for
+  any other reason.
+- Audit entries can hold old values inside their details. They follow the finance and audit rule and are not edited.
+- Backups keep the old values until they expire under the backup schedule.

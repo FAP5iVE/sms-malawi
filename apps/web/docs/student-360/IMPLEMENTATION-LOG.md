@@ -417,3 +417,59 @@ No separate reviewer: the owner asked for the author to check the work.
   drifted and was not rewritten.
 - Not run: any screen in a browser (including print and a 375px layout), `hills:contrast`, anything against Neon,
   Firebase or production.
+
+## SIS-7 and the joining work (31 December 2026)
+
+| Task | What was built |
+|---|---|
+| 7.1 | `retentionReportService.ts`, `GET /students/retention-report` (admin), the Retention review page at `/monitoring/retention` and its link on Monitoring. |
+| 7.2 | Privacy notice section 10, with the approved wording (Part 5, Appendix A). |
+| 7.3 | `runbooks/retention.md` and `runbooks/retention-redact.sql`. The SQL does not commit by itself. |
+| INT-3, 4, 5, 6 | HC data checks IC-15 to IC-18; result versions and issued documents on the Academics tab; report cards read the class from the placement history; HC rows in the retention review. |
+| INT-7 | Checked: no reader of support needs is waiting. |
+| INT-8 | `studentStory.itest.ts`: one student from application to leaving, through the real services. |
+
+### Fixed because the story test showed it
+- The Story told each published result twice (a "results" line and a "version 1" line). A viewer who is shown the
+  versions now gets only those, with the year, average and pass in the line. Others keep the "results" line.
+- Admission wrote its own date and name over the approval's. It now keeps them. For records admitted before this,
+  the Story leaves the "Application approved" line out rather than show the wrong date.
+
+### Owner decisions (30 December 2026)
+- Graduation starts the 2-year retention clock.
+- Refused applications count as due after 12 months. Applications never decided and untouched for 12 months are
+  listed separately, to be decided first.
+- "Special need recorded" names the type of need.
+- A report card that is not released carries no validation stamp. A card with no results on it has none either.
+
+### Choices made where the plan was silent (owner may change them)
+- A closed case keeps its outcome text. Exit notes are treated as welfare free text and removed.
+- Unpaid library fines do not hold guardian details; unpaid fee invoices do.
+- Parent portal accounts are not counted by the review; the runbook has a manual check.
+- An unpublished past-term card takes class, class teacher and next class from the placement history.
+- IC-11 has no separate "Run logins check" button.
+
+### Manifest tests added
+Component tests for the `/cases` page and case drawer (Part 6 asks for them and SIS-5 had none), the retention
+review, the privacy periods, the Academics history blocks and the card preview stamp.
+
+### Review
+No separate reviewer and no agents: the owner asked for the author to check the work. The self-review changed one
+thing: the redaction SQL cleared the whole support-need list on an application; it now removes only the written
+details and keeps each type.
+
+### Verification
+- `tsc --noEmit` and `next build` (without migrations) pass. Lint: the same 2 errors and 4 warnings as `9b92e7c`.
+- Unit: 4,628 pass, 21 fail; the 21 are the same tests that fail on `9b92e7c`.
+- Integration, local Postgres 16 with a stand-in driver adapter (the Prisma engine cannot be downloaded here): the
+  student files pass (132 tests). In the full suite, finance and library tests fail on `9b92e7c` too (25 there,
+  26 here; the extra one, in `accountTransfers.itest.ts`, fails on some runs on both). 112 tests are skipped in both.
+  Run the suite on Neon before release.
+- `hills:test`, `hills:ratchets` and `hills:inventory:check` fail as they did on `9b92e7c`; `hills:contrast` passes.
+  One more "internal word" hit (44 to 45, limit 56) is the approved privacy wording.
+- Not run: any screen in a browser, anything against Neon, Firebase or production.
+
+### Still open
+- The privacy notice still says "[School's full legal name]".
+- `main` moved to `f508f01` (finance P9-06) and was not merged in; only the endpoint inventory overlaps.
+- Before release: press "Fix missing placements"; press Release End-of-Term for terms released before versions.

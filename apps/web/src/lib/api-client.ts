@@ -373,6 +373,7 @@ export const queryKeys = {
     detail: (id: string, period?: { academicYear?: string; term?: number }) =>
       (period ? ['students', 'detail', id, period] : ['students', 'detail', id]) as readonly unknown[],
     integrity: () => ['students', 'integrity'] as const,
+    retention: () => ['students', 'retention'] as const,
     /** SIS-2 — the placement ledger of one student. */
     placements: (id: string) => ['students', id, 'placements'] as const,
     /** SIS-6 — the story, newest first, one cache entry per chapter filter. */

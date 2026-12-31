@@ -20,6 +20,7 @@ import {
   ADMISSION_TYPE_LABELS, EXIT_REASON_LABELS,
 } from '@shared/constants/malawi/demographics'
 import { PAYMENT_METHOD_LABELS } from '@shared/constants/malawi/finance'
+import { SUPPORT_NEED_LABELS } from '@shared/constants/malawi/demographics'
 import { CASE_DOMAIN_LABELS } from '@shared/constants/studentCases'
 import { ABSENCE_STREAK_DAYS, TIMELINE_CHAPTERS, type TimelineChapter, type TimelineQuery } from '@shared/schemas/studentTimeline'
 import type { Permission } from '@shared/types/permissions'
@@ -104,7 +105,9 @@ const admission = wholeRecord('admission', async ({ db, studentId }) => {
       id: `applications:${a.id}:applied`, at: a.createdAt, chapter: 'admission', type: 'applied',
       title: `Applied for Form ${a.applyingForForm}`,
     })
-    if (a.reviewedAt && a.status !== 'PENDING' && a.status !== 'DENIED') {
+    // Admissions recorded before INT-8 wrote their own date over the approval's: that date is not told as an approval.
+    const overwritten = !!a.reviewedAt && !!student && Math.abs(a.reviewedAt.getTime() - student.createdAt.getTime()) < 60_000
+    if (a.reviewedAt && !overwritten && a.status !== 'PENDING' && a.status !== 'DENIED') {
       events.push({
         id: `applications:${a.id}:approved`, at: a.reviewedAt, chapter: 'admission', type: 'approved',
         title: 'Application approved', actorUid: a.reviewedByUid,
@@ -175,15 +178,30 @@ const journey = wholeRecord('journey', async ({ db, studentId }) => {
 
 // ─── 3 Academics ────────────────────────────────────────────────────────────
 
-const academics = wholeRecord('academics', async ({ db, studentId }) => {
-  const [results, registrations] = await Promise.all([
+/**
+ * The publications the version history already tells (INT-8: each moment once). Only for a viewer who is shown the
+ * versions; everyone else who sees the chapter keeps the plain "results" event.
+ */
+async function publicationsToldAsVersions({ db, studentId, viewer }: SourceContext): Promise<Set<string>> {
+  if (!may(viewer, 'report.viewAnyStudentPerformance')) return new Set()
+  const versions = await db.termResultRevision.findMany({
+    where: { studentId }, select: { termResultId: true, releasedAt: true },
+  })
+  return new Set(versions.map((v) => `${v.termResultId}:${v.releasedAt.getTime()}`))
+}
+
+const academics = wholeRecord('academics', async (context) => {
+  const { db, studentId } = context
+  const [results, told, registrations] = await Promise.all([
     publishedResults(studentId),
+    publicationsToldAsVersions(context),
     db.manebRegistration.findMany({
       where:  { studentId },
       select: { id: true, examType: true, academicYear: true, createdAt: true, withdrawnAt: true, createdById: true },
     }),
   ])
-  const events: Draft[] = results.map((r) => ({
+  const untold = results.filter((r) => !told.has(`${r.id}:${(r.releasedAt ?? r.createdAt).getTime()}`))
+  const events: Draft[] = untold.map((r) => ({
     id: `termResults:${r.id}:published`, at: r.releasedAt ?? r.createdAt, chapter: 'academics', type: 'results',
     title: `Term ${r.term} ${r.academicYear} results`,
     summary: [
@@ -339,7 +357,7 @@ const care = wholeRecord('care', async ({ db, studentId, viewer }) => {
     }),
     // Ended needs stay in on purpose (endedAt is read, not filtered): this is history, not the list of what is needed now.
     seesWelfare
-      ? db.studentSupportNeed.findMany({ where: { studentId }, select: { id: true, createdAt: true, recordedByUid: true, endedAt: true } })
+      ? db.studentSupportNeed.findMany({ where: { studentId }, select: { id: true, type: true, createdAt: true, recordedByUid: true, endedAt: true } })
       : [],
     seesWelfare
       ? db.student.findUnique({ where: { id: studentId }, select: { isVulnerable: true, vulnerabilityReviewedAt: true } })
@@ -358,7 +376,7 @@ const care = wholeRecord('care', async ({ db, studentId, viewer }) => {
     }
   }
   for (const n of needs) {
-    add({ id: `supportNeeds:${n.id}:recorded`, at: n.createdAt, type: 'need', title: 'Special need recorded', actorUid: n.recordedByUid, welfare: true })
+    add({ id: `supportNeeds:${n.id}:recorded`, at: n.createdAt, type: 'need', title: `Special need recorded: ${SUPPORT_NEED_LABELS[n.type]}`, actorUid: n.recordedByUid, welfare: true })
   }
   if (student?.isVulnerable && student.vulnerabilityReviewedAt) {
     add({ id: `welfareFlag:${studentId}:reviewed`, at: student.vulnerabilityReviewedAt, type: 'flag', title: 'Welfare follow-up flag reviewed', welfare: true })

@@ -1530,7 +1530,7 @@ type ApplicationRow = NonNullable<Awaited<ReturnType<typeof prisma.application.f
 async function claimApplication(tx: Prisma.TransactionClient, applicationId: string, actorUid: string): Promise<void> {
   const claimed = await tx.application.updateMany({
     where: { id: applicationId, status: { in: [...ADMISSIBLE_STATUSES] }, convertedStudentId: null },
-    data:  { status: 'ADMITTED', reviewedByUid: actorUid, reviewedAt: new Date() },
+    data:  { status: 'ADMITTED' },
   })
   if (claimed.count !== 1) {
     throw Object.assign(
@@ -1538,6 +1538,11 @@ async function claimApplication(tx: Prisma.TransactionClient, applicationId: str
       { status: 409 },
     )
   }
+  // The approval keeps its own date and name (the Story tab tells them). Only an application without one gets these.
+  await tx.application.updateMany({
+    where: { id: applicationId, reviewedAt: null },
+    data:  { reviewedByUid: actorUid, reviewedAt: new Date() },
+  })
 }
 
 async function provisionForAdmission(app: ApplicationRow, email: string | null) {

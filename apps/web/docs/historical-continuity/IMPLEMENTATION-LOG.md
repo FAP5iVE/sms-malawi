@@ -456,3 +456,20 @@ With the suite running again: 3,816 tests pass and **23 fail in 10 files**. The 
 - Not run: the screens inside the running app, a real-database test of the two new reads, `next build`.
 - Review was a self-review.
 
+
+## 2026-12-31: integration tasks INT-3 to INT-8 (on `feat/student-360`)
+
+| Task | State |
+|---|---|
+| INT-3 | Done. Data checks runs IC-15 to IC-18. |
+| INT-4 | Done except the as-at statement picker, which is part of HC-4. `ResultVersionHistory` moved from the profile's Overview to the Academics tab (seam `ui-versions`), with the issued documents. |
+| INT-5 | Done. `placementReader` asks the placement history first. `ports.ts` may import `enrollmentService`; the lane test allows that one import. |
+| INT-6 | Done. The retention review passes the due ids to the HC contribution. |
+| INT-7 | Verified: `PENDING_READERS` is empty. |
+| INT-8 | Done: `studentStory.itest.ts`. |
+
+**Changed in HC files:** the "results published" timeline line now carries year, average and pass, because it replaces
+Student 360's line for viewers who see versions. Admin, head and finance hold the key; the academics chapter is still
+what shows it.
+
+Not touched: HC-3 (on `hc/3-change-history`) and HC-4. Verification is in the Student 360 log. Self-review only.

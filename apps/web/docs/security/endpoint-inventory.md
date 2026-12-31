@@ -8,9 +8,9 @@ Every server entry point, extracted from source by `test/security/endpointInvent
 
 | Measure | Count |
 |---|---:|
-| Express endpoints (mounted under `/api`) | 906 |
+| Express endpoints (mounted under `/api`) | 907 |
 | — mutations (non-GET) | 443 |
-| — with a role/permission gate | 816 (412 mutations) |
+| — with a role/permission gate | 817 (412 mutations) |
 | — signed-in only, with a declared policy | 65 |
 | — public (no identity) | 25 |
 | — declared `cron-or-admin` | 1 |
@@ -1442,6 +1442,7 @@ Columns: **Client IDs** = path params plus `body` / `query` when the handler rea
 | ● | POST | `/api/students/integrity-report/reconcile` | `requirePermission(student.edit)` + `requireRole([admin])` |  | — |
 |  | GET | `/api/students/me` | `requirePermission(student.viewOwn)` |  | — |
 | ● | PATCH | `/api/students/me/registration` | `requirePermission(student.viewOwn)` |  | body |
+|  | GET | `/api/students/retention-report` | `requirePermission(student.view)` + `requireRole([admin])` |  | — |
 |  | GET | `/api/students/risk-summary` | `requirePermission(student.viewRiskStatus)` + `requireRole([admin, high_rank])` |  | — |
 |  | GET | `/api/students/welfare-summary` | `requirePermission(student.viewWelfare)` |  | — |
 

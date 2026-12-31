@@ -135,7 +135,8 @@ describe('retention', () => {
     } as never)
 
     expect(rows).toContainEqual({
-      table: 'student_identity_revisions', rule: 'with guardian contact cards: values removed 2 years after exit',
+      table: 'student_identity_revisions',
+      rule: 'with guardian contact cards: values removed 2 years after exit or graduation',
       eligibleCount: 0, totalCount: 3,
     })
   })

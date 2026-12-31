@@ -216,10 +216,10 @@ describe.skipIf(!integrationEnabled)('Student 360 story and sections over a real
       'Applied for Form 1', 'Application approved', 'Admitted', 'Placed in Form 1 A', 'Term 1 2025/2026 results',
       'Absent 6 school days in a row', 'Term 1 2025/2026 attendance', 'Invoice INV-S6-1 issued',
       'Book overdue: Things Fall Apart', 'Academic case opened', 'Welfare case opened', 'Welfare follow-up flag reviewed',
-      'Special need recorded',
+      'Special need recorded: Low vision',
     ]))
-    // An entry says that a need was recorded, never which one.
-    expect(JSON.stringify(res.body)).not.toContain('Low vision')
+    // An entry names the kind of need (owner decision, 30 Dec 2026), never what is written about it.
+    expect(JSON.stringify(res.body)).not.toContain('SECRET-NEED')
     expect(titles).not.toContain('Term 2 2025/2026 results')
     expect(res.body.nextCursor).toBeNull()
   })
@@ -263,6 +263,18 @@ describe.skipIf(!integrationEnabled)('Student 360 story and sections over a real
     const refused = await story('academic', 'chapters=accounts')
     expect(refused.status).toBe(200)
     expect(refused.body.events).toEqual([])
+  })
+
+  it('tells no approval date where an older admission wrote its own over it', async () => {
+    const application = await db.prisma.application.findFirstOrThrow({ where: { convertedStudentId: id } })
+    await db.prisma.application.update({ where: { id: application.id }, data: { reviewedAt: at('2025-09-01') } })
+    try {
+      const titles = ((await story('admin')).body.events as Body[]).map((e) => e.title)
+      expect(titles).toContain('Admitted')
+      expect(titles).not.toContain('Application approved')
+    } finally {
+      await db.prisma.application.update({ where: { id: application.id }, data: { reviewedAt: application.reviewedAt } })
+    }
   })
 
   it('refuses a cursor that is not a date, and an unknown student', async () => {
