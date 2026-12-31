@@ -93,3 +93,47 @@ export interface GoLiveStatus {
   /** Both signatures are in force and nothing blocks. */
   live: boolean
 }
+
+// ─── CORRECTIONS  [P9-07] ────────────────────────────────
+export const CORRECTION_KIND_LABELS = {
+  EXPENSE_REVERSAL: 'Expense reversal',
+  VOUCHER_REVERSAL: 'Payment voucher reversal',
+  MANUAL_JOURNAL: 'Manual journal',
+  JOURNAL_REVERSAL: 'Journal reversal',
+} as const
+export type CorrectionKind = keyof typeof CORRECTION_KIND_LABELS
+export type CorrectionStatus = 'REQUESTED' | 'APPROVED' | 'REJECTED' | 'CANCELLED'
+
+export interface CorrectionLineView {
+  accountCode: string
+  accountName: string
+  debit: number
+  credit: number
+  memo: string | null
+}
+
+export interface CorrectionView {
+  id: string
+  kind: CorrectionKind
+  status: CorrectionStatus
+  title: string
+  amount: number
+  reason: string
+  requestedByUid: string
+  requestedByName: string | null
+  requestedAt: string
+  decidedByName: string | null
+  decidedAt: string | null
+  decisionNotes: string | null
+  /** Manual journals only. */
+  entryDate: string | null
+  lines: CorrectionLineView[]
+  /** An approved manual journal that has no reversal open or done. */
+  canRequestReversal: boolean
+}
+
+export interface JournalAccountChoice {
+  code: string
+  name: string
+  type: string
+}

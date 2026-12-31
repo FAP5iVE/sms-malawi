@@ -326,14 +326,16 @@ export async function approveExpensePayment(
       'SoD-04', await resolvePerson(tx, actorUid), await resolvePerson(tx, payment.preparedByUid),
       'You prepared this payment, so another approver must approve it.',
     )
+    // [P9-07] Claim first, so a second approval stops before it books anything. The status moves only together with the
+    // register row, because the database refuses a RECORDED voucher without one (expense_payments_recorded_has_register).
     const claim = await tx.expensePayment.updateMany({
-      where: { id: paymentId, status: 'PENDING_APPROVAL' },
-      data: { status: 'RECORDED', approvedByUid: actorUid, approvedAt: new Date() },
+      where: { id: paymentId, status: 'PENDING_APPROVAL', approvedByUid: null },
+      data: { approvedByUid: actorUid, approvedAt: new Date() },
     })
     if (claim.count !== 1) throw new FinancialError('STATE_CONFLICT', 409, 'This voucher has already been decided.')
     const registerId = await bookVoucher(tx, payment, expense, { uid: actorUid, role: actorRole }, actorUid, options.idempotency)
+    const saved = await tx.expensePayment.update({ where: { id: paymentId }, data: { status: 'RECORDED', financialTransactionId: registerId } })
     await claimTotals(tx, expense, { heldDelta: payment.amount.negated(), paidDelta: payment.amount })
-    const saved = await tx.expensePayment.update({ where: { id: paymentId }, data: { financialTransactionId: registerId } })
     await auditService.recordFinancial(tx, {
       action: 'finance.expense_payment_approved', entityType: 'ExpensePayment', entityId: paymentId, actorUid, actorRole,
       financialTransactionId: registerId,

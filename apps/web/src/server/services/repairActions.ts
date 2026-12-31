@@ -168,7 +168,7 @@ const OPPOSITE: Record<FinancialDirection, FinancialDirection> = { IN: 'OUT', OU
 /** Approved expenses that were never given an allocation row still count towards the line they name. */
 async function spentOn(tx: FinancialTx, budgetId: string): Promise<string> {
   const [allocated, unallocated] = await Promise.all([
-    tx.expenseBudgetAllocation.findMany({ where: { budgetId }, select: { amount: true } }),
+    tx.expenseBudgetAllocation.findMany({ where: { budgetId, expense: { status: { not: 'REVERSED' } } }, select: { amount: true } }),
     tx.expense.findMany({ where: { budgetId, status: 'APPROVED', budgetAllocations: { none: {} } }, select: { amount: true } }),
   ])
   return add(sum(allocated.map((a) => a.amount)), sum(unallocated.map((e) => e.amount))).toFixed(2)

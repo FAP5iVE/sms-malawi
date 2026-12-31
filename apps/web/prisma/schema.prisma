@@ -948,7 +948,8 @@ enum ExpenseCategory {
 enum ExpenseStatus  { 
   PENDING  
   APPROVED  
-  REJECTED 
+  REJECTED
+  REVERSED // [P9-07]
   }
 
 // ─── PAYROLL ─────────────────────────────────────────────
@@ -1646,6 +1647,7 @@ enum FinancialSourceType {
   STOCK_MOVEMENT // [P8-06]
   HISTORICAL_REPAIR // [P9-03] an entry posted by a repair batch; the source id is the repair item
   ACCRUAL_CUTOVER   // [P9-04] an opening transition entry (PR-33); the source id is the repair item
+  MANUAL_JOURNAL // [P9-07]
 }
 
 enum PartyType {
@@ -5873,4 +5875,26 @@ model GoLiveSignoff {
   withdrawnReason String?
 
   @@map("golive_signoffs")
+}
+
+// [P9-07] A correction of the books asked for by one person and decided by another (migration 20270116000000).
+// The partial unique index, the checks and the guard trigger live in the migration.
+model FinanceCorrection {
+  id             String    @id @default(cuid())
+  kind           String
+  status         String    @default("REQUESTED")
+  targetId       String?
+  title          String
+  amount         Decimal   @db.Decimal(14, 2)
+  payload        Json?
+  reason         String
+  requestedByUid String
+  requestedAt    DateTime  @default(now())
+  decidedByUid   String?
+  decidedAt      DateTime?
+  decisionNotes  String?
+  transactionId  String?
+
+  @@index([status, requestedAt])
+  @@map("finance_corrections")
 }

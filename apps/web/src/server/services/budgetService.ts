@@ -293,7 +293,7 @@ export async function budgetPosition(
     }),
     db.expenseBudgetAllocation.groupBy({
       by: ['budgetId'],
-      where: { budgetId: { in: ids } },
+      where: { budgetId: { in: ids }, expense: { status: { not: 'REVERSED' } } }, // [P9-07]
       _sum: { amount: true },
     }),
   ])

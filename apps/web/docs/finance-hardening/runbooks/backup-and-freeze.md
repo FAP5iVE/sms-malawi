@@ -307,6 +307,11 @@ Branch the database first. The migration swaps one unique constraint for a parti
 scholarship rows, validates constraints and re-creates four foreign keys (brief table locks). It is one transaction and
 safe to run twice. The previous app version keeps working against it, so rolling the app back needs no database change.
 
+### 2n. P9-07 corrections (`20270116000000_p9_07_corrections`)
+Branch the database first. The migration only adds: one table and two enum values. It is safe to run twice. The
+previous app version keeps working until a correction is approved; after that it cannot read the reversed expense or the
+journal's register row, so do not roll the app back past this release. Fix forward.
+
 ## 3. Rolling a migration back
 
 Because migrations are additive, the first response to a problem is **to switch the module's flag off**
