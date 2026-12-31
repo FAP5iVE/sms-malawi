@@ -34,6 +34,7 @@ vi.mock('@/hooks/usePermissions', () => ({
   }),
 }))
 vi.mock('@/store/authStore', () => ({ useAuthStore: () => h.auth }))
+vi.mock('@/hooks/useCorrections', () => ({ useRequestReversal: h.idle }))
 
 import { ExpensesTab } from '../ExpensesTab'
 

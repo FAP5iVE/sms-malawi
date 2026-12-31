@@ -65,6 +65,7 @@ import { CreditsRefundsTab }     from '@/components/finances/CreditsRefundsTab' 
 import { SponsorsTab }           from '@/components/finances/SponsorsTab' // [P3]
 import { ForecastPanel }         from '@/components/finances/ForecastPanel'
 import { AccountingLedgerTab }   from '@/components/finances/AccountingLedgerTab'
+import { CorrectionsPanel }      from '@/components/finances/CorrectionsPanel' // [P9-07]
 import { DebtsLoansTab }         from '@/components/finances/DebtsLoansTab'
 import { ProcurementWorkspace, PROCUREMENT_TABS } from '@/components/finances/ProcurementWorkspace'
 import { SupplierInvoicesTab }   from '@/components/finances/SupplierInvoicesTab'
@@ -80,6 +81,7 @@ import { Banknote, TrendingDown, TrendingUp, PieChart, TriangleAlert } from 'luc
 import { ModuleTabs }            from '@/components/shared/ModuleTabs'
 
 type Tab =
+  | 'corrections'
   | 'invoices'
   | 'expenses'
   | 'payroll'
@@ -129,6 +131,7 @@ const TAB_IDS: readonly Tab[] = [
   'repair', // [P9-01]
   'fixedAssets', // [P8-05]
   'stockValue', // [P8-06]
+  'corrections', // [P9-07]
 ]
 
 type GroupId =
@@ -288,6 +291,7 @@ function FinancesContent() {
     {
       id: 'accounting', label: 'Accounting', leaves: [
         { id: 'ledger',  label: 'Ledger',  show: shows('ledger.view', wasFinance) },
+        { id: 'corrections', label: 'Corrections', show: shows('correction.view', wasFinanceOrHighRank) }, // [P9-07]
         { id: 'reports', label: 'Reports', show: shows('financeReport.view', wasFinance) },
         { id: 'control', label: 'Control centre', show: shows('controlCentre.view', wasFinanceOrHighRank) }, // [P8-04]
         { id: 'fixedAssets', label: 'Fixed assets', show: shows('fixedAsset.view', wasFinanceOrHighRank) }, // [P8-05]
@@ -481,6 +485,7 @@ function FinancesContent() {
       {currentLeaf === 'forecast'     && <ForecastPanel key={`${YEAR}-${TERM}`} />}
       {currentLeaf === 'debts'        && <DebtsLoansTab />}
       {currentLeaf === 'ledger'       && <AccountingLedgerTab key={`${YEAR}-${TERM}`} />}
+      {currentLeaf === 'corrections'  && <CorrectionsPanel />}
       {currentLeaf === 'reports'      && <ReportsExportPanel academicYear={YEAR} term={TERM} />}
       {currentLeaf === 'control'      && <ControlCentreTab />} {/* [P8-04] */}
       {currentLeaf === 'repair'       && <RepairConsoleTab />} {/* [P9-01] */}

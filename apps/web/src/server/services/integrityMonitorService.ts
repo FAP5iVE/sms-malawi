@@ -300,7 +300,8 @@ export const INTEGRITY_RULES: readonly IntegrityRule[] = [
     description: 'Budget spent does not equal the sum of the expense allocations charged to the line',
     query: () => Prisma.sql`
       WITH alloc AS (
-        SELECT "budgetId", SUM("amount") AS "total" FROM "expense_budget_allocations" GROUP BY "budgetId"
+        SELECT al."budgetId", SUM(al."amount") AS "total" FROM "expense_budget_allocations" al
+          JOIN "expenses" x ON x."id" = al."expenseId" WHERE x."status"::text <> 'REVERSED' GROUP BY al."budgetId"
       )
       SELECT b."id" AS "sourceId",
              jsonb_build_object('department', b."department", 'category', b."category", 'academicYear', b."academicYear",

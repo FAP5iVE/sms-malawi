@@ -109,3 +109,21 @@ browser.
 
 **Not done here:** UAT and the sign-offs (people), the accrual cutover (Finance prepares, High Rank approves),
 registering payment accounts.
+
+## P9-07: reversals and manual journals (2026-12-31)
+
+Branch `finance-hardening/p9-07-corrections`.
+
+- Migration `20270116000000_p9_07_corrections`: `finance_corrections` with its guards, expense status `REVERSED`,
+  register source `MANUAL_JOURNAL`.
+- Service, nine routes, Approvals Hub adapter, Finances tab "Corrections", "Ask to reverse" on approved expenses and
+  booked payments.
+- Budget totals and INV-05 leave out reversed expenses.
+- Decisions I-793 to I-799 in [DECISIONS-FINAL.md](DECISIONS-FINAL.md) §5.
+- **Fixed, a defect from P4:** approving a payment voucher set it RECORDED before it had a register row, which the
+  database check `expense_payments_recorded_has_register` refuses. Every approval would have failed. The unit tests
+  mock the database, so only an integration run shows it.
+
+**Verification** (local Postgres 16, engine-free Prisma client): type check and lint clean; unit failures are the 33
+`main` already has; integration failures match `main`, plus the same transfer test as in P9-06; five new integration
+tests pass. Not tested on Neon; the screens were not viewed in a browser.

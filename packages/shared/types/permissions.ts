@@ -1845,6 +1845,11 @@ export const FINANCE_GATES = {
   // [P9-06] Go-live readiness and UAT sign-off. Finance signs, then High Rank; the service refuses every other role.
   'goLive.view':           { permissions: ['finance.viewControlCentre'], before: roles('admin', 'high_rank', 'finance') },
   'goLive.sign':           { permissions: ['finance.viewControlCentre'], before: roles('high_rank', 'finance') },
+  // [P9-07] Corrections: Finance asks, High Rank decides (never the person who asked).
+  'correction.view':       { permissions: ['finance.viewControlCentre'], before: roles('admin', 'high_rank', 'finance') },
+  'correction.reverse':    { permissions: ['finance.reversePayment'], before: roles('high_rank', 'finance') },
+  'journal.request':       { permissions: ['finance.postManualJournal'], before: roles('finance') },
+  'correction.approve':    { permissions: ['finance.approveManualJournal'], before: roles('high_rank') },
   // [P8-05] Fixed assets: Finance proposes and requests, High Rank approves; Admin may look.
   'fixedAsset.view':       { permissions: ['finance.viewFixedAssets'], before: roles('admin', 'high_rank', 'finance') },
   'fixedAsset.manage':     { permissions: ['finance.manageFixedAssets'], before: roles('finance') },

@@ -35,6 +35,10 @@ Register a payment account for student fees (Finance) and have High Rank activat
 1. Reconcile a bank account; a difference must be explained before approval.
 2. Soft close, then close the month. A posting dated in it is refused.
 3. Balance sheet balances; cash flow ties to the accounts.
+4. Finance writes a manual journal under Corrections; High Rank approves it. Finance cannot approve its own. Ask to
+   reverse it and approve that: the trial balance returns to what it was.
+5. Ask to reverse an expense that has a booked payment: it is refused. Reverse the payment, then the expense. The budget
+   line gets its amount back and the supplier invoice is void.
 
 ## 7. Audit and Admin (High Rank)
 1. Audit trail shows the actions above with who did them. The chain check passes.

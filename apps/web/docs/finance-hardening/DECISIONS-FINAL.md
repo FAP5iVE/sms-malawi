@@ -60,15 +60,29 @@ it. The items that still need one are listed in section 4.
 - **Lawyer:** whether library fines may be deducted from salary. The feature stays off (OQ-12).
 - **Owner:** the database restore window has not been given, and there is no independent periodic backup export.
 
-## 5. Settled as required but not built in this release
+## 5. Correction tools (P9-07) and what is still not built
+
+Books are corrected by new entries, never by editing old ones. P9-07 builds the three corrections that had no screen or
+endpoint: expense reversal (PR-13, I-204), payment voucher reversal (I-221) and manual journals with approval and
+reversal (Part 5 item 35, I-612). They are under Finances, Accounting, Corrections.
+
+| ID | Decision | Why |
+|---|---|---|
+| I-793 | A correction is asked for by one person and decided by another (SoD-01). The decision and the posting are one transaction. A decided request is never edited or deleted. | Maker and checker; the request is part of the audit trail. |
+| I-794 | Finance or High Rank asks for a reversal. Only Finance writes a manual journal. Only High Rank approves. | The roles already set in Part 5. |
+| I-795 | An expense cannot be reversed while a voucher on it is waiting or booked, when it settles an asset advance, or when its invoice added fixed assets or cleared goods received. | Each of those has its own record, which would be left pointing at nothing. |
+| I-796 | Reversing an expense marks it REVERSED, gives its budget lines back and voids its supplier invoice, so a corrected one can be recorded. Purchase commitments it used are not reopened. | The order was fulfilled; a new commitment needs its own approval. |
+| I-797 | A manual journal may not use an account that is tied to a record (receivables, payables and the other control accounts), legacy cash, a heading or inactive account, a clearing account or a date inside a signed-off reconciliation. It cannot be dated in the future. | A control account must equal the records behind it. |
+| I-798 | A journal in a closed month is refused unless High Rank overrides it and says why. | The same rule as any other posting. |
+| I-799 | Only approved manual journals are reversed from the Corrections screen. Every other entry is reversed where it was made. | One way to undo each thing. |
+
+Still not built:
 
 | Item | Verdict |
 |---|---|
-| Reverse a booked expense (PR-13, I-204) | Required: books are corrected by reversal, not edits. No screen or endpoint yet. |
-| Reverse a payment voucher (I-221) | Required for the same reason. Columns exist; no endpoint. |
-| Manual journal with approval and reversal (Part 5 item 35, I-612) | Required for month-end adjustments. Not built. |
 | Approver chooses the budget line of an ambiguous expense (I-214) | Wanted. The recorder can choose it today. |
 | Goods-received accrual for assets (I-728) | Deferred until assets are bought on credit often enough to matter. |
+| Screen for supplier payment details (I-241) | Wanted. |
 
 ## Sources
 

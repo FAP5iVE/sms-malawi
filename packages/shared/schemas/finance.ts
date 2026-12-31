@@ -1313,3 +1313,33 @@ export const GoLiveSignSchema = z.object({
 export type GoLiveSignInput = z.infer<typeof GoLiveSignSchema>
 
 export const GoLiveWithdrawSchema = z.object({ reason: z.string().trim().min(5).max(1000) }).strict()
+
+// ─── CORRECTIONS  [P9-07] ────────────────────────────────
+const correctionReason = z.string().trim().min(5, 'Say why, in a few words.').max(500)
+const journalAmount = z.number().min(0).max(999_999_999.99).multipleOf(0.01)
+
+export const CorrectionRequestSchema = z.object({ reason: correctionReason }).strict()
+
+export const ManualJournalSchema = z.object({
+  entryDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Give the date as YYYY-MM-DD.'),
+  description: z.string().trim().min(3).max(200),
+  reason: correctionReason,
+  lines: z.array(z.object({
+    accountCode: z.string().trim().min(1).max(20),
+    debit: journalAmount,
+    credit: journalAmount,
+    memo: z.string().trim().max(200).optional(),
+  }).strict()).min(2).max(20),
+}).strict().superRefine((journal, ctx) => {
+  const refuse = (message: string) => ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['lines'], message })
+  if (journal.lines.some((l) => (l.debit > 0) === (l.credit > 0))) refuse('Each line is either a debit or a credit.')
+  const cents = (side: 'debit' | 'credit') => journal.lines.reduce((sum, l) => sum + Math.round(l[side] * 100), 0)
+  if (cents('debit') !== cents('credit')) refuse('Debits and credits must be equal.')
+})
+export type ManualJournalInput = z.infer<typeof ManualJournalSchema>
+
+export const CorrectionDecisionSchema = z.object({
+  notes: z.string().trim().max(500).optional(),
+  /** High Rank's reason for posting into a month that is being closed. */
+  periodOverrideReason: z.string().trim().max(500).optional(),
+}).strict()

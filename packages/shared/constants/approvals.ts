@@ -101,6 +101,7 @@ export const APPROVAL_SOURCES = [
   'reconciliation', // [P7-03]
   'cash_count', // [P7-04]
   'repair_batch', // [P9-02]
+  'finance_correction', // [P9-07]
 ] as const
 export type ApprovalSource = (typeof APPROVAL_SOURCES)[number]
 
@@ -584,6 +585,22 @@ export const APPROVAL_SOURCE_META: Record<ApprovalSource, ApprovalSourceMeta> = 
     blockSelfReview: true,
     href: '/finances?tab=repair',
     approveHint: 'Read the items in the Repair console first. Approving lets Finance apply exactly these items. Neither the person who prepared the batch nor the person who ran its scan can approve it.',
+  },
+  // [P9-07] Reversing an expense or voucher, a manual journal, or reversing one. Approving changes the books at once.
+  finance_correction: {
+    source: 'finance_correction',
+    module: 'finance',
+    typeLabel: 'Correction of the books',
+    approve: { roles: ['high_rank'], financeGate: 'correction.approve' },
+    reject:  { roles: ['high_rank'], financeGate: 'correction.approve' },
+    approveLabel: 'Approve and post',
+    rejectLabel: 'Reject',
+    returnLabel: 'Return',
+    reasonRequired: true,
+    requesterCanCancel: true,
+    blockSelfReview: true,
+    href: '/finances?tab=corrections',
+    approveHint: 'Approving posts to the ledger at once. The person who asked cannot approve it.',
   },
 }
 
