@@ -7,6 +7,7 @@
  */
 import { z } from 'zod'
 import type { SupportNeedTypeValue } from '../constants/malawi'
+import { todayInSchool } from '../utils/assignment'
 import { getTermDatesForYear, parseAcademicYear, type TermNumber } from '../constants/malawi/academic'
 
 // ─── Term calendar ──────────────────────────────────────────────────────────
@@ -22,6 +23,12 @@ const isRealDate = (value: string) => {
   return !Number.isNaN(date.getTime()) && date.toISOString().startsWith(value)
 }
 const TermDateSchema = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Enter both dates.').refine(isRealDate, 'That date does not exist.')
+
+/** [HC-4.1] The day an as-at statement stands for: a real date that has arrived in school time. */
+export const StatementAsAtSchema = z.string()
+  .regex(/^\d{4}-\d{2}-\d{2}$/, 'Choose a date.')
+  .refine(isRealDate, 'That date does not exist.')
+  .refine((value) => value <= todayInSchool(), 'The date cannot be in the future.')
 
 export const AcademicTermInputSchema = z.object({
   term: z.union([z.literal(1), z.literal(2), z.literal(3)]),
