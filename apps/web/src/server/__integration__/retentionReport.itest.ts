@@ -89,6 +89,25 @@ describe.skipIf(!integrationEnabled())('retention review (SIS-7.1)', () => {
     await db.prisma.studentGuardian.create({
       data: { studentId: old.id, fullName: 'Grace Banda', relation: 'MOTHER', phone: '0991000000', isPrimary: true },
     })
+    // A parent with a portal profile made from that card, and one whose other child is still in school.
+    const profile = async (name: string, studentIds: string[], extra: Record<string, unknown> = {}) =>
+      db.prisma.guardianProfile.create({
+        data: {
+          fullName: name, normalizedName: name.toLowerCase(), nationalId: 'AB12CD34',
+          contacts: { create: [
+            { kind: 'PHONE', value: '+265991000000', normalizedValue: '+265991000000' },
+            { kind: 'PHONE', value: '+265881000000', normalizedValue: '+265881000000' },
+          ] },
+          links: { create: studentIds.map((studentId) => ({
+            studentId, relationship: 'Mother', verifiedSnapshot: { fullName: name, phone: '0991000000' },
+          })) },
+          ...extra,
+        },
+      })
+    who.parent = (await profile('Grace Banda', [old.id])).id
+    const sibling = await student({ status: 'ACTIVE', classId })
+    who.shared = (await profile('Mary Banda', [old.id, sibling.id])).id
+    who.account = (await profile('Ruth Banda', [old.id], { firebaseUid: 'uid-parent' })).id
     await db.prisma.studentSupportNeed.create({
       data: { studentId: old.id, type: 'LOW_VISION', accommodation: 'Front row', recordedByUid: 'nurse', endedAt: LONG_AGO, endedReason: 'Glasses given' },
     })
@@ -97,7 +116,7 @@ describe.skipIf(!integrationEnabled())('retention review (SIS-7.1)', () => {
     const openCase = await db.prisma.studentCase.create({
       data: {
         studentId: old.id, domain: 'ACADEMIC', source: 'MANUAL', status: 'CLOSED', title: 'Falling behind', ownerUid: 't',
-        openedByUid: 't', academicYear: '2026/2027', term: 1, closedAt: LONG_AGO, outcome: 'Extra lessons given',
+        openedByUid: 't', academicYear: '2026/2027', term: 1, closedAt: LONG_AGO, outcomeType: 'IMPROVED', outcome: 'Extra lessons given',
       },
     })
     await db.prisma.studentCaseNote.create({ data: { caseId: openCase.id, authorUid: 't', authorRole: 'academic', body: 'Met the family' } })
@@ -163,7 +182,7 @@ describe.skipIf(!integrationEnabled())('retention review (SIS-7.1)', () => {
       'Welfare and medical notes on the student record': 2,
       'Welfare notes on the admission application': 1,
       'Notes written about leaving': 1,
-      'Cases with a written title or risk snapshot': 1,
+      'Cases with a written title, outcome or risk snapshot': 1,
       'Case notes': 1,
     })
     expect(ruleOf(report, 'welfare').due).toBe(2)
@@ -175,6 +194,9 @@ describe.skipIf(!integrationEnabled())('retention review (SIS-7.1)', () => {
       'Guardian contact cards': 1,
       'Guardian named on the student record': 2,
       'Guardian details on the admission application': 1,
+      'Copies and notes on parent portal links': 3,
+      'Parent portal accounts to close first': 1,
+      'Parent profiles to clear': 1,
       'Kept for now: fees still owing': 1,
     })
     expect(ruleOf(report, 'guardians').due).toBe(2)
@@ -227,18 +249,28 @@ describe.skipIf(!integrationEnabled())('retention review (SIS-7.1)', () => {
     })
 
     const after = await runRetentionReport(NOW)
+    // One parent account is still open: it is the only guardian item left, and it is closed by hand.
     expect(Object.fromEntries(after.rules.map((r) => [r.id, r.due]))).toEqual({
-      academic: null, welfare: 0, guardians: 0, applications: 0, logins: 1, finance: null,
+      academic: null, welfare: 0, guardians: 1, applications: 0, logins: 1, finance: null,
     })
+    expect(counts(after, 'guardians')).toMatchObject({ 'Parent portal accounts to close first': 1 })
+    const parents = await db.prisma.guardianProfile.findMany({ include: { contacts: true, links: true } })
+    const parent = (id: string) => parents.find((p) => p.id === id)!
+    expect([parent(who.parent!).fullName, parent(who.parent!).nationalId]).toEqual(['Redacted', null])
+    expect(parent(who.parent!).contacts.map((c) => c.value)).toEqual(['Redacted', 'Redacted'])
+    // A sibling in school keeps the parent; only the leaver's copy goes.
+    expect(parent(who.shared!).fullName).toBe('Mary Banda')
+    expect(parent(who.shared!).links.filter((l) => l.verifiedSnapshot !== null)).toHaveLength(1)
+    expect(parent(who.account!).fullName).toBe('Ruth Banda')
     expect(after.history.filter((r) => r.eligibleCount > 0)).toEqual([])
     // What has to stay.
     const kept = await db.prisma.studentCase.findFirstOrThrow({ where: { studentId: who.old } })
-    expect(kept.outcome).toBe('Extra lessons given')
+    expect([kept.title, kept.outcome, kept.outcomeType]).toEqual(['Redacted', 'Redacted', 'IMPROVED'])
     const admission = await db.prisma.application.findFirstOrThrow({ where: { convertedStudentId: who.old } })
     expect([admission.supportNeeds, admission.medicalAlert]).toEqual([[{ type: 'LOW_VISION' }], null])
     const owing = await db.prisma.student.findUniqueOrThrow({ where: { id: who.owing } })
     expect([owing.guardianName, owing.medicalAlert]).toEqual(['Grace Banda', null])
-    const active = await db.prisma.student.findFirstOrThrow({ where: { status: 'ACTIVE' } })
-    expect(active.vulnerabilityNote).toBe('Current note')
+    const noted = await db.prisma.student.findMany({ where: { status: 'ACTIVE', vulnerabilityNote: { not: null } } })
+    expect(noted.map((s) => s.vulnerabilityNote)).toEqual(['Current note'])
   })
 })

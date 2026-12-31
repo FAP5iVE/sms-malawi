@@ -52,10 +52,11 @@ WHERE a."convertedStudentId" IN (SELECT "id" FROM retention_students)
       CASE WHEN jsonb_typeof(a."supportNeeds") = 'array' THEN a."supportNeeds" ELSE '[]'::jsonb END) n
     WHERE COALESCE(n->>'accommodation', '') <> '' OR COALESCE(n->>'assistiveDevice', '') <> ''));
 
--- The case, its domain, dates and outcome stay: that support was given, and how it ended.
-UPDATE "student_cases" SET "title" = 'Redacted', "riskSnapshot" = NULL
+-- The case, its domain, dates and outcome type stay: that support was given, and how it ended.
+UPDATE "student_cases" SET "title" = 'Redacted', "riskSnapshot" = NULL,
+  "outcome" = CASE WHEN "outcome" IS NULL THEN NULL ELSE 'Redacted' END
 WHERE "studentId" IN (SELECT "id" FROM retention_students)
-  AND ("title" <> 'Redacted' OR "riskSnapshot" IS NOT NULL);
+  AND ("title" <> 'Redacted' OR "riskSnapshot" IS NOT NULL OR "outcome" <> 'Redacted');
 
 UPDATE "student_case_notes" SET "body" = 'Redacted'
 WHERE "caseId" IN (SELECT c."id" FROM "student_cases" c WHERE c."studentId" IN (SELECT "id" FROM retention_students))
@@ -76,6 +77,35 @@ WHERE "id" IN (SELECT "id" FROM retention_contacts) AND "guardianName" <> 'Redac
 UPDATE "applications"
 SET "guardianName" = 'Redacted', "guardianPhone" = 'Redacted', "guardianEmail" = NULL, "guardianAddress" = NULL
 WHERE "convertedStudentId" IN (SELECT "id" FROM retention_contacts) AND "guardianName" <> 'Redacted';
+
+-- The parent portal's copies. On the links of these children: the copy of the contact card and the typed notes.
+UPDATE "guardian_links" SET "verifiedSnapshot" = NULL, "relationshipNote" = NULL, "statusReason" = NULL
+WHERE "studentId" IN (SELECT "id" FROM retention_contacts)
+  AND (COALESCE("verifiedSnapshot"->>'fullName', 'Redacted') <> 'Redacted'
+       OR "relationshipNote" IS NOT NULL OR "statusReason" IS NOT NULL);
+
+-- A parent's own profile is cleared when every child on it is past the period and owes nothing, and no portal
+-- account is open on it (runbook step 1 closes those first). A sibling still in school keeps it.
+CREATE TEMP TABLE retention_profiles ON COMMIT DROP AS
+SELECT p."id" FROM "guardian_profiles" p
+WHERE p."firebaseUid" IS NULL
+  AND EXISTS (SELECT 1 FROM "guardian_links" l WHERE l."profileId" = p."id")
+  AND NOT EXISTS (
+    SELECT 1 FROM "guardian_links" l
+    WHERE l."profileId" = p."id" AND l."studentId" NOT IN (SELECT "id" FROM retention_contacts));
+
+UPDATE "guardian_profiles"
+SET "fullName" = 'Redacted', "normalizedName" = 'redacted', "nationalId" = NULL, "updatedAt" = (SELECT at FROM retention_run)
+WHERE "id" IN (SELECT "id" FROM retention_profiles) AND ("fullName" <> 'Redacted' OR "nationalId" IS NOT NULL);
+
+-- The row id keeps the cleared values apart: a profile may not hold the same value twice.
+UPDATE "guardian_contacts"
+SET "value" = 'Redacted', "normalizedValue" = 'redacted:' || "id", "verification" = 'UNVERIFIED', "verifiedAt" = NULL,
+  "updatedAt" = (SELECT at FROM retention_run)
+WHERE "profileId" IN (SELECT "id" FROM retention_profiles) AND "value" <> 'Redacted';
+
+UPDATE "guardian_link_requests" SET "note" = NULL, "reviewNote" = NULL
+WHERE "profileId" IN (SELECT "id" FROM retention_profiles) AND ("note" IS NOT NULL OR "reviewNote" IS NOT NULL);
 
 -- Earlier identity and contact values (Historical Continuity): which fields changed, when and by whom stays.
 UPDATE "student_identity_revisions" SET "before" = NULL, "after" = NULL, "redactedAt" = (SELECT at FROM retention_run)

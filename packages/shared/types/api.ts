@@ -37,7 +37,7 @@
 import type { ApiExitRecord } from './clearance'
 import type { SupportNeedTypeValue } from '../constants/malawi/demographics'
 import type { TimelineChapter } from '../schemas/studentTimeline'
-import type { CaseDomain, CaseSource, CaseStatus } from '../constants/studentCases'
+import type { CaseDomain, CaseOutcomeType, CaseSource, CaseStatus } from '../constants/studentCases'
 export type ApiRiskDomain = 'FEES' | 'ACADEMICS' | 'ATTENDANCE' | 'LIBRARY'
 
 export interface ApiRiskFactor {
@@ -210,6 +210,7 @@ export interface ApiStudentCase {
   /** Past its due date and not closed; worked out when read. */
   overdue: boolean
   closedAt: string | null
+  outcomeType: CaseOutcomeType | null
   outcome: string | null
   academicYear: string
   term: number

@@ -117,7 +117,7 @@ async function welfareRule(ids: string[]): Promise<ApiRetentionRule> {
           where:  { convertedStudentId: { in: ids } },
           select: { convertedStudentId: true, vulnerabilityNote: true, medicalAlert: true, supportNeeds: true },
         }),
-        prisma.studentCase.findMany({ where, select: { studentId: true, title: true, riskSnapshot: true } }),
+        prisma.studentCase.findMany({ where, select: { studentId: true, title: true, outcome: true, riskSnapshot: true } }),
         prisma.studentCaseNote.findMany({
           where:  { case: { studentId: { in: ids } }, body: { not: REDACTED } },
           select: { case: { select: { studentId: true } } },
@@ -140,11 +140,51 @@ async function welfareRule(ids: string[]): Promise<ApiRetentionRule> {
         ...students.filter((s) => held(s.exitNote)).map((s) => s.id),
         ...enrollments.map((e) => e.studentId),
       ]),
-      entry('due', 'Cases with a written title or risk snapshot', cases
-        .filter((c) => c.title !== REDACTED || c.riskSnapshot !== null)
+      entry('due', 'Cases with a written title, outcome or risk snapshot', cases
+        .filter((c) => c.title !== REDACTED || held(c.outcome) || c.riskSnapshot !== null)
         .map((c) => c.studentId)),
       entry('due', 'Case notes', notes.map((n) => n.case.studentId)),
     ])
+}
+
+// ── Parent portal records ─────────────────────────────────
+
+/** The parent portal's own copies of the contact details, for the children whose details are due or held. */
+async function portalSources(ids: string[], owing: Set<string>) {
+  const links = ids.length === 0
+    ? []
+    : await prisma.guardianLink.findMany({
+        where:  { studentId: { in: ids } },
+        select: {
+          studentId: true, relationshipNote: true, statusReason: true, verifiedSnapshot: true,
+          profile: {
+            select: {
+              id: true, fullName: true, nationalId: true, firebaseUid: true,
+              contacts: { select: { value: true } },
+              links:    { select: { studentId: true } },
+              requests: { select: { note: true, reviewNote: true } },
+            },
+          },
+        },
+        orderBy: { id: 'asc' },
+      })
+  // A snapshot taken after the card was cleared says nothing about anyone.
+  const copied = (snapshot: unknown) => held((snapshot as { fullName?: string } | null)?.fullName)
+  const notes = links.filter((l) => copied(l.verifiedSnapshot) || filled(l.relationshipNote) || filled(l.statusReason))
+
+  // A profile goes only when every child on it is past the period and owes nothing: it is shared by siblings.
+  const past = new Set(ids)
+  const profiles = new Map(links.map((l) => [l.profile.id, { ...l.profile, studentId: l.studentId }]))
+  const finished = [...profiles.values()].filter((p) => p.links.every((l) => past.has(l.studentId) && !owing.has(l.studentId)))
+  const stillHolds = (p: (typeof finished)[number]) =>
+    held(p.fullName) || p.nationalId !== null || p.contacts.some((c) => c.value !== REDACTED)
+    || p.requests.some((q) => filled(q.note) || filled(q.reviewNote))
+
+  return [
+    { label: 'Copies and notes on parent portal links', owners: notes.map((l) => l.studentId) },
+    { label: 'Parent portal accounts to close first', owners: finished.filter((p) => p.firebaseUid !== null).map((p) => p.studentId) },
+    { label: 'Parent profiles to clear', owners: finished.filter((p) => p.firebaseUid === null && stillHolds(p)).map((p) => p.studentId) },
+  ]
 }
 
 // ── Guardian contact details ──────────────────────────────
@@ -168,6 +208,7 @@ async function guardianRule(ids: string[], owing: Set<string>): Promise<ApiReten
     { label: 'Guardian contact cards', owners: cards.map((c) => c.studentId) },
     { label: 'Guardian named on the student record', owners: students.filter((s) => held(s.guardianName)).map((s) => s.id) },
     { label: 'Guardian details on the admission application', owners: applications.map((a) => a.convertedStudentId!) },
+    ...(await portalSources(ids, owing)),
   ]
   const owingHolders = [...new Set(sources.flatMap((s) => s.owners.filter((id) => owing.has(id))))]
 

@@ -104,7 +104,7 @@ describe.skipIf(!integrationEnabled())('Student 360 SIS-5: cases', () => {
     await expect(studentCaseService.getCase(welfare.id, academic)).rejects.toMatchObject({ status: 404 })
     expect((await studentCaseService.openCaseLabels([studentId])).get(studentId)).toHaveLength(2)
 
-    await studentCaseService.updateCase(attendance.id, { status: 'CLOSED', outcome: 'Back in class.' }, academic)
+    await studentCaseService.updateCase(attendance.id, { status: 'CLOSED', outcomeType: 'RESOLVED', outcome: 'Back in class.' }, academic)
     await expect(studentCaseService.addNote(attendance.id, 'Late', admin)).rejects.toMatchObject({ status: 409 })
     expect((await studentCaseService.listCases({ state: 'closed' }, page, academic)).total).toBe(1)
     await expect(open('ATTENDANCE')).resolves.toBeDefined()

@@ -17,7 +17,14 @@ import { FactList } from '@/components/students/FactList'
 import { CaseStatusText, caseDay, caseFieldCls, caseLabelCls } from '@/components/cases/caseView'
 import { useAddCaseNote, useCase, useCaseOwners, useUpdateCase } from '@/hooks/useCases'
 import { CaseNoteSchema, UpdateCaseSchema, type UpdateCaseInput } from '@shared/schemas/studentCase'
-import { CASE_DOMAIN_LABELS, CASE_NOTE_MAX, CASE_OUTCOME_MAX } from '@shared/constants/studentCases'
+import {
+  CASE_DOMAIN_LABELS,
+  CASE_NOTE_MAX,
+  CASE_OUTCOME_MAX,
+  CASE_OUTCOME_TYPE_LABELS,
+  CASE_OUTCOME_TYPES,
+  type CaseOutcomeType,
+} from '@shared/constants/studentCases'
 import { todayInSchool } from '@shared/utils/assignment'
 import { statusWord } from '@/lib/hills/statusWord'
 import type { ApiStudentCaseDetail } from '@shared/types/api'
@@ -73,6 +80,7 @@ function CaseBody({ item }: { item: ApiStudentCaseDetail }) {
           ...(item.closedAt
             ? ([
                 ['Closed', `${caseDay(item.closedAt)}${item.closedByName ? ` by ${item.closedByName}` : ''}`],
+                ['How it ended', item.outcomeType ? CASE_OUTCOME_TYPE_LABELS[item.outcomeType] : null],
                 ['Outcome', item.outcome],
               ] as const)
             : []),
@@ -162,6 +170,7 @@ function CaseActions({ item }: { item: ApiStudentCaseDetail }) {
   const [ownerUid, setOwnerUid] = useState(item.ownerUid)
   const [dueDate, setDueDate] = useState(item.dueDate ?? '')
   const [closing, setClosing] = useState(false)
+  const [outcomeType, setOutcomeType] = useState<CaseOutcomeType | ''>('')
   const [outcome, setOutcome] = useState('')
   const [error, setError] = useState<string | null>(null)
 
@@ -208,6 +217,16 @@ function CaseActions({ item }: { item: ApiStudentCaseDetail }) {
 
       {closing && (
         <div>
+          <label className={caseLabelCls} htmlFor="case-outcome-type">How it ended</label>
+          <select
+            id="case-outcome-type"
+            className={`${caseFieldCls} mb-3`}
+            value={outcomeType}
+            onChange={(e) => setOutcomeType(CASE_OUTCOME_TYPES.find((t) => t === e.target.value) ?? '')}
+          >
+            <option value="">Choose…</option>
+            {CASE_OUTCOME_TYPES.map((t) => <option key={t} value={t}>{CASE_OUTCOME_TYPE_LABELS[t]}</option>)}
+          </select>
           <label className={caseLabelCls} htmlFor="case-outcome">Outcome</label>
           <textarea
             id="case-outcome"
@@ -253,7 +272,7 @@ function CaseActions({ item }: { item: ApiStudentCaseDetail }) {
               type="button"
               className={MODAL_BTN_PRIMARY}
               disabled={update.isPending}
-              onClick={() => send({ status: 'CLOSED', outcome }, 'Case closed.')}
+              onClick={() => send({ status: 'CLOSED', outcomeType: outcomeType || undefined, outcome }, 'Case closed.')}
             >
               {update.isPending && <Loader2 className="h-4 w-4 animate-spin" aria-hidden />}
               Close case

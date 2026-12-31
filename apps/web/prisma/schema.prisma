@@ -5937,6 +5937,7 @@ model StudentCase {
   dueDate      DateTime?  @db.Date
   closedAt     DateTime?
   closedByUid  String?
+  outcomeType  CaseOutcomeType?
   outcome      String?
   riskSnapshot Json? // risk level, score and factors as at opening; never welfare
   academicYear String // the school's current period at opening
@@ -5982,6 +5983,14 @@ enum CaseStatus {
   OPEN
   IN_PROGRESS
   CLOSED
+}
+
+enum CaseOutcomeType {
+  RESOLVED
+  IMPROVED
+  NO_CHANGE
+  REFERRED
+  STUDENT_LEFT
 }
 
 // ===== end SIS: student 360 =====
