@@ -49,6 +49,7 @@ import { clearTokensForUser } from '@/lib/push'
 import { generateTempPassword } from '@/lib/tempPassword'
 import { sendEmail, getSchoolDisplayName } from '@/lib/email'
 import { sendResetEmail } from '@/server/services/passwordResetService'
+import * as auditService from '@/server/services/auditService'
 import * as algolia from '@/server/services/algoliaService'
 import type { CreateUserInput, NotificationPrefInput } from '@shared/schemas/admin'
 import type { UserRole } from '@shared/types/roles'
@@ -76,8 +77,34 @@ async function assertAccountNotProtected(targetUid: string, actorIsSuperUser: bo
   }
 }
 
+// ─── ACCOUNT HISTORY [HC-3.2] ────────────────────────────
+// Each change is recorded once the sign-in provider has made it. A record that cannot be written is reported, so
+// that the change is repeated: the provider calls can be made twice without harm. Nothing is undone, because
+// undoing a disable would switch a login back on.
+
+const NOT_RECORDED = 'The change was made, but it could not be saved to the history. Please try again.'
+const CREATED_NOT_RECORDED =
+  'The account was created, but it could not be saved to the history and no welcome email was sent. '
+  + 'Find it in the user list and send a password reset.'
+
+async function recordAccountChange(
+  action: string,
+  uid: string,
+  actor: { uid: string; role: string },
+  metadata: auditService.AuditMetadata,
+  message = NOT_RECORDED,
+): Promise<void> {
+  try {
+    await auditService.log({ action, entityType: 'User', entityId: uid, actorUid: actor.uid, actorRole: actor.role, metadata })
+  } catch (err) {
+    logger.error({ err, uid, action }, '[userManagementService] an account change could not be recorded')
+    throw Object.assign(new Error(message), { name: 'AccountHistoryError', status: 500 })
+  }
+}
+
 // ─── CREATE USER ─────────────────────────────────────────
-export async function createUser(data: CreateUserInput, actorUid: string) {
+// `actorRole` defaults to the only role these routes admit; the routes pass the caller's own.
+export async function createUser(data: CreateUserInput, actorUid: string, actorRole = 'admin') {
   // [Guardian portal] the admin schema already excludes 'parent'; refuse it at
   // runtime as well so a type-level change can never open the door.
   assertRoleChangeAllowed(null, data.role)
@@ -131,6 +158,9 @@ export async function createUser(data: CreateUserInput, actorUid: string) {
     requiresPasswordChange: true,
     subtitle,
   })
+  await recordAccountChange('user.created', userRecord.uid, { uid: actorUid, role: actorRole }, {
+    after: { role: data.role, disabled: false, requiresPasswordChange: true, subtitle },
+  }, CREATED_NOT_RECORDED)
   // 3. Send welcome email with temp password via the email.ts singleton.
   //    `from` is deliberately omitted — the singleton applies
   //    EMAIL_FROM_ADDRESS/EMAIL_FROM_NAME from env (FROM_ADDRESS/FROM_NAME in
@@ -270,7 +300,7 @@ export async function seedAllUserAccountsToAlgolia(): Promise<algolia.BulkIndexR
 }
 
 // ─── UPDATE ROLE ─────────────────────────────────────────
-export async function updateUserRole(uid: string, role: UserRole, actorUid: string, actorIsSuperUser = false) {
+export async function updateUserRole(uid: string, role: UserRole, actorUid: string, actorIsSuperUser = false, actorRole = 'admin') {
   await assertAccountNotProtected(uid, actorIsSuperUser)
   const existing = await getAuth().getUser(uid)
   // [Guardian portal] parent accounts are minted only by the claim flow and are
@@ -279,11 +309,15 @@ export async function updateUserRole(uid: string, role: UserRole, actorUid: stri
   await getAuth().setCustomUserClaims(uid, { ...existing.customClaims, role })
   logger.info({ event: 'user.role_updated', uid, role, actorUid })
   void algolia.updateUserAccount({ objectID: uid, role })
+  await recordAccountChange('user.role_changed', uid, { uid: actorUid, role: actorRole }, {
+    before: { role: existing.customClaims?.['role'] ?? null },
+    after:  { role },
+  })
   return { uid, role }
 }
 
 // ─── DISABLE / ENABLE USER ───────────────────────────────
-export async function toggleUserDisabled(uid: string, disabled: boolean, actorUid: string, actorIsSuperUser = false) {
+export async function toggleUserDisabled(uid: string, disabled: boolean, actorUid: string, actorIsSuperUser = false, actorRole = 'admin') {
   await assertAccountNotProtected(uid, actorIsSuperUser)
   // Student 360 D-09: an archived student's login stays off; only reactivating the student restores it.
   if (!disabled) {
@@ -295,6 +329,7 @@ export async function toggleUserDisabled(uid: string, disabled: boolean, actorUi
       )
     }
   }
+  const wasDisabled = (await getAuth().getUser(uid)).disabled
   await getAuth().updateUser(uid, { disabled })
   if (disabled) {
     // Stop push notifications immediately for a disabled account rather
@@ -304,6 +339,10 @@ export async function toggleUserDisabled(uid: string, disabled: boolean, actorUi
   }
   logger.info({ event: disabled ? 'user.disabled' : 'user.enabled', uid, actorUid })
   void algolia.updateUserAccount({ objectID: uid, disabled })
+  await recordAccountChange(disabled ? 'user.suspended' : 'user.reactivated', uid, { uid: actorUid, role: actorRole }, {
+    before: { disabled: wasDisabled },
+    after:  { disabled },
+  })
 }
 
 // ─── CLEAR PASSWORD-CHANGE-REQUIRED FLAG ─────────────────
@@ -318,7 +357,7 @@ export async function toggleUserDisabled(uid: string, disabled: boolean, actorUi
  * { requiresPasswordChange: false } call would silently wipe the user's
  * role (and any other claim) alongside it.
  */
-export async function clearPasswordChangeRequirement(uid: string): Promise<void> {
+export async function clearPasswordChangeRequirement(uid: string, actorRole: string): Promise<void> {
   const existing = await getAuth().getUser(uid)
   await getAuth().setCustomUserClaims(uid, {
     ...existing.customClaims,
@@ -326,6 +365,10 @@ export async function clearPasswordChangeRequirement(uid: string): Promise<void>
   })
   logger.info({ event: 'user.passwordChangeCleared', uid })
   void algolia.updateUserAccount({ objectID: uid, requiresPasswordChange: false })
+  await recordAccountChange('user.claims_updated', uid, { uid, role: actorRole }, {
+    before: { requiresPasswordChange: existing.customClaims?.['requiresPasswordChange'] === true },
+    after:  { requiresPasswordChange: false },
+  })
 }
 
 // ─── RESET PASSWORD ──────────────────────────────────────

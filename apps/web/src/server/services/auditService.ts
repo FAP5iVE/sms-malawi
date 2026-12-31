@@ -327,6 +327,7 @@ export const ACTION_SEVERITY: Readonly<Record<string, Severity>> = {
   'grading_scale.reset':          SEVERITY.HIGH,
   'promotion_rules.updated':      SEVERITY.HIGH,
   'ca_config.updated':            SEVERITY.HIGH,
+  'user.reactivated':             SEVERITY.CRITICAL,
   'exam.results_sealed':          SEVERITY.HIGH,
 }
 
@@ -852,6 +853,44 @@ export async function queryByEntity(
     actorRole:  row.actorRole,
     metadata:   (row.metadata as AuditMetadata | null) ?? null,
     createdAt:  row.createdAt,
+  }))
+}
+
+/** Where a page of one entity's history stopped: the last row already read. */
+export interface AuditCursor { createdAt: Date; id: string }
+
+/**
+ * One page of an entity's entries, newest first (HC-3.1, the History tabs). Keyset paging on (createdAt, id), so
+ * entries written between two pages never make the second one repeat or skip a row.
+ *
+ * @param options.before  only rows older than this one
+ * @param options.limit   page size, 100 at most
+ * @param options.actions only these actions
+ */
+export async function queryByEntityPage(
+  entityType: string,
+  entityId: string,
+  options: { before?: AuditCursor | undefined; limit?: number; actions?: readonly string[] } = {},
+): Promise<AuditLogRow[]> {
+  const { before, actions, limit = 50 } = options
+  const rows = await prisma.auditLog.findMany({
+    where: {
+      entityType,
+      entityId,
+      ...(actions ? { action: { in: [...actions] } } : {}),
+      ...(before ? { OR: [{ createdAt: { lt: before.createdAt } }, { createdAt: before.createdAt, id: { lt: before.id } }] } : {}),
+    },
+    orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+    take: Math.min(Math.max(limit, 1), 100),
+    select: {
+      id: true, action: true, entityType: true, entityId: true, actorUid: true, actorRole: true, metadata: true, createdAt: true,
+    },
+  })
+
+  return rows.map((row) => ({
+    ...row,
+    severity: resolveSeverity(row.action),
+    metadata: (row.metadata as AuditMetadata | null) ?? null,
   }))
 }
 

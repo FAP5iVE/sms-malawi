@@ -397,3 +397,32 @@ export const ResultCompareQuerySchema = ResultVersionsQuerySchema.extend({
   from: z.coerce.number().int().min(1),
   to: z.coerce.number().int().min(1),
 })
+
+// ─── Staff, user and asset change history (HC-3) ────────────────────────────
+
+/** `before` is the `nextCursor` of the page already shown: the time and id of its last entry. */
+export const EntityHistoryQuerySchema = z.object({
+  before: z.string().max(100).regex(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z_[A-Za-z0-9_-]+$/, 'Open the history again.').optional(),
+})
+
+export interface EntityHistoryChange {
+  field: string
+  label: string
+  /** null when the old value is not known or there was none. */
+  from: string | null
+  to: string
+}
+
+export interface EntityHistoryEntry {
+  id: string
+  at: string
+  by: string
+  byRole: string | null
+  sentence: string
+  changes: EntityHistoryChange[]
+}
+
+export interface EntityHistoryPage {
+  entries: EntityHistoryEntry[]
+  nextCursor: string | null
+}

@@ -46,3 +46,14 @@ pnpm --filter web exec tsx -e "import { writeFileSync } from 'node:fs'; import {
 ```
 
 A trial merge of this branch with `main` `8727a5d` (inventory regenerated) typechecks. One unit test fails there that passes on this branch: `riskService.test.ts`, "getHighRiskStudents withholds the factor text", a Student 360 test. It expects "MK"; `main` now writes "MWK". Change its `toContain('MK')` to `toContain('MWK')` when `main` and Student 360 are merged. HC does not touch it.
+
+## HC-3 (31 December 2026)
+
+`hc/3-change-history` is already merged into `feat/student-360`. There is nothing to merge by hand for it, and it has no migration.
+
+Merging `feat/student-360` into `main` `f508f01` now conflicts in two files. Both conflicts are there without HC-3.
+
+1. `apps/web/prisma/schema.prisma`: each side added a block at the end of the file. Keep both. After `SUPERSEDED` add a closing `}` for `enum DocumentStatus`, then keep `model GoLiveSignoff` from `main`.
+2. `apps/web/docs/security/endpoint-inventory.md`: take either side, then regenerate it with the command above.
+
+A trial merge done this way passes `prisma validate` and `typecheck`, and fails only the 21 unit tests that already fail on `feat/student-360`.

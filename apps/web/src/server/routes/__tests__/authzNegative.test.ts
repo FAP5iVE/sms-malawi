@@ -234,6 +234,6 @@ describe('PATCH /users/:uid/disable', () => {
   it('an admin disables once, with the verified actor', async () => {
     expect((await call('PATCH', '/users/target/disable', as('admin', 'adm-1'), { disabled: true })).status).toBe(200)
     expect(m.userSvc.toggleUserDisabled).toHaveBeenCalledTimes(1)
-    expect(m.userSvc.toggleUserDisabled).toHaveBeenCalledWith('target', true, 'adm-1', false)
+    expect(m.userSvc.toggleUserDisabled).toHaveBeenCalledWith('target', true, 'adm-1', false, 'admin')
   })
 })
