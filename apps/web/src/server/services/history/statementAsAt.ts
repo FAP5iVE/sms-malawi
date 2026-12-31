@@ -20,7 +20,7 @@ import {
   buildStatementPdf, buildStatementRows,
   type StatementCreditUse, type StatementData, type StatementPayment, type StatementRow,
 } from '@/server/services/studentStatementService'
-import { defaultPlacementReader, type PlacementReader } from './ports'
+import { placementReader, type PlacementReader } from './ports'
 
 export interface AsAtPayment extends StatementPayment {
   /** The part that became student credit; 0 on payments recorded before the new receivables rules. */
@@ -143,7 +143,7 @@ async function classNameFor(reader: PlacementReader, studentId: string, academic
  * what the records hold for them is today's position, which would read as the position on that day.
  */
 export async function statementDataAsAt(
-  studentId: string, academicYear: string, term: number, day: string, reader: PlacementReader = defaultPlacementReader,
+  studentId: string, academicYear: string, term: number, day: string, reader: PlacementReader = placementReader,
 ): Promise<StatementData> {
   const student = await prisma.student.findUnique({
     where: { id: studentId }, select: { firstName: true, lastName: true, registrationNo: true },

@@ -6,10 +6,11 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 const h = vi.hoisted(() => ({
   student: vi.fn(), invoices: vi.fn(), classRow: vi.fn(), text: [] as string[],
-  writes: [] as string[],
+  ledgerClass: vi.fn(),
 }))
 
 vi.mock('server-only', () => ({}))
+vi.mock('@/server/services/enrollmentService', () => ({ classForPeriod: h.ledgerClass }))
 vi.mock('@/lib/prisma', () => ({
   prisma: {
     student: { findUnique: h.student },
@@ -71,6 +72,12 @@ describe('statementDataAsAt', () => {
       closing: 1000, broughtForward: 0, asAt: '2026-09-19', classLine: 'Form 2A', credit: 0, refunds: [],
     })
     expect(reader.classForPeriod).toHaveBeenCalledWith('s1', YEAR, 1)
+  })
+
+  it('takes the class from the placement history when no reader is handed in', async () => {
+    h.ledgerClass.mockResolvedValue({ classId: 'c-ledger', form: 2 })
+    await statementDataAsAt('s1', YEAR, 1, '2026-09-19')
+    expect(h.classRow).toHaveBeenCalledWith({ where: { id: 'c-ledger' }, select: { name: true } })
   })
 
   it('reads only this student’s invoices, this term and earlier ones', async () => {
