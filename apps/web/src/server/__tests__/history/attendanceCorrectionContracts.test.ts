@@ -40,7 +40,11 @@ describe('retention', () => {
       studentSupportNeed: { count: async () => 0 },
     } as unknown as HistoryDb
     await expect(retentionContribution(db)).resolves.toContainEqual(
-      { table: 'attendance_corrections', rule: 'with attendance (academic record): kept', eligibleCount: 0, totalCount: 4 },
+      {
+        table: 'attendance_corrections',
+        rule: 'academic record: kept; the typed note is removed 2 years after exit or graduation',
+        eligibleCount: 0, totalCount: 4,
+      },
     )
   })
 })

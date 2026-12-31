@@ -52,6 +52,7 @@ import type { StudentStatus, Sex }     from '@prisma/client'
 import { sendError } from '@/server/lib/sendError'
 import { parsePageParams } from '@/lib/requestLimits'
 import * as studentIntegrityService from '@/server/services/studentIntegrityService'
+import * as retentionReportService from '@/server/services/retentionReportService'
 import * as enrollmentService from '@/server/services/enrollmentService'
 import * as studentCaseService from '@/server/services/studentCaseService'
 import * as student360Service from '@/server/services/student360Service'
@@ -266,6 +267,20 @@ studentsRouter.get(
       res.json(await studentIntegrityService.runIntegrityReport())
     } catch (err) {
       return sendError(res, err, { tags: { module: 'students', route: 'integrity-report' } })
+    }
+  }
+)
+
+// GET /students/retention-report (SIS-7.1): what has passed its retention period, per rule. Read-only; admin only.
+studentsRouter.get(
+  '/retention-report',
+  requirePermission('student.view'),
+  requireRole(['admin']),
+  async (_req: Request, res: Response) => {
+    try {
+      res.json(await retentionReportService.runRetentionReport())
+    } catch (err) {
+      return sendError(res, err, { tags: { module: 'students', route: 'retention-report' } })
     }
   }
 )

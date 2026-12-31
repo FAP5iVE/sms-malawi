@@ -13,6 +13,7 @@ import 'server-only'
 import { prisma } from '@/lib/prisma'
 import { logger } from '@/lib/logger'
 import { missingPlacementWhere } from '@/server/services/enrollmentService'
+import { historyIntegrityChecks } from '@/server/services/history/integrityChecks' // HC-SEAM:integrity
 import * as studentAccessService from '@/server/services/studentAccessService'
 import * as settingsService from '@/server/services/settingsService'
 import { SETTING_KEYS } from '@shared/types/settings'
@@ -264,9 +265,11 @@ async function placementInAnotherClass(): Promise<ApiIntegrityCheck> {
 
 // ── Report ────────────────────────────────────────────────
 
-/** Adds the name each sample is shown with. Names stay out of the command-line output. */
-async function labelSamples(checks: ApiIntegrityCheck[]): Promise<void> {
-  const samples = checks.flatMap((c) => c.samples)
+/**
+ * Adds the name each sample is shown with; a label a check already set is kept after the name. Names stay out of the
+ * command-line output. Also used by the retention review.
+ */
+export async function labelSamples(samples: ApiIntegritySample[]): Promise<void> {
   const idsOf = (entity: ApiIntegritySample['entity']) =>
     [...new Set(samples.filter((s) => s.entity === entity).map((s) => s.id))]
   const studentIds = idsOf('student')
@@ -291,7 +294,7 @@ async function labelSamples(checks: ApiIntegrityCheck[]): Promise<void> {
   ])
   for (const sample of samples) {
     const label = labels.get(`${sample.entity}:${sample.id}`)
-    if (label) sample.label = label
+    if (label) sample.label = sample.label ? `${label} · ${sample.label}` : label
   }
 }
 
@@ -305,6 +308,48 @@ async function archivedWithWorkingLogin(): Promise<ApiIntegrityCheck> {
     logger.error({ err }, '[studentIntegrityService] IC-11 could not run')
     return { ...check('IC-11', 'high', description, []), unavailable: true }
   }
+}
+
+// ── Historical Continuity checks (IC-15 to IC-18, INT-3) ──
+
+/** HC samples are the ids of its own rows. The page opens people, so each id is turned into what to open. */
+async function historySamples(code: string, ids: string[]): Promise<ApiIntegritySample[]> {
+  if (ids.length === 0) return []
+  const student = (id: string, label?: string): ApiIntegritySample => ({ entity: 'student', id, ...(label ? { label } : {}) })
+  const termResults = () =>
+    prisma.termResult.findMany({ where: { id: { in: ids } }, select: { studentId: true, academicYear: true, term: true } })
+
+  if (code === 'IC-15') {
+    return (await termResults()).map((r) => student(r.studentId, `${r.academicYear} Term ${r.term}`))
+  }
+  // IC-16 mixes term results, students (their transcript) and issued documents.
+  if (code === 'IC-16') {
+    const [results, people, documents] = await Promise.all([
+      termResults(),
+      prisma.student.findMany({ where: { id: { in: ids } }, select: { id: true } }),
+      prisma.studentDocument.findMany({ where: { id: { in: ids } }, select: { studentId: true } }),
+    ])
+    return [
+      ...results.map((r) => student(r.studentId, `report card, ${r.academicYear} Term ${r.term}`)),
+      ...people.map((s) => student(s.id, 'transcript')),
+      ...documents.map((d) => student(d.studentId, 'issued document')),
+    ]
+  }
+  if (code === 'IC-17') {
+    const rows = await prisma.attendanceCorrection.findMany({
+      where:    { attendanceId: { in: ids } },
+      select:   { studentId: true, date: true },
+      distinct: ['attendanceId'],
+    })
+    return rows.map((r) => student(r.studentId, `attendance on ${r.date.toISOString().slice(0, 10)}`))
+  }
+  // IC-18 counts academic years.
+  return ids.map((year) => ({ entity: 'academicYear', id: year, label: `Enter the term dates for ${year}` }))
+}
+
+async function historyCheck(source: (typeof historyIntegrityChecks)[number]): Promise<ApiIntegrityCheck> {
+  const { count, sampleIds } = await source.run(prisma)
+  return check(source.code, source.severity, source.title, await historySamples(source.code, sampleIds), count)
 }
 
 /**
@@ -325,11 +370,12 @@ export const INTEGRITY_CHECKS: ReadonlyArray<(ctx: { academicYear: string }) => 
   () => archivedWithWorkingLogin(),
   () => caseProblems(),
   () => graduatedWithoutOutcome(),
+  ...historyIntegrityChecks.map((source) => () => historyCheck(source)),
 ]
 
 export async function runIntegrityReport(): Promise<ApiIntegrityReport> {
   const academicYear = await settingsService.get(SETTING_KEYS.CURRENT_ACADEMIC_YEAR)
   const checks = await Promise.all(INTEGRITY_CHECKS.map((run) => run({ academicYear })))
-  await labelSamples(checks)
+  await labelSamples(checks.flatMap((c) => c.samples))
   return { generatedAt: new Date().toISOString(), academicYear, checks }
 }

@@ -9,10 +9,14 @@
  *   Order: the term result's class, else the annual result's class, else the student's current class when the year is
  *   the current one, else null. A recorded class whose row is gone answers null: showing today's class in its place
  *   would put the wrong class on an old document.
+ *
+ *   INT-5: `placementReader` is what callers use. It asks Student 360's placement ledger first (SIS D-14) and keeps
+ *   `defaultPlacementReader` as the fallback.
  */
 import 'server-only'
 import { prisma } from '@/lib/prisma'
 import { getCurrentPeriod } from '@/server/services/settingsService'
+import { classForPeriod as ledgerClassForPeriod } from '@/server/services/enrollmentService'
 
 export interface Placement {
   classId: string
@@ -49,5 +53,12 @@ export const defaultPlacementReader: PlacementReader = {
     if (!classId) return null
     const found = await prisma.class.findUnique({ where: { id: classId }, select: { form: true } })
     return found ? { classId, form: found.form } : null
+  },
+}
+
+export const placementReader: PlacementReader = {
+  async classForPeriod(studentId, academicYear, term) {
+    return (await ledgerClassForPeriod(studentId, academicYear, term))
+      ?? defaultPlacementReader.classForPeriod(studentId, academicYear, term)
   },
 }

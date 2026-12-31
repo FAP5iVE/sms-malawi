@@ -65,4 +65,12 @@ export interface RetentionRow {
   totalCount: number
 }
 
-export type RetentionContribution = (db: HistoryDb) => Promise<RetentionRow[]>
+/** The students Student 360 has found past a period (INT-6). HC counts its own rows for them. */
+export interface RetentionDue {
+  /** Left or graduated 2 years ago or more: support needs, welfare and case free text. */
+  welfare: string[]
+  /** The same, less those who still owe fees: guardian contact details and old identity values. */
+  contacts: string[]
+}
+
+export type RetentionContribution = (db: HistoryDb, due?: RetentionDue) => Promise<RetentionRow[]>

@@ -6,7 +6,7 @@
  */
 import { describe, expect, it } from 'vitest'
 import {
-  PENDING_READERS, pendingReaderViolations, productionFiles, unfilteredSupportNeedReads, type SourceFile,
+  ALL_NEEDS_READERS, PENDING_READERS, pendingReaderViolations, productionFiles, unfilteredSupportNeedReads, type SourceFile,
 } from './laneRules'
 
 const path = 'apps/web/src/server/services/careService.ts'
@@ -15,7 +15,8 @@ const reads = (text: string) => unfilteredSupportNeedReads([file(text)])
 
 describe('support-need readers', () => {
   it('in the repository all leave ended needs out', () => {
-    expect(pendingReaderViolations(unfilteredSupportNeedReads(productionFiles()), PENDING_READERS)).toEqual([])
+    const expected = { ...PENDING_READERS, ...ALL_NEEDS_READERS }
+    expect(pendingReaderViolations(unfilteredSupportNeedReads(productionFiles()), expected)).toEqual([])
   })
 
   it.each(['findMany', 'findFirst', 'findUnique', 'count', 'groupBy', 'aggregate'])('flag an unfiltered %s', (method) => {

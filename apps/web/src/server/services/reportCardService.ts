@@ -122,7 +122,8 @@ import type { jsPDF } from 'jspdf'
 import { loadSignatureImage } from '@/server/services/signatureService'
 import * as attendanceService from '@/server/services/attendanceService'
 import { sealCommentEdit } from '@/server/services/history/resultSealing' // HC-SEAM:comment-seal
-import { manebSitting, publishedReportCard } from '@/server/services/history/reportCardFromRevision' // HC-SEAM:reportcard
+import { showsValidationStamp } from '@shared/utils/reportCard'
+import { classSatIn, manebSitting, publishedReportCard } from '@/server/services/history/reportCardFromRevision' // HC-SEAM:reportcard
 import { issueReportCard } from '@/server/services/history/documentService' // HC-SEAM:doc-serve
 import {
   FORM_NUMBERS, MSCE_AGGREGATE_BEST, MSCE_AGGREGATE_SUBJECT_COUNT, MSCE_AGGREGATE_WORST,
@@ -303,7 +304,10 @@ export async function getReportCardData(
   }
 
   // [HC-2.4] A MANEB term has no term result, so the class is the one the candidate sat it in.
-  const klass = (await manebSitting(studentId, academicYear, term)) ?? student.class
+  // [INT-5] Any other unpublished term: the class held then, not the class held today.
+  const klass = (await manebSitting(studentId, academicYear, term))
+    ?? (await classSatIn(studentId, academicYear, term)) // HC-SEAM:reportcard
+    ?? student.class
   const classForm = klass?.form ?? 1
 
   // Attendance — real Attendance model (R6), via the shared term-summary
@@ -377,8 +381,8 @@ export async function getReportCardData(
         orderBy: { createdAt: 'asc' },
       })
     : []
-  const classTeacherEntry = comments.find((c) => c.authorUid === student.class?.teacherId)
-  const headTeacherEntry  = comments.find((c) => c.authorUid !== student.class?.teacherId)
+  const classTeacherEntry = comments.find((c) => c.authorUid === klass?.teacherId)
+  const headTeacherEntry  = comments.find((c) => c.authorUid !== klass?.teacherId)
 
   // The head teacher who signs is the directory's Head Teacher; only if the
   // directory has none do we fall back to whoever wrote the head's comment.
@@ -455,7 +459,7 @@ export async function getReportCardData(
       ? (annualResult.promoted ? 'PASS_AND_PROCEED' : 'REPEAT')
       : null
 
-  const nextForm = student.class ? student.class.form + 1 : null
+  const nextForm = klass ? klass.form + 1 : null
   const nextClass = nextForm && nextForm <= Math.max(...FORM_NUMBERS) ? `Form ${nextForm}` : undefined
 
   // classPosition/classTotal are written by computeTermResults() alongside
@@ -944,11 +948,13 @@ export function generateReportCardPDF(data: PdfReportCardData): Buffer {
     x: M_X + cardW + 4, y, w: cardW, h: SIGN_H, title: maneb ? 'Head teacher' : "Head teacher's comment",
     comment: maneb ? null : data.headTeacherComment, name: data.headTeacher, role: data.headTeacherTitle, stampSide: true, signature: data.headTeacherSignature,
   })
-  drawStamp(doc, {
-    cx: M_X + CW - stampR - 1, cy: y + SIGN_H - stampR - 1.2, r: stampR,
-    schoolName: data.schoolName, place: data.schoolPlace ?? '',
-    label: 'Official', date: fmtCardDate(data.issueDate, tz, 'short'), caption: 'Validated', color: C.navy,
-  })
+  if (showsValidationStamp(data)) {
+    drawStamp(doc, {
+      cx: M_X + CW - stampR - 1, cy: y + SIGN_H - stampR - 1.2, r: stampR,
+      schoolName: data.schoolName, place: data.schoolPlace ?? '',
+      label: 'Official', date: fmtCardDate(data.issueDate, tz, 'short'), caption: 'Validated', color: C.navy,
+    })
+  }
 
   // ── 8. Footer (pinned to the bottom margin) ───────────────────────────────
   const fy = PAGE_H - M_BOTTOM - FOOT_H + 1

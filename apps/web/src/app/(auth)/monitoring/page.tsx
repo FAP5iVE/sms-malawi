@@ -75,9 +75,14 @@ export default function MonitoringPage() {
           </div>
           <p className="text-sm text-muted mt-0.5">Live system health, errors, and outages</p>
           {isAdmin && (
-            <Link href="/monitoring/data-checks" className="app-action inline-flex min-h-11 items-center text-sm">
-              Open data checks
-            </Link>
+            <div className="flex flex-wrap gap-x-6">
+              <Link href="/monitoring/data-checks" className="app-action inline-flex min-h-11 items-center text-sm">
+                Open data checks
+              </Link>
+              <Link href="/monitoring/retention" className="app-action inline-flex min-h-11 items-center text-sm">
+                Open retention review
+              </Link>
+            </div>
           )}
         </div>
 

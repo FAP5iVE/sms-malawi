@@ -4,12 +4,16 @@
  * [CHANGE TYPE]: NEW FILE
  * [PLAN]: Student 360 SIS-6.2 (row 6A-18).
  * [PURPOSE]: Class history, year outcomes, published term results and attendance by term. A block the viewer may not
- *   see is absent from the server's answer and is not drawn.
+ *   see is absent from the server's answer and is not drawn. Historical Continuity's result versions and issued
+ *   documents sit under them (INT-4), each for those who hold its permission.
  */
 'use client'
 
+import { ResultVersionHistory } from '@/components/history/ResultVersionHistory' // HC-SEAM:ui-versions
+import { StudentDocumentsList } from '@/components/history/StudentDocumentsList'
 import { ClassHistoryCard } from '@/components/students/ClassHistoryCard'
 import { SectionError, SectionLoading, sectionHeading } from '@/components/students/record/SectionState'
+import { usePermissions } from '@/hooks/usePermissions'
 import { useStudentAcademics } from '@/hooks/useStudents'
 import { useEffectiveViewingPeriod } from '@/hooks/useViewingPeriod'
 import { formatScore } from '@/lib/reportFormat'
@@ -25,6 +29,7 @@ const OUTCOME_WORDS: Record<ApiStudentYearOutcomeRow['outcome'], string> = {
 export function AcademicsTab({ studentId }: { studentId: string }) {
   const { data, isLoading, refetch } = useStudentAcademics(studentId)
   const viewing = useEffectiveViewingPeriod()
+  const { can } = usePermissions()
 
   if (isLoading) return <SectionLoading label="Loading academics" />
   if (!data) return <SectionError message="The academic record could not be loaded." onRetry={() => void refetch()} />
@@ -92,6 +97,19 @@ export function AcademicsTab({ studentId }: { studentId: string }) {
               ))}
             </ul>
           )}
+        </section>
+      )}
+
+      {/* HC-SEAM:ui-versions — what this term's results said each time they were finalised. */}
+      {can('exam.viewAllResults') && (
+        <ResultVersionHistory studentId={studentId} academicYear={viewing.academicYear} term={viewing.term} />
+      )}
+
+      {/* The server lists issued documents to those who may issue them. */}
+      {can('exam.generateReportCard') && (
+        <section>
+          <h2 className={sectionHeading}>Report cards and transcripts issued</h2>
+          <StudentDocumentsList studentId={studentId} />
         </section>
       )}
     </div>

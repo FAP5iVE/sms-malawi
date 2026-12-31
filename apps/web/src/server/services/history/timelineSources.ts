@@ -8,7 +8,9 @@
  */
 import 'server-only'
 import { SUPPORT_NEED_LABELS } from '@shared/constants/malawi'
-import { ATTENDANCE_REASON_LABELS, IDENTITY_FIELD_LABELS, type IdentityField } from '@shared/schemas/history'
+import {
+  ATTENDANCE_REASON_LABELS, IDENTITY_FIELD_LABELS, type IdentityField, type SealedTermResult,
+} from '@shared/schemas/history'
 import { hasPermission } from '@shared/types/permissions'
 import type { TimelineSource } from './contracts'
 import { parseTermScope } from './documentService'
@@ -105,6 +107,13 @@ const supportNeedsEnded: TimelineSource = async ({ db, studentId, viewer, before
   })
 }
 
+const resultSummary = (academicYear: string, sealed: SealedTermResult) => [
+  academicYear,
+  `Average ${Number(sealed.average).toFixed(1)}`,
+  ...(sealed.aggregatePoints !== null ? [`${sealed.aggregatePoints} points`] : []),
+  sealed.passStatus ? 'Pass' : 'Not passed',
+].join(' · ')
+
 /** HC-2.1. Each published version of a term's results. Reasons for a change are read in the version history. */
 const resultRevisions: TimelineSource = async ({ db, studentId, viewer, before, limit }) => {
   if (!hasPermission(viewer.role, 'report.viewAnyStudentPerformance')) return []
@@ -112,7 +121,9 @@ const resultRevisions: TimelineSource = async ({ db, studentId, viewer, before, 
     where: { studentId, ...(before ? { releasedAt: { lt: before } } : {}) },
     orderBy: { releasedAt: 'desc' },
     take: limit + 1,
-    select: { id: true, term: true, revisionNo: true, releasedAt: true, releasedByUid: true },
+    select: {
+      id: true, academicYear: true, term: true, revisionNo: true, releasedAt: true, releasedByUid: true, content: true,
+    },
   })
   if (rows.length === 0) return []
   const staff = await db.staffProfile.findMany({
@@ -128,6 +139,7 @@ const resultRevisions: TimelineSource = async ({ db, studentId, viewer, before, 
       chapter: 'academics',
       type: 'published',
       title: `Term ${r.term} results published (version ${r.revisionNo})`,
+      summary: resultSummary(r.academicYear, r.content as unknown as SealedTermResult),
       ...(role ? { actor: { role } } : {}),
     }
   })

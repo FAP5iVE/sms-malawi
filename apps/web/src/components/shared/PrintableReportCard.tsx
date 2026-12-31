@@ -86,6 +86,7 @@ import { useReactToPrint }   from 'react-to-print'
 import { Printer, X }        from 'lucide-react'
 import { useGradingScales }  from '@/hooks/useSettings'
 import { FONT_BODY, FONT_HEAD, LetterheadPanel, PAPER } from '@/components/shared/PrintLetterhead'
+import { showsValidationStamp } from '@shared/utils/reportCard'
 import { MSCE_AGGREGATE_BEST, MSCE_AGGREGATE_SUBJECT_COUNT, MSCE_AGGREGATE_WORST, getGradingTrack } from '@shared/constants/malawi'
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -591,9 +592,11 @@ export function PrintableReportCardPage({ data }: { data: ReportCardData }) {
         <div style={{ display: 'flex', gap: '4mm', flex: '0 0 auto' }}>
           <SignCard title={maneb ? 'Class Teacher' : "Class Teacher's Comment"} comment={maneb ? null : data.classTeacherComment} name={data.classTeacher} role={data.classTeacherTitle} stampSide={false} />
           <SignCard title={maneb ? 'Head Teacher' : "Head Teacher's Comment"} comment={maneb ? null : data.headTeacherComment} name={data.headTeacher} role={data.headTeacherTitle} stampSide>
-            <div style={{ position: 'absolute', right: '1mm', bottom: '1.2mm' }}>
-              <SchoolStamp schoolName={data.schoolName} place={data.schoolPlace ?? ''} label="Official" date={fmtDay(data.issueDate, tz, 'short')} caption="Validated" color={PAPER.navy} size="21mm" />
-            </div>
+            {showsValidationStamp(data) && (
+              <div style={{ position: 'absolute', right: '1mm', bottom: '1.2mm' }}>
+                <SchoolStamp schoolName={data.schoolName} place={data.schoolPlace ?? ''} label="Official" date={fmtDay(data.issueDate, tz, 'short')} caption="Validated" color={PAPER.navy} size="21mm" />
+              </div>
+            )}
           </SignCard>
         </div>
 

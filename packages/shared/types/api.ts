@@ -2529,8 +2529,8 @@ export interface ApiInstallmentPlan {
 // [Student 360 SIS-0.1] Student data integrity report (GET /students/integrity-report).
 export type ApiIntegritySeverity = 'high' | 'medium'
 export interface ApiIntegritySample {
-  /** Which kind of record the id belongs to, so the screen can link to it. */
-  entity: 'student' | 'application'
+  /** Which kind of record the id belongs to, so the screen can link to it. 'academicYear' links to its term dates. */
+  entity: 'student' | 'application' | 'academicYear'
   id: string
   /** Name to show in the link: registration number and name, or the applicant's name. */
   label?: string
@@ -2551,6 +2551,46 @@ export interface ApiIntegrityReport {
   generatedAt: string
   academicYear: string
   checks: ApiIntegrityCheck[]
+}
+
+// [Student 360 SIS-7.1] Retention review (GET /students/retention-report).
+export type ApiRetentionRuleId = 'academic' | 'welfare' | 'guardians' | 'applications' | 'logins' | 'finance'
+
+export interface ApiRetentionGroup {
+  /** due: past its period. held: past its period but kept for a stated reason. decide: a person has to decide. */
+  kind: 'due' | 'held' | 'decide'
+  label: string
+  /** Records of this kind. */
+  count: number
+  /** At most 20 of the people they belong to. */
+  samples: ApiIntegritySample[]
+}
+
+export interface ApiRetentionRule {
+  id: ApiRetentionRuleId
+  title: string
+  /** What the retention rule says, in words. */
+  policy: string
+  /** People with something past its period; null for data that is always kept. */
+  due: number | null
+  groups: ApiRetentionGroup[]
+}
+
+/** A Historical Continuity table that follows one of the rules above. */
+export interface ApiRetentionHistoryRow {
+  table: string
+  label: string
+  rule: string
+  eligibleCount: number
+  totalCount: number
+}
+
+export interface ApiRetentionReport {
+  generatedAt: string
+  rules: ApiRetentionRule[]
+  history: ApiRetentionHistoryRow[]
+  /** People who have left but carry no leaving date, so no period can be counted for them. Null when there are none. */
+  undated: ApiRetentionGroup | null
 }
 
 // ─── PROMOTION DRIFT (Student 360 SIS-1.7) ────────────────

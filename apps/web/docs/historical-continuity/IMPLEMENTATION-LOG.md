@@ -517,3 +517,21 @@ Built on `hc/3-change-history` from `feat/student-360` at `8935f85` (`main` was 
 - Local Postgres 16, before `feat/student-360` was merged in (no table HC-3 reads changed in that merge): all migrations applied; paging under concurrent inserts, rollback of HR and asset changes, and the two outside sources passed (5 tests, not committed).
 - Not run: the screens inside the running app, the Neon adapter.
 - Review was a self-review.
+
+## 2026-12-31: integration tasks INT-3 to INT-8 (on `feat/student-360`)
+
+| Task | State |
+|---|---|
+| INT-3 | Done. Data checks runs IC-15 to IC-18. |
+| INT-4 | Done except the as-at statement picker, which is part of HC-4. `ResultVersionHistory` moved from the profile's Overview to the Academics tab (seam `ui-versions`), with the issued documents. |
+| INT-5 | Done. `placementReader` asks the placement history first. `ports.ts` may import `enrollmentService`; the lane test allows that one import. |
+| INT-6 | Done. The retention review passes the due ids to the HC contribution. |
+| INT-7 | Verified: `PENDING_READERS` is empty. |
+| INT-8 | Done: `studentStory.itest.ts`. |
+
+**Changed in HC files:** the "results published" timeline line now carries year, average and pass, because it replaces
+Student 360's line for viewers who see versions. Admin, head and finance hold the key; the academics chapter is still
+what shows it.
+
+HC-3 was merged into the branch the same day, after this work was committed; the two were then merged and checked
+together. HC-4 is not built. Verification is in the Student 360 log. Self-review only.
