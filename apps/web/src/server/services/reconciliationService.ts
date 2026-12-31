@@ -139,6 +139,11 @@ interface Movement {
   net: number
   /** Tambala already tied to statement lines (a positive number). */
   matched: number
+  /**
+   * [P9-05] Legacy cash carried into this account (PR-29). The bank showed the money long ago, so lines can be matched
+   * to it but what is left of it is not an item the bank has yet to show.
+   */
+  carried: boolean
 }
 
 interface MovementRow {
@@ -151,6 +156,7 @@ interface MovementRow {
   occurredAt: Date
   status: string
   reversalOfId: string | null
+  direction: string
   net: Prisma.Decimal
   matched: Prisma.Decimal
 }
@@ -168,7 +174,7 @@ async function loadMovements(
   const rows = await db.$queryRaw<MovementRow[]>`
     SELECT ft."id", ft."transactionNumber", ft."type"::text AS "type", ft."sourceType"::text AS "sourceType",
            ft."sourceId", ft."eventKey", ft."occurredAt", ft."status"::text AS "status", ft."reversalOfId",
-           SUM(jl."debit" - jl."credit") AS "net",
+           ft."direction"::text AS "direction", SUM(jl."debit" - jl."credit") AS "net",
            COALESCE((
              SELECT SUM(rm."amount") FROM "reconciliation_matches" rm
              JOIN "statement_lines" sl ON sl."id" = rm."statementLineId"
@@ -200,6 +206,7 @@ async function loadMovements(
     reversal: row.reversalOfId !== null,
     net: cents(row.net),
     matched: cents(row.matched),
+    carried: row.sourceType === 'HISTORICAL_REPAIR' && row.direction === 'NONE',
   }))
 }
 
@@ -1245,7 +1252,8 @@ export async function reconcilingItems(importId: string): Promise<{
   if (!statement) throw new FinancialError('NOT_FOUND', 404, 'That statement does not exist.')
   const account = await loadAccount(prisma, statement.financialAccountId)
   const asAt = dayText(statement.periodEnd)
-  const open = (await loadMovements(prisma, account, { through: asAt, matchedThrough: asAt })).filter((m) => remainingOf(m) !== 0)
+  const open = (await loadMovements(prisma, account, { through: asAt, matchedThrough: asAt }))
+    .filter((m) => !m.carried && remainingOf(m) !== 0)
   const [details, lines] = await Promise.all([
     describeMovements(prisma, open, account.id),
     prisma.statementLine.findMany({
@@ -1317,6 +1325,7 @@ export async function reconciliationSummary(importId: string, db: Db = prisma): 
   let outIn = 0
   let outOut = 0
   for (const movement of movements) {
+    if (movement.carried) continue
     const remaining = remainingOf(movement)
     if (remaining > 0) outIn += remaining
     else outOut -= remaining

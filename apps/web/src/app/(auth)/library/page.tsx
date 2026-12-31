@@ -879,7 +879,7 @@ function ReturnBookModal({
           </div>
           <div>
             <label htmlFor="return-fee" className="text-xs text-muted mb-1 block">
-              Amount to charge the borrower (MK) <span className="text-muted/70">(optional: leave blank for no charge)</span>
+              Amount to charge the borrower (MWK) <span className="text-muted/70">(optional: leave blank for no charge)</span>
             </label>
             <input
               id="return-fee"
@@ -1144,7 +1144,7 @@ function AssessFineModal({ onClose }: { onClose: () => void }) {
         <input id="fine-book-title" value={bookTitle} onChange={(e) => setBookTitle(e.target.value)} className="w-full border border-base rounded-lg px-3 py-2 text-sm bg-page min-h-11" />
       </div>
       <div>
-        <label htmlFor="fine-amount" className="text-xs text-muted mb-1 block">Amount (MK)</label>
+        <label htmlFor="fine-amount" className="text-xs text-muted mb-1 block">Amount (MWK)</label>
         <input id="fine-amount" type="number" min="0" value={amount} onChange={(e) => setAmount(e.target.value)} className="w-full border border-base rounded-lg px-3 py-2 text-sm bg-page min-h-11" />
       </div>
       <div>
@@ -1460,7 +1460,7 @@ function LibraryContent() {
   function downloadTreasuryCsv() {
     const paid = allFines.filter((f) => f.status === 'PAID')
     const rows = [
-      ['Borrower', 'Book', 'Reason', 'Amount (MK)', 'Paid At'],
+      ['Borrower', 'Book', 'Reason', 'Amount (MWK)', 'Paid At'],
       ...paid.map((f) => [f.borrowerName, f.bookTitle, f.reason, String(f.amount), f.paidAt ? new Date(f.paidAt).toLocaleDateString() : '']),
     ]
     const csv = rows.map((r) => r.map((cell) => `"${String(cell).replace(/"/g, '""')}"`).join(',')).join('\n')
@@ -1501,7 +1501,7 @@ function LibraryContent() {
     let rows: string[][] = []
     let filename = 'library-report.csv'
     if (reportsSubTab === 'fines') {
-      rows = [['Fine number', 'Borrower', 'Book', 'Reason', 'Amount (MK)', 'Paid (MK)', 'Status'], ...fines.map((f) => [f.fineNumber ?? '', f.borrowerName, f.bookTitle, f.reason, String(f.amount), String(f.amountPaid), statusWord(f.status)])]
+      rows = [['Fine number', 'Borrower', 'Book', 'Reason', 'Amount (MWK)', 'Paid (MWK)', 'Status'], ...fines.map((f) => [f.fineNumber ?? '', f.borrowerName, f.bookTitle, f.reason, String(f.amount), String(f.amountPaid), statusWord(f.status)])]
       filename = 'fines-and-penalties-ledger.csv'
     } else if (reportsSubTab === 'catalogDist' && catalogReport) {
       rows = [['Category', 'Titles', 'Copies', 'Available'], ...catalogReport.byCategory.map((c) => [c.category, String(c.titleCount), String(c.copyCount), String(c.availableCount)])]
@@ -1534,7 +1534,7 @@ function LibraryContent() {
 
       <ModuleSurface>
       {/* Summary stat tiles — [R21] added a 5th "Pending Fines" tile
-          (MK amount, from the new pendingFinesAmount stat) matching the
+          (MWK amount, from the new pendingFinesAmount stat) matching the
           screenshot's 5-tile layout; On Loan now uses the same Repeat
           icon as the Borrowings tab. */}
       {s && (

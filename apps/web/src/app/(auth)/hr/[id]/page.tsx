@@ -564,7 +564,7 @@ function StaffProfileContent() {
             <div className="flex justify-between text-sm gap-4">
               <span className="text-muted">Remaining balance</span>
               <span className="font-heading font-bold text-tone-amber">
-                {activeLoan.balance.toLocaleString('en-MW', { style: 'currency', currency: 'MWK', minimumFractionDigits: 2 })}
+                {activeLoan.balance.toLocaleString('en-MW', { style: 'currency', currency: 'MWK', currencyDisplay: 'code', minimumFractionDigits: 2 })}
               </span>
             </div>
           </div>

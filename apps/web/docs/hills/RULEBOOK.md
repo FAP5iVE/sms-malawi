@@ -43,7 +43,7 @@ The scan is line based. It misses multi-line strings, so it is a ratchet, and a 
 - R4.5 Empty states always have a next action, with different words for first use, no results and filtered-empty. [read: Apple, Apollo]
 - R4.6 Sentence case. No exclamation marks except real celebration. Sentences about 25 words or fewer. No "Click" on touch screens. [read: Apollo, Apple]
 - R4.7 Plain words for readers with English as a second language: no idioms, no "e.g./i.e./etc.", no slashes, "not" in full. Words to avoid: delve, seamless, robust, comprehensive, streamline, empower, leverage, insights, at a glance, all in one place, stay on top of, hub, portal. [read: Home Office Digital, Civil Service; the UI list is ours]
-- R4.8 School words: Fees, Marks, Term, Form, Guardian, Report card. Money as "MK 18,450,000". Never show raw enum values (PENDING_APPROVAL) or internal words (payload, entity, workspace, module, record id). [ours]
+- R4.8 School words: Fees, Marks, Term, Form, Guardian, Report card. Money as "MWK 18,450,000". Never show raw enum values (PENDING_APPROVAL) or internal words (payload, entity, workspace, module, record id). [ours]
 - R4.9 Em dashes are removed from visible text unless a real range or pause needs one. [ours, from Wikipedia "Signs of AI writing" [read]]
 - R4.10 One sign is not proof. Density matters. Every rewritten line is read aloud once by a person. [read: Wikipedia guide]
 
@@ -101,7 +101,7 @@ The scan is line based. It misses multi-line strings, so it is a ratchet, and a 
 - R10.3 Bars start at zero. No dual axis, no 3D, no shadows. Lines 4 at most. Direct labels, legend only if needed. On phones prefer horizontal bars. [read]
 - R10.4 Every chart has a text alternative or data table directly under it (collapsible). [read: Analysis Function checklist]
 - R10.5 KPI tile: label (12px, no abbreviations), value (largest), change with symbol and colour, comparison ("vs last term"). 4 tiles per page, never more than 6. Value size: `text-xl` by default; `sm:text-2xl` only in a strip of 4 or fewer wide tiles (module-page stat tiles stay `text-xl`). [read: NHSBSA, Setproduct; owner decision 17 Nov 2026]
-- R10.6 Numbers: exact under 1,000, then 1.2K style in tiles only; money without cents in summaries ("MK 18,450,000"). "Last updated" time on dashboards and reports. [read: Setproduct]
+- R10.6 Numbers: exact under 1,000, then 1.2K style in tiles only; money without cents in summaries ("MWK 18,450,000"). "Last updated" time on dashboards and reports. [read: Setproduct]
 - R10.7 Audit: 23 BarChart, 6 ComposedChart, 4 AreaChart, 2 LineChart, 2 PieChart usages. Each is checked against R10.2 to R10.4. The two pies are checked against the pie rule.
 - R10.8 Report cards (HTML view): the same surface, tint tiles for marks, school crest and name at the top, term and form, marks table, remarks, signatures. Grading logic is untouched. [ours]
 
@@ -115,7 +115,7 @@ The scan is line based. It misses multi-line strings, so it is a ratchet, and a 
 - R11.2 Logo: a hosted PNG on a stable https URL of the app, displayed at 56px crest (2x source), with `alt="Chikangawa Hills Academy"`, on a solid navy band, and the school name as live text next to it so the email still makes sense with images blocked. Not base64 (Outlook blocks it), not CID. [read: Mailtrap]
 - R11.3 Dark mode: `color-scheme` and `supported-color-schemes` meta tags; solid navy band stays navy; body colours chosen so both a normal and a partly inverted client read. [read: Litmus]
 - R11.4 Subject about 50 characters, key fact first, no sender name repeated, absolute dates, expiry time on links. Plain-text part mirrors the HTML fields. From name is the school, never "noreply". [read: Postmark]
-- R11.5 Fee receipt order: one-sentence summary ("MK 120,000 received for Term 1 fees for Chimwemwe Banda"), items, payer, balance, how to report a problem, school contact, thanks. Content stays what the templates send today; only order, wording and layout change. [read: Postmark receipts]
+- R11.5 Fee receipt order: one-sentence summary ("MWK 120,000 received for Term 1 fees for Chimwemwe Banda"), items, payer, balance, how to report a problem, school contact, thanks. Content stays what the templates send today; only order, wording and layout change. [read: Postmark receipts]
 - R11.6 Templates in scope (10 plus the shared `base.ts` shell): announcement, application-received, contract-alert, fee-reminder, leave-update, newsletter-confirm, overdue-library, password-reset, placement-update, result-release, and the `base.ts` shell.
 - R11.7 PDFs and exports share the existing `pdfBranding.ts` kit (letterhead with logo, stamp, signatory). Improve inside that kit so every document (report cards, receipts, report exports, exam documents) gets the same letterhead, reference line, "Page x of y" and footer. [ours; A4 numbers not researched]
 - R11.8 CSV and Excel exports: same column titles as the screen, plain headers, no formulas in text cells. [ours; unverified source]

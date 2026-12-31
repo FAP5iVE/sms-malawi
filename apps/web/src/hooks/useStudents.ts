@@ -27,7 +27,7 @@
  *   Student.id is expected.
  * [DEPENDS ON]: W/lib/api-client.ts
  */
-import { useQueries, useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
+import { useInfiniteQuery, useQueries, useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import type {
   CreateStudentInput,
   UpdateStudentInput,
@@ -52,6 +52,10 @@ import type {
   ApiStudentUpdateResult,
 } from '@shared/types/api'
 import type { ClearanceSnapshot } from '@shared/types/clearance'
+import type { TimelineChapter } from '@shared/schemas/studentTimeline'
+import type {
+  ApiStudent360Academics, ApiStudent360Accounts, ApiStudent360Care, ApiTimelineResponse,
+} from '@shared/types/api'
 import type { ApiStudentDetail } from '@/server/services/studentService'
 import { apiFetch, queryKeys } from '@/lib/api-client'
 import { useAuthStore } from '@/store/authStore'
@@ -316,6 +320,7 @@ function useWelfareInvalidation(studentId: string) {
   const qc = useQueryClient()
   return () => {
     qc.invalidateQueries({ queryKey: welfareKey(studentId) })
+    qc.invalidateQueries({ queryKey: queryKeys.students.section(studentId, 'care') })
     qc.invalidateQueries({ queryKey: ['student-welfare-summary'] })
   }
 }
@@ -363,6 +368,41 @@ export function useStudentPlacements(studentId: string, enabled = true) {
     select:   (data) => data.placements,
   })
 }
+
+// ─── Student 360 SIS-6: story and section tabs ───────────
+// Each tab is read when it is opened, and read again every time it is opened.
+
+export function useStudentTimeline(studentId: string, chapter: TimelineChapter | null) {
+  return useInfiniteQuery({
+    queryKey: queryKeys.students.timeline(studentId, chapter),
+    enabled: !!studentId,
+    refetchOnMount: 'always',
+    initialPageParam: null as string | null,
+    queryFn: ({ pageParam }) => {
+      const params = new URLSearchParams()
+      if (chapter) params.set('chapters', chapter)
+      if (pageParam) params.set('before', pageParam)
+      const text = params.toString()
+      return apiFetch<ApiTimelineResponse>(`/students/${studentId}/timeline${text ? `?${text}` : ''}`)
+    },
+    getNextPageParam: (last) => last.nextCursor,
+  })
+}
+
+function useStudentSection<T>(studentId: string, section: 'academics' | 'accounts' | 'care') {
+  return useQuery({
+    queryKey: queryKeys.students.section(studentId, section),
+    queryFn: () => apiFetch<T>(`/students/${studentId}/360/${section}`),
+    enabled: !!studentId,
+    refetchOnMount: 'always',
+  })
+}
+
+export const useStudentAcademics = (studentId: string) =>
+  useStudentSection<ApiStudent360Academics>(studentId, 'academics')
+export const useStudentAccounts = (studentId: string) =>
+  useStudentSection<ApiStudent360Accounts>(studentId, 'accounts')
+export const useStudentCare = (studentId: string) => useStudentSection<ApiStudent360Care>(studentId, 'care')
 
 export interface ChangeStudentStatusInput {
   status: 'ACTIVE' | 'GRADUATED' | 'ARCHIVED'

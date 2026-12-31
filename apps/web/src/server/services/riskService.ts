@@ -67,6 +67,7 @@ import { SETTING_KEYS }         from '@shared/types/settings'
 import { formatMWK }            from '@shared/constants/malawi'
 import { hasPermission }        from '@shared/types/permissions'
 import type { UserRole }        from '@shared/types/roles'
+import { ABSENCE_STREAK_DAYS }  from '@shared/schemas/studentTimeline'
 
 // ─────────────────────────────────────────────────────────────────────────────
 // TYPES
@@ -181,7 +182,7 @@ const LEVEL_MEDIUM_AT = 25
 const DECLINE_MEDIUM_POINTS = 15
 const DECLINE_LOW_POINTS    = 8
 /** Consecutive absences that count as a streak. */
-const STREAK_HIGH   = 5
+const STREAK_HIGH   = ABSENCE_STREAK_DAYS
 const STREAK_MEDIUM = 3
 /** A streak only matters while it is ongoing: latest record this recent. */
 const STREAK_RECENT_DAYS = 14

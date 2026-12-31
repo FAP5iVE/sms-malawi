@@ -54,6 +54,9 @@ import { parsePageParams } from '@/lib/requestLimits'
 import * as studentIntegrityService from '@/server/services/studentIntegrityService'
 import * as enrollmentService from '@/server/services/enrollmentService'
 import * as studentCaseService from '@/server/services/studentCaseService'
+import * as student360Service from '@/server/services/student360Service'
+import * as studentTimelineService from '@/server/services/studentTimelineService'
+import { TimelineQuerySchema } from '@shared/schemas/studentTimeline'
 import { OpenCaseSchema } from '@shared/schemas/studentCase'
 import { z } from 'zod'
 
@@ -393,6 +396,64 @@ studentsRouter.get(
       ...(exitRecord ? { exitRecord } : {}),
       ...(loginSyncFailed ? { loginSyncFailed } : {}),
     })
+  }
+)
+
+// ─────────────────────────────────────────────────────────
+//  STUDENT 360 (SIS-6): the story and the sections of one student's page.
+//  Each route states the permission that opens it; the services leave out any
+//  block or chapter the viewer may not see.
+// ─────────────────────────────────────────────────────────
+studentsRouter.get(
+  '/:id/timeline',
+  requirePermission('student.view'),
+  async (req: Request, res: Response) => {
+    const parsed = TimelineQuerySchema.safeParse(req.query)
+    if (!parsed.success) {
+      res.status(400).json({ error: parsed.error.issues[0]?.message ?? 'Invalid story request.' })
+      return
+    }
+    try {
+      res.json(await studentTimelineService.timeline(String(req.params['id'] ?? ''), parsed.data, req.user!))
+    } catch (err) {
+      return sendError(res, err, { tags: { module: 'students', route: 'timeline' } })
+    }
+  }
+)
+
+studentsRouter.get(
+  '/:id/360/academics',
+  requirePermission('student.view'),
+  async (req: Request, res: Response) => {
+    try {
+      res.json(await student360Service.academics(String(req.params['id'] ?? ''), req.user!))
+    } catch (err) {
+      return sendError(res, err, { tags: { module: 'students', route: '360-academics' } })
+    }
+  }
+)
+
+studentsRouter.get(
+  '/:id/360/accounts',
+  requireAnyPermission(['student.viewFeeStatus', 'student.viewLibraryStatus']),
+  async (req: Request, res: Response) => {
+    try {
+      res.json(await student360Service.accounts(String(req.params['id'] ?? ''), req.user!))
+    } catch (err) {
+      return sendError(res, err, { tags: { module: 'students', route: '360-accounts' } })
+    }
+  }
+)
+
+studentsRouter.get(
+  '/:id/360/care',
+  requireAnyPermission(['student.viewWelfare', 'student.viewRiskStatus']),
+  async (req: Request, res: Response) => {
+    try {
+      res.json(await student360Service.care(String(req.params['id'] ?? ''), req.user!))
+    } catch (err) {
+      return sendError(res, err, { tags: { module: 'students', route: '360-care' } })
+    }
   }
 )
 
@@ -849,7 +910,10 @@ studentsRouter.get(
   '/:id/welfare',
   requirePermission('student.viewWelfare'),
   async (req: Request, res: Response) => {
-    res.json(await studentService.getWelfare(String(req.params['id'] ?? '')))
+    const id = String(req.params['id'] ?? '')
+    const welfare = await studentService.getWelfare(id)
+    await student360Service.recordWelfareView(id, req.user!, 'welfare-card')
+    res.json(welfare)
   }
 )
 
@@ -908,7 +972,10 @@ studentsRouter.get(
   requirePermission('student.viewWelfare'),
   async (req: Request, res: Response) => {
     const includeEnded = req.query['includeEnded'] === 'true'
-    res.json(await listSupportNeeds(String(req.params['id'] ?? ''), { includeEnded }))
+    const id = String(req.params['id'] ?? '')
+    const needs = await listSupportNeeds(id, { includeEnded })
+    await student360Service.recordWelfareView(id, req.user!, 'support-needs')
+    res.json(needs)
   }
 )
 

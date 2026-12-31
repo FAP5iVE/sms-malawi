@@ -311,7 +311,7 @@
 
 | ID | Audit test | Disp | Mapped to |
 |---|---|---|---|
-| A2-TEST-01 | MK 100,000 payment → exactly one entry | IN | T-01 |
+| A2-TEST-01 | MWK 100,000 payment → exactly one entry | IN | T-01 |
 | A2-TEST-02 | Same payment request twice → no duplicate | IN | T-02 |
 | A2-TEST-03 | Post same journal concurrently → one succeeds | IN | T-03 |
 | A2-TEST-04 | Reverse twice → second rejected | IN | T-04 |

@@ -367,3 +367,53 @@ Run the integration suite once on a Neon branch. The migration is applied by the
 - `tsc --noEmit`, eslint on the hand-resolved files and `next build` (without migrations) pass.
 - Not run: any screen in a browser, anything against Neon, Firebase or production.
 - No separate reviewer: the author checked the merge.
+
+## 2026-12-29: SIS-6 Student 360
+
+Built on `feat/student-360` (29d3b3e). No migration.
+
+### Tasks
+| Task | Outcome |
+|---|---|
+| 6.1 | `studentTimelineService` and `GET /students/:id/timeline`: nine chapters, each gated by permission, 30 per page. V-10: the `studentId` indexes already exist, so none were added. |
+| 6.2 | `GET /students/:id/360/academics`: class history, year outcomes, published term results, attendance by term. |
+| 6.3 | `GET /students/:id/360/accounts`: fee statement, open invoices, scholarships and sponsors, library loans and fines. |
+| 6.4 | `GET /students/:id/360/care`: support needs, welfare entry (presence only) and cases. |
+| 6.5 | Profile tabs (Overview, Story, Academics, Accounts, Care) with loading, error and empty states. |
+| 6.6 | `student.welfare_viewed` audit entry on each welfare read, and labels in `AuditLogViewer`. |
+| 6.7 | Role-matrix tests against the real permission map (`student360.itest.ts`). |
+
+INT-1 (HC timeline sources and the Records chapter) is done. INT-4 is partly done: identity edits stay in Overview
+and past support needs show inside the welfare card. The result-version history and issued documents
+arrived with HC phase 2 and are mounted where HC put them. The as-at picker is not built. INT-3 is not part of this phase.
+
+### Choices made where the plan was silent or differs
+- **V-11:** the Academics results block and chapter are gated on `exam.viewReleasedResults`, not
+  `report.viewAnyStudentPerformance`. The latter would show results to finance and hide them from academic staff and
+  the exam officer.
+- The Welfare and Cases cards moved from Overview to the Care tab.
+- Overview stays mounted while another tab is open, so Print still prints the Overview.
+- Story groups events by academic year worked out from the date (September to August).
+- Academics shows every published term and marks the one being viewed.
+- Story chapter chips select one chapter at a time.
+- Opening Care records two welfare views (the care summary and the welfare card).
+- The new "Special need recorded" line does not name the type of need. HC's "Special need ended" line does, to
+  holders of `student.viewWelfare`; it was left as HC wrote it. **Owner to confirm which is wanted.**
+- HC timeline sources check the role's permissions without the `superUser` override.
+- Changed outside the SIS files: three HC tests (`laneRules.ts` seam list, `supportNeedEnd.test.ts` mock,
+  `StudentProfileHistory.test.tsx` navigation mock), the shared `test/setup.ts` (jsdom has no `scrollIntoView`), and
+  the endpoint inventory (four new routes).
+
+### Review
+No separate reviewer: the owner asked for the author to check the work.
+
+### Verification
+- Unit: 4,431 pass, 21 fail, the same 21 count as before this phase.
+- Integration: the student database files pass (124 tests) on a local Postgres 16. The rest of the database suite was
+  not run.
+- `tsc --noEmit`, eslint on the changed files (one warning that was already there) and `next build` (without
+  migrations) pass.
+- `hills:ratchets` matches the result before this phase apart from the file count. `hills:inventory:check` had already
+  drifted and was not rewritten.
+- Not run: any screen in a browser (including print and a 375px layout), `hills:contrast`, anything against Neon,
+  Firebase or production.

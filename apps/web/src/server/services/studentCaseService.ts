@@ -58,7 +58,7 @@ function canWrite(viewer: CaseViewer, domain: CaseDomain): boolean {
 }
 
 /** The cases this viewer is allowed to know about. Every read goes through it. */
-function visibleWhere(viewer: CaseViewer): Prisma.StudentCaseWhereInput {
+export function visibleWhere(viewer: CaseViewer): Prisma.StudentCaseWhereInput {
   const general: Prisma.StudentCaseWhereInput = can(viewer, 'student.viewRiskStatus')
     ? { domain: { not: 'WELFARE' } }
     : { domain: { not: 'WELFARE' }, ownerUid: viewer.uid }

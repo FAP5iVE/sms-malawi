@@ -695,7 +695,7 @@ function SalarySection({ staffId }: { staffId: string }) {
 
           {/* Base salary */}
           <div>
-            <label className={lbl} htmlFor="sf-baseSalary">Base salary (MK a month)</label>
+            <label className={lbl} htmlFor="sf-baseSalary">Base salary (MWK a month)</label>
             <div className="flex items-end gap-2">
               <input
                 id="sf-baseSalary"
@@ -747,7 +747,7 @@ function SalarySection({ staffId }: { staffId: string }) {
                   <li key={a.id} className="flex items-center justify-between gap-3 py-2.5 first:pt-0">
                     <div className="min-w-0">
                       <p className="text-sm text-body font-medium truncate">
-                        {a.type} <span className="text-muted font-normal">MK {Number(a.amount).toLocaleString()}</span>
+                        {a.type} <span className="text-muted font-normal">MWK {Number(a.amount).toLocaleString()}</span>
                       </p>
                       <p className="text-xs text-muted">
                         {a.recurring
@@ -782,7 +782,7 @@ function SalarySection({ staffId }: { staffId: string }) {
                     </select>
                   </div>
                   <div>
-                    <label className={lbl} htmlFor="sf-allow-amount">Amount (MK)</label>
+                    <label className={lbl} htmlFor="sf-allow-amount">Amount (MWK)</label>
                     <input
                       id="sf-allow-amount"
                       type="number"
@@ -858,17 +858,17 @@ function SalarySection({ staffId }: { staffId: string }) {
             <div className="border-t border-base pt-3 text-sm space-y-1">
               <div className="flex justify-between text-muted">
                 <span>Base salary</span>
-                <span>MK {(Number(baseSalary) || 0).toLocaleString()}</span>
+                <span>MWK {(Number(baseSalary) || 0).toLocaleString()}</span>
               </div>
               {recurringAllowances.map((a) => (
                 <div key={a.id} className="flex justify-between text-muted">
                   <span>{a.type} (recurring)</span>
-                  <span>MK {Number(a.amount).toLocaleString()}</span>
+                  <span>MWK {Number(a.amount).toLocaleString()}</span>
                 </div>
               ))}
               <div className="flex justify-between font-heading font-semibold text-body pt-1 border-t border-base mt-1">
                 <span>Monthly gross</span>
-                <span>MK {monthlyGross.toLocaleString()}</span>
+                <span>MWK {monthlyGross.toLocaleString()}</span>
               </div>
               {oneTimeAllowances.length > 0 && (
                 <p className="text-xs text-muted pt-1">

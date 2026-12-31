@@ -120,7 +120,7 @@ describe('controlAccountReport', () => {
   }
   const subLedgers = (over: Record<string, string> = {}) => [{
     invoices: '1000.00', libraryFines: '0', sponsorCharges: '0', advances: '0', expenses: '300.00', paye: '0', pensionEmployee: '0',
-    pensionEmployer: '0', otherStatutory: '0', studentCredits: '80.00', refunds: '0', ...over,
+    pensionEmployer: '0', otherStatutory: '0', studentCredits: '80.00', refunds: '0', loanPrincipal: '0', deferredFees: '0', ...over,
   }]
 
   it('reports each tie in the account\'s natural direction and says where they agree', async () => {
@@ -137,11 +137,19 @@ describe('controlAccountReport', () => {
   it('marks the ties it cannot work out as NOT_CHECKED with the reason, never as agreeing', async () => {
     h.queryRaw.mockResolvedValueOnce(ledger()).mockResolvedValueOnce(subLedgers()).mockResolvedValueOnce([{ applied: true }])
     const { ties } = await controlAccountReport()
-    for (const code of ['1150', '2100', '2210']) {
+    for (const code of ['2100']) {
       const t = ties.find((x) => x.accountCode === code)!
       expect(t).toMatchObject({ status: 'NOT_CHECKED', subLedgerTotal: null, difference: null })
       expect(t.note).toBeTruthy()
     }
+  })
+
+  it('ties staff loans and deferred fees to what the cutover carries over (P9-04)', async () => {
+    h.queryRaw.mockResolvedValueOnce(ledger({ '1150': '450.00', '2210': '-200.00' }))
+      .mockResolvedValueOnce(subLedgers({ loanPrincipal: '450.00', deferredFees: '250.00' })).mockResolvedValueOnce([{ applied: true }])
+    const { ties } = await controlAccountReport()
+    expect(ties.find((t) => t.accountCode === '1150')).toMatchObject({ ledger: '450.00', subLedgerTotal: '450.00', status: 'AGREES' })
+    expect(ties.find((t) => t.accountCode === '2210')).toMatchObject({ ledger: '200.00', difference: '-50.00', status: 'DIFFERS' })
   })
 
   it('a difference after the cutover is an exception; before it, it is expected and says so', async () => {
@@ -161,6 +169,6 @@ describe('controlAccountReport', () => {
       ['1100', '1110', '1120', '1150', '1160', '2000', '2100', '2110', '2120', '2121', '2130', '2200', '2210', '2250',
         // P8-05 and P8-06: fixed assets (cost, accumulated depreciation), stock, goods received not invoiced
         '1400', '1410', '1210', '2400'])
-    expect(CONTROL_TIES.filter((t) => t.key === null).map((t) => t.code)).toEqual(['1150', '2100', '2210'])
+    expect(CONTROL_TIES.filter((t) => t.key === null).map((t) => t.code)).toEqual(['2100'])
   })
 })

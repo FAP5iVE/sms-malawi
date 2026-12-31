@@ -33,7 +33,7 @@ import { uploadFileDirectly } from '@/lib/directUpload'
  * Response shape of GET /library/stats — mirrors
  * libraryService.getLibraryStats()'s return object (R15).
  * R21 adds pendingFinesAmount — the redesigned "Pending Fines" stat tile
- * needs the MK total, not just the infraction count.
+ * needs the MWK total, not just the infraction count.
  */
 export interface ApiLibraryStats {
   totalBooks:        number

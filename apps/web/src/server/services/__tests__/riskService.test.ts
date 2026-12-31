@@ -297,7 +297,7 @@ describe('school-wide views', () => {
     ])
     mp.invoice!.findMany.mockResolvedValue([{ studentId: 'stu-1', totalAmount: 100000, balance: 90000, dueDate: new Date(Date.now() + 86_400_000) }])
     const [full] = await risk.getHighRiskStudents(2, '2025/2026', 6)
-    expect(full!.topFactor).toContain('MK')
+    expect(full!.topFactor).toContain('MWK')
     const [hidden] = await risk.getHighRiskStudents(2, '2025/2026', 6, undefined, { fees: false, library: false, attendance: true })
     expect(hidden!.topFactor).toBe('A fee concern is flagged')
     // the cached ranking itself is not altered for the next viewer

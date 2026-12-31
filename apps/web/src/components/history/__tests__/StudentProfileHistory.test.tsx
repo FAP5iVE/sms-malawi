@@ -6,7 +6,7 @@ import { describe, expect, it, vi } from 'vitest'
 
 const h = vi.hoisted(() => ({ permissions: new Set<string>() }))
 
-vi.mock('next/navigation', () => ({ useParams: () => ({ id: 's1' }) }))
+vi.mock('next/navigation', () => ({ useParams: () => ({ id: 's1' }), useSearchParams: () => new URLSearchParams() }))
 vi.mock('react-to-print', () => ({ useReactToPrint: () => vi.fn() }))
 vi.mock('@/hooks/useStudents', () => ({
   useStudent: () => ({

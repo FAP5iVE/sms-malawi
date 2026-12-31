@@ -26,7 +26,7 @@ const plural = (n: number, one: string) => `${n} ${n === 1 ? one : `${one}s`}`
 const money = (text: string) => formatMWK(Number(text))
 
 /** Opens beside the dialog, so what was typed into it is not lost. */
-function ModuleLink({ href, label }: { href: string; label: string }) {
+export function ModuleLink({ href, label }: { href: string; label: string }) {
   return (
     <Link href={href} target="_blank" rel="noopener noreferrer" className={linkCls}>
       {label}
@@ -36,7 +36,7 @@ function ModuleLink({ href, label }: { href: string; label: string }) {
 }
 
 /** Only offered to someone whose finance page has the tab. Its own component: it asks the server which rules apply. */
-function AwardAndCreditLinks({ scholarship, credit }: { scholarship: boolean; credit: boolean }) {
+export function AwardAndCreditLinks({ scholarship, credit }: { scholarship: boolean; credit: boolean }) {
   const finance = useFinanceAccess()
   const before = useAuthStore((s) => s.role) === 'admin'
   return (

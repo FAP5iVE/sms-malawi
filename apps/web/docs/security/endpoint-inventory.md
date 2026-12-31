@@ -8,9 +8,9 @@ Every server entry point, extracted from source by `test/security/endpointInvent
 
 | Measure | Count |
 |---|---:|
-| Express endpoints (mounted under `/api`) | 890 |
-| — mutations (non-GET) | 433 |
-| — with a role/permission gate | 800 (402 mutations) |
+| Express endpoints (mounted under `/api`) | 909 |
+| — mutations (non-GET) | 443 |
+| — with a role/permission gate | 819 (412 mutations) |
 | — signed-in only, with a declared policy | 65 |
 | — public (no identity) | 25 |
 | — declared `cron-or-admin` | 1 |
@@ -200,6 +200,11 @@ A student token passes `verifyAuth`; any mutation that is reachable without a ga
 | `refund.pay` | admin, finance | finance | `finance.payRefund` |
 | `refund.request` | admin, finance | finance | `finance.manageRefunds` |
 | `refund.view` | admin, high_rank, finance | high_rank, finance | `finance.manageRefunds`, `finance.approveRefund`, `finance.payRefund` |
+| `repair.apply` | finance | finance | `finance.runHistoricalRepair` |
+| `repair.approve` | high_rank | high_rank | `finance.approveHistoricalRepair` |
+| `repair.prepare` | finance | finance | `finance.runHistoricalRepair` |
+| `repair.reverse` | high_rank | high_rank | `finance.approveHistoricalRepair` |
+| `repair.review` | finance | finance | `finance.runHistoricalRepair` |
 | `repair.scan` | finance | finance | `finance.runHistoricalRepair` |
 | `repair.view` | high_rank, finance | high_rank, finance | `finance.runHistoricalRepair`, `finance.approveHistoricalRepair` |
 | `salaryStructure.manage` | high_rank, finance, hr | high_rank, finance, hr | `hr.manageSalaryStructure`, `finance.manageSalaryStructure` |
@@ -660,6 +665,21 @@ Columns: **Client IDs** = path params plus `body` / `query` when the handler rea
 
 | M | Method | Path | Access | Declared policy | Client IDs |
 |:-:|---|---|---|---|---|
+|  | GET | `/api/finance-repair/batches` | `requireFinancePermission(repair.view)` |  | — |
+| ● | POST | `/api/finance-repair/batches` | `requireFinancePermission(repair.prepare)` |  | body |
+|  | GET | `/api/finance-repair/batches/:id` | `requireFinancePermission(repair.view)` |  | :id |
+| ● | POST | `/api/finance-repair/batches/:id/apply` | `requireFinancePermission(repair.apply)` |  | :id |
+| ● | POST | `/api/finance-repair/batches/:id/approve` | `requireFinancePermission(repair.approve)` |  | :id |
+| ● | POST | `/api/finance-repair/batches/:id/cancel` | `requireFinancePermission(repair.prepare)` |  | :id |
+| ● | POST | `/api/finance-repair/batches/:id/reject` | `requireFinancePermission(repair.approve)` |  | :id |
+| ● | POST | `/api/finance-repair/batches/:id/reverse` | `requireFinancePermission(repair.reverse)` |  | :id |
+|  | GET | `/api/finance-repair/cutover` | `requireFinancePermission(repair.view)` |  | query |
+| ● | POST | `/api/finance-repair/cutover` | `requireFinancePermission(repair.prepare)` |  | body |
+|  | GET | `/api/finance-repair/review-items` | `requireFinancePermission(repair.view)` |  | — |
+| ● | POST | `/api/finance-repair/review-items/:id/assign` | `requireFinancePermission(repair.review)` |  | :id |
+| ● | POST | `/api/finance-repair/review-items/:id/resolve` | `requireFinancePermission(repair.review)` |  | :id |
+|  | GET | `/api/finance-repair/review-items/assignees` | `requireFinancePermission(repair.view)` |  | — |
+| ● | POST | `/api/finance-repair/review-items/sync` | `requireFinancePermission(repair.review)` |  | body |
 |  | GET | `/api/finance-repair/scans` | `requireFinancePermission(repair.view)` |  | — |
 | ● | POST | `/api/finance-repair/scans` | `requireFinancePermission(repair.scan)` |  | — |
 |  | GET | `/api/finance-repair/scans/:id` | `requireFinancePermission(repair.view)` |  | :id |
@@ -1396,6 +1416,9 @@ Columns: **Client IDs** = path params plus `body` / `query` when the handler rea
 | ● | DELETE | `/api/students/:id` | `requirePermission(student.softDelete)` |  | :id, body |
 |  | GET | `/api/students/:id` | `requireAnyPermission([student.view, student.viewOwn])` |  | :id |
 | ● | PATCH | `/api/students/:id` | `requirePermission(student.edit)` |  | :id, body |
+|  | GET | `/api/students/:id/360/academics` | `requirePermission(student.view)` |  | :id |
+|  | GET | `/api/students/:id/360/accounts` | `requireAnyPermission([student.viewFeeStatus, student.viewLibraryStatus])` |  | :id |
+|  | GET | `/api/students/:id/360/care` | `requireAnyPermission([student.viewWelfare, student.viewRiskStatus])` |  | :id |
 | ● | POST | `/api/students/:id/auth-resync` | `requirePermission(student.edit)` + `requireRole([admin])` |  | :id |
 | ● | POST | `/api/students/:id/cases` | `requirePermission(student.manageCases)` |  | :id, body |
 |  | GET | `/api/students/:id/exit-clearance` | `requirePermission(student.softDelete)` |  | :id |
@@ -1413,6 +1436,7 @@ Columns: **Client IDs** = path params plus `body` / `query` when the handler rea
 | ● | POST | `/api/students/:id/support-needs` | `requirePermission(student.editWelfare)` |  | :id, body |
 | ● | PATCH | `/api/students/:id/support-needs/:needId` | `requirePermission(student.editWelfare)` |  | :id, :needId, body |
 | ● | POST | `/api/students/:id/support-needs/:needId/end` | `requirePermission(student.editWelfare)` |  | :id, :needId, body |
+|  | GET | `/api/students/:id/timeline` | `requirePermission(student.view)` |  | :id, query |
 |  | GET | `/api/students/:id/welfare` | `requirePermission(student.viewWelfare)` |  | :id |
 | ● | PATCH | `/api/students/:id/welfare` | `requirePermission(student.editWelfare)` |  | :id, body |
 |  | GET | `/api/students/at-risk` | `requirePermission(student.viewRiskStatus)` |  | query |

@@ -115,7 +115,9 @@ describe.skipIf(!integrationEnabled())('historical repair scan (P9-01)', () => {
     const sql = (text: string, ...v: unknown[]) => db.prisma.$executeRawUnsafe(text, ...v)
     await expect(sql(`UPDATE "repair_scan_reports" SET "reportHash" = repeat('0', 64) WHERE "id" = $1`, scanId)).rejects.toThrow(/REPAIR_REPORT_KEPT/)
     await expect(sql(`DELETE FROM "repair_scan_reports" WHERE "id" = $1`, scanId)).rejects.toThrow(/REPAIR_REPORT_KEPT/)
-    await expect(sql(`TRUNCATE "repair_scan_reports"`)).rejects.toThrow(/REPAIR_REPORT_KEPT/)
+    // [P9-02] Batches point at their scan, so a plain TRUNCATE is refused by the foreign key; CASCADE meets the guards.
+    await expect(sql(`TRUNCATE "repair_scan_reports"`)).rejects.toThrow(/foreign key|REPAIR_REPORT_KEPT/)
+    await expect(sql(`TRUNCATE "repair_scan_reports" CASCADE`)).rejects.toThrow(/REPAIR_\w+_KEPT/)
     expect((await getRepairScan(scanId)).hashVerified).toBe(true)
   })
 

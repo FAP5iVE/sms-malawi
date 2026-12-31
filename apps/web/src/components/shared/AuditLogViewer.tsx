@@ -74,8 +74,6 @@ interface AuditLogViewerProps {
 //  SEVERITY CONFIG
 // ─────────────────────────────────────────────────────────
 
-
-
 // ─────────────────────────────────────────────────────────
 //  METADATA DIFF VIEWER
 // ─────────────────────────────────────────────────────────
@@ -248,6 +246,22 @@ async function exportToXlsx(entries: AuditLogRow[], filename: string): Promise<v
   a.download   = filename
   a.click()
   URL.revokeObjectURL(url)
+}
+
+/** Words for the Student 360 actions (SIS-6.6). An action without an entry is shown by its code. */
+const ACTION_LABELS: Record<string, string> = {
+  'student.welfare_viewed':        'Welfare information viewed',
+  'student.welfare_edited':        'Welfare information changed',
+  'student.class_changed':         'Class changed',
+  'student.status_changed':        'Status changed',
+  'student.auth_sync_failed':      'Student login not updated',
+  'student.auth_synced':           'Student login updated',
+  'student.placements_reconciled': 'Class history repaired',
+  'case.opened':                   'Case opened',
+  'case.updated':                  'Case updated',
+  'case.closed':                   'Case closed',
+  'case.note_added':               'Case note added',
+  'case.welfare_viewed':           'Welfare case viewed',
 }
 
 // ─────────────────────────────────────────────────────────
@@ -566,7 +580,9 @@ export function AuditLogViewer({
                           {format(new Date(entry.createdAt), 'dd MMM yy HH:mm:ss')}
                         </TableCell>
                         <TableCell className="py-2.5">
-                          <span className="font-medium text-foreground">{entry.action}</span>
+                          <span className="font-medium text-foreground">{ACTION_LABELS[entry.action] ?? entry.action}</span>
+                          {/* The code stays visible because the search and the export use it. */}
+                          {ACTION_LABELS[entry.action] && <span className="block text-muted-foreground">{entry.action}</span>}
                         </TableCell>
                         <TableCell className="py-2.5">
                           <Badge

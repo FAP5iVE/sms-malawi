@@ -442,7 +442,7 @@ describe('sending for approval', () => {
     openStatement()
     fireEvent.click(button('Send for approval')!)
     const dialog = screen.getByRole('dialog')
-    expect(within(dialog).getByText(/differ by MK 1,200\.00.*written off to Reconciliation Differences/)).toBeTruthy()
+    expect(within(dialog).getByText(/differ by MWK 1,200\.00.*written off to Reconciliation Differences/)).toBeTruthy()
     const submit = within(dialog).getByRole('button', { name: 'Send for approval' }) as HTMLButtonElement
     expect(submit.disabled).toBe(true)
     fireEvent.change(within(dialog).getByLabelText('Why does the difference remain?'), { target: { value: 'Interest the bank credited' } })

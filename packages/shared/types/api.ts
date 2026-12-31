@@ -35,6 +35,8 @@
 
 /** Which module owns a risk factor — drives the deep link on the risk card. */
 import type { ApiExitRecord } from './clearance'
+import type { SupportNeedTypeValue } from '../constants/malawi/demographics'
+import type { TimelineChapter } from '../schemas/studentTimeline'
 import type { CaseDomain, CaseSource, CaseStatus } from '../constants/studentCases'
 export type ApiRiskDomain = 'FEES' | 'ACADEMICS' | 'ATTENDANCE' | 'LIBRARY'
 
@@ -1771,7 +1773,7 @@ export interface ApiLibraryStats {
   activeBorrowings: number
   overdueBorrowings: number
   pendingFines: number
-  /** R21 — MK total of PENDING library fines (pendingFines above stayed a
+  /** R21 — MWK total of PENDING library fines (pendingFines above stayed a
    *  count; the redesigned summary tile needs the amount too). */
   pendingFinesAmount: number
   digitalCount: number
@@ -2569,3 +2571,97 @@ export interface ApiPromotionDrift {
   actual: ApiPromotionPlacementState | null
 }
 
+
+// ─── Student 360 sections and story (SIS-6) ─────────────────────────────────
+
+export interface ApiTimelineEvent {
+  /** "<source>:<rowId>:<type>" */
+  id: string
+  /** ISO timestamp. */
+  at: string
+  chapter: TimelineChapter
+  type: string
+  title: string
+  summary?: string
+  actor?: { role: string }
+  href?: string
+}
+
+export interface ApiTimelineResponse {
+  events: ApiTimelineEvent[]
+  /** Pass as `before` for the next page; null when there is nothing older. */
+  nextCursor: string | null
+  /** The chapters this viewer may see, whatever was asked for. */
+  chapters: TimelineChapter[]
+}
+
+export interface ApiStudentYearOutcomeRow {
+  academicYear: string
+  form: number
+  outcome: 'PROMOTED' | 'REPEATED' | 'GRADUATED' | 'AWAITING_MANEB'
+}
+
+export interface ApiStudentTermResultRow {
+  academicYear: string
+  term: number
+  average: number
+  grade: string
+  aggregatePoints: number | null
+  passStatus: boolean
+}
+
+export interface ApiStudentTermAttendanceRow {
+  academicYear: string
+  term: number
+  daysPresent: number
+  daysAbsent: number
+  daysLate: number
+  totalDays: number
+}
+
+/** A block the viewer may not see is absent, not empty. */
+export interface ApiStudent360Academics {
+  classJourney: ApiStudentPlacement[]
+  outcomes: ApiStudentYearOutcomeRow[]
+  /** Published terms only, newest first. */
+  results?: ApiStudentTermResultRow[]
+  /** Newest first. */
+  attendance?: ApiStudentTermAttendanceRow[]
+}
+
+/** Money is decimal text, as finance returns it. */
+export interface ApiStudent360Accounts {
+  fees?: {
+    outstanding: string
+    unappliedCredit: string
+    sponsorBalances: string
+    openInvoices: Array<{
+      id: string
+      invoiceNumber: string
+      academicYear: string
+      term: number
+      totalAmount: string
+      balance: string
+      /** "YYYY-MM-DD" */
+      dueDate: string
+    }>
+    scholarships: Array<{ id: string; name: string; academicYear: string; sponsorName: string | null }>
+  }
+  library?: {
+    activeLoans: Array<{ bookTitle: string; dueDate: string; overdue: boolean }>
+    unpaidFines: number
+    unpaidFineAmount: string
+  }
+}
+
+export interface ApiStudent360Care {
+  /** For a viewer holding student.viewWelfare. Counts and flags only: the detail is on the welfare card. */
+  welfare?: {
+    supportNeeds: SupportNeedTypeValue[]
+    isVulnerable: boolean
+    hasMedicalAlert: boolean
+    reviewedAt: string | null
+  }
+  /** Of the cases this viewer may see. */
+  cases: { open: number; closed: number }
+}
