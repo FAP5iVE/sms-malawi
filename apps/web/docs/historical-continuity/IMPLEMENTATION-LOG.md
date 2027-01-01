@@ -535,3 +535,25 @@ what shows it.
 
 HC-3 was merged into the branch the same day, after this work was committed; the two were then merged and checked
 together. HC-4 is not built. Verification is in the Student 360 log. Self-review only.
+
+## 2027-01-01: INT-1 to INT-8 checked against their acceptance rules (on `feat/student-360`)
+
+Each task was checked against its rule in Part 7 §7, not against the entry above. All the wiring was in place. Four
+rules had no test, or a missing runbook row; those are now closed. No production code changed.
+
+| Task | Found | Done now |
+|---|---|---|
+| INT-1 | The story test had no ended special need, so four of the five history sources were shown end to end. | The story records and ends a need; no role's story carries its written details. |
+| INT-2 | Covered by unit tests and the seam test; nothing asserted it on a real database. | One revision and one audit entry for a phone edit; none for a class move or leaving. |
+| INT-3 | The checks were shown to report, not to clear. | IC-15 to IC-18 each go to zero once the problem is put right. |
+| INT-4 | Mounted, with show and hide tests. The as-at statement picker is HC-4. | Nothing. |
+| INT-5 | Met, with a report card test. | Nothing. A published term still prints the class sealed with it (HC-2.4). |
+| INT-6 | The report and script covered the history tables; the runbook did not list them. | A table in the retention runbook, and a test that it names every table the review counts. |
+| INT-7 | Met. | Nothing. |
+| INT-8 | Met apart from the care step above. | As INT-1. |
+
+Skipped, waiting for HC-4: the as-at date picker in the Accounts statement block (INT-4).
+
+Checks: typecheck and lint of the changed tests clean; unit 4,691 pass with the same 21 failures as before; on a local
+Postgres stand-in, the same 26 finance and library failures as before. Nothing was run on Neon or in a browser.
+Self-review only.
