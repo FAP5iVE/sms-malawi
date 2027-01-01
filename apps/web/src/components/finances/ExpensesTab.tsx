@@ -47,6 +47,7 @@ import { ExpensePaymentDialog, outstandingOf } from '@/components/finances/Expen
 import { ExpensePaymentsPanel } from '@/components/finances/ExpensePaymentsPanel'
 import { BudgetLineChoiceDialog, type BudgetLineChoice, type BudgetShare } from '@/components/finances/BudgetLineChoiceDialog'
 import { EvidenceDialog } from '@/components/finances/EvidenceDialog'
+import { ExpenseSourceFields, NO_SOURCE, sourceComplete, sourceFields, type ExpenseSource } from '@/components/finances/ExpenseSourceFields'
 import { useRequestReversal } from '@/hooks/useCorrections' // [P9-07]
 import { useReasonDialog } from '@/components/shared/ReasonDialog'
 import type { ApiExpense } from '@shared/types/api'
@@ -163,6 +164,7 @@ export function ExpensesTab({ academicYear, term }: { academicYear: string; term
   const [amount, setAmount] = useState('')
   const [incurredAt, setIncurredAt] = useState(() => new Date().toISOString().slice(0, 10))
   const [receiptFile, setReceiptFile] = useState<File | null>(null)
+  const [source, setSource] = useState<ExpenseSource>(NO_SOURCE)
   // [P4-02] Which budget line pays for it. While finance.v2.expenses is on, approval books the expense as owed (payment is a
   // separate step) and Salaries are paid through payroll, not recorded as expenses.
   const [budgetId, setBudgetId] = useState('')
@@ -181,6 +183,7 @@ export function ExpensesTab({ academicYear, term }: { academicYear: string; term
     setAmount('')
     setIncurredAt(new Date().toISOString().slice(0, 10))
     setReceiptFile(null)
+    setSource(NO_SOURCE)
     setBudgetId('')
   }
 
@@ -194,6 +197,7 @@ export function ExpensesTab({ academicYear, term }: { academicYear: string; term
       term,
       incurredAt,
       ...(budgetId ? { budgetId } : {}),
+      ...sourceFields(source),
     }
     createExpense(data, {
       onSuccess: (created) => {
@@ -541,7 +545,7 @@ export function ExpensesTab({ academicYear, term }: { academicYear: string; term
               </button>
               <button
                 onClick={submitCreate}
-                disabled={isCreating || !description.trim() || !amount}
+                disabled={isCreating || !description.trim() || !amount || !sourceComplete(source, finance.expensesV2)}
                 className={MODAL_BTN_PRIMARY}
                 type="button"
               >
@@ -581,7 +585,17 @@ export function ExpensesTab({ academicYear, term }: { academicYear: string; term
                 </option>
               ))}
             </select>
+            {!budgetId && lineChoices.length > 1 && (
+              <p className="text-xs text-muted mt-1">The approver picks the line, and can split the amount between them.</p>
+            )}
           </div>
+          <ExpenseSourceFields
+            value={source}
+            onChange={setSource}
+            canPickSupplier={can('procurement.manageSuppliers')}
+            canPickOrder={can('procurement.managePurchaseOrders')}
+            canPickReceipt={can('procurement.receiveGoods')}
+          />
           <div>
             <label className="block text-sm font-medium mb-1.5">Description</label>
             <input

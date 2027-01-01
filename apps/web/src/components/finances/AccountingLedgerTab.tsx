@@ -29,6 +29,7 @@
 
 import { useState }                    from 'react'
 import { useViewingTermRange }          from '@/hooks/useViewingPeriod'
+import { useChartAccounts }             from '@/hooks/useFinanceLedger'
 import { toast }                       from 'sonner'
 import { TrendingUp, Scale, BookOpen, Landmark, Banknote, Hourglass } from 'lucide-react'
 import { ModuleTabs }                  from '@/components/shared/ModuleTabs'
@@ -57,25 +58,16 @@ const TABS = [
 
 function AccountLedgerPanel() {
   const [code,  setCode]  = useState('1000')
+  // Closed accounts stay in the list: their history is still read here.
+  const chart = useChartAccounts({ includeInactive: true })
+  const accounts = chart.data?.accounts ?? []
   const termRange = useViewingTermRange()
   const [from,  setFrom]  = useState(() => termRange?.start ?? `${new Date().getFullYear()}-01-01`)
   const [to,    setTo]    = useState(() => termRange?.end ?? new Date().toISOString().slice(0, 10))
   const [lines, setLines] = useState<LedgerLine[]>([])
   const [loading, setLoading] = useState(false)
 
-  // [BUGFIX — ERR-9, 2026-09-16] Two compounding issues:
-  //   1. `code` is a free-text input with no non-empty guard. Clearing it
-  //      (select-all + delete, then clicking Load Ledger — exactly what
-  //      the Sentry breadcrumbs for this show) produced a request to
-  //      `/finances/accounting/ledger/` — no code segment at all — which
-  //      doesn't match this app's `/ledger/:code` route and fell through
-  //      to the global "Route not found." 404 handler instead of ever
-  //      reaching accountingService.ts's real validation.
-  //   2. This function had no `.catch()` of its own, and its one caller
-  //      (the button below) doesn't await it either — so that 404 (or any
-  //      other failure) surfaced only as an unhandled promise rejection,
-  //      never shown to the person who clicked the button. Same silent-
-  //      failure shape as usePayroll.ts's downloadPayslip() had.
+  // [ERR-9] An empty code would ask for a route that does not exist, and the button does not await this: say what went wrong.
   async function load() {
     const trimmedCode = code.trim()
     if (!trimmedCode) {
@@ -99,9 +91,14 @@ function AccountLedgerPanel() {
     <div className="space-y-5">
       <div className="flex items-end gap-4 flex-wrap">
         <div>
-          <label className="block text-xs font-heading font-semibold text-muted mb-1.5">Account code</label>
-          <input value={code} onChange={(e) => setCode(e.target.value)} placeholder="1000"
-            className="min-h-11 border border-base rounded-xl px-3 text-sm bg-page text-body w-28 focus:outline-none focus:ring-2 focus:ring-brand-teal/25" />
+          <label htmlFor="ledger-account" className="block text-xs font-heading font-semibold text-muted mb-1.5">Account</label>
+          <select id="ledger-account" value={code} onChange={(e) => { setCode(e.target.value); setLines([]) }}
+            className="min-h-11 border border-base rounded-xl px-3 text-sm bg-page text-body w-72 max-w-full focus:outline-none focus:ring-2 focus:ring-brand-teal/25">
+            {!accounts.some((a) => a.code === code) && <option value={code}>{chart.isLoading ? 'Loading accounts…' : code}</option>}
+            {accounts.map((a) => (
+              <option key={a.code} value={a.code}>{a.code} {a.name}{a.isActive ? '' : ' (closed)'}</option>
+            ))}
+          </select>
         </div>
         <div>
           <label className="block text-xs font-heading font-semibold text-muted mb-1.5">From</label>

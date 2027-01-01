@@ -36,12 +36,13 @@ import {
   useFetchReceipt,
   useStudentCredits,
   useStudentRefunds,
+  useInstallmentPlan,
 } from '@/hooks/useFinances'
 import { useReceivablesV2 } from '@/hooks/useReceivables' // [P3-10]
 import { StatementDownloadButton } from '@/components/finances/StatementDownloadButton' // [P3-F4]
 import { PrintLetterhead } from '@/components/shared/PrintLetterhead'
-import { formatMWK, FEE_SCHEDULE_LABELS } from '@shared/constants/malawi'
-import type { ApiStudentRefund } from '@shared/types/api'
+import { formatMWK, FEE_SCHEDULE_LABELS, PAYMENT_METHOD_LABELS } from '@shared/constants/malawi'
+import type { ApiInstallment, ApiInvoice, ApiStudentRefund } from '@shared/types/api'
 import {
   Printer,
   GraduationCap,
@@ -60,6 +61,46 @@ const REFUND_STATUS_LABELS: Record<ApiStudentRefund['status'], string> = {
   PAID: 'Paid',
   REJECTED: 'Declined',
   CANCELLED: 'Withdrawn',
+}
+
+const INSTALMENT_WORD: Record<ApiInstallment['status'], string> = {
+  PENDING: 'To come', PAID: 'Paid', OVERDUE: 'Overdue', PARTIAL: 'Part paid',
+}
+
+const day = (value: string) => new Date(value).toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' })
+
+/** The instalments of one invoice and where each stands. Shows nothing for an invoice without a plan. */
+function InvoiceInstalments({ invoice }: { invoice: ApiInvoice }) {
+  const { data: plan, isError } = useInstallmentPlan(invoice.id, true)
+  if (isError) {
+    return <p className="px-4 py-3 text-sm text-status-danger">Could not load the instalments of {invoice.invoiceNumber}.</p>
+  }
+  if (!plan) return null
+  return (
+    <div className="overflow-hidden">
+      <div className="px-4 py-3 border-b border-base">
+        <h3 className="font-heading text-sm font-semibold text-body">
+          Instalments for {invoice.invoiceNumber}, term {invoice.term}
+        </h3>
+      </div>
+      <ul className="divide-y divide-base">
+        {plan.installments.map((i) => (
+          <li key={i.id} className="px-4 py-3 flex items-center justify-between gap-3 flex-wrap text-sm">
+            <div>
+              <p className="font-medium text-body tabular">{formatMWK(Number(i.amount))}</p>
+              <p className="text-xs text-muted">
+                Due {day(i.dueDate)}
+                {Number(i.paidAmount) > 0 && i.status !== 'PAID' ? `, ${formatMWK(Number(i.paidAmount))} paid so far` : ''}
+              </p>
+            </div>
+            <span className={`text-xs font-heading font-semibold ${i.status === 'OVERDUE' ? 'text-tone-coral' : 'text-muted'}`}>
+              {INSTALMENT_WORD[i.status]}
+            </span>
+          </li>
+        ))}
+      </ul>
+    </div>
+  )
 }
 
 export function StudentPortalStatementTab({
@@ -98,7 +139,7 @@ export function StudentPortalStatementTab({
   const payments = useMemo(
     () =>
       invoices
-        .flatMap((inv) => (inv.payments ?? []).map((p) => ({ ...p, term: inv.term })))
+        .flatMap((inv) => (inv.payments ?? []).map((p) => ({ ...p, term: inv.term, invoiceNumber: inv.invoiceNumber })))
         .sort((a, b) => new Date(b.paidAt).getTime() - new Date(a.paidAt).getTime()),
     [invoices]
   )
@@ -285,6 +326,8 @@ export function StudentPortalStatementTab({
         )}
       </div>
 
+      {invoices.map((inv) => <InvoiceInstalments key={inv.id} invoice={inv} />)}
+
       {/* Student Invoices & Receipts */}
       <div className="overflow-hidden">
         <div className="px-4 py-3 border-b border-base">
@@ -303,7 +346,7 @@ export function StudentPortalStatementTab({
             No invoices or payment receipts have been issued yet for this student.
           </div>
         ) : (
-          <ul className="divide-y divide-base print:hidden">
+          <ul className="divide-y divide-base">
             {payments.map((p) => (
               <li
                 key={p.id}
@@ -318,18 +361,17 @@ export function StudentPortalStatementTab({
                     )}
                   </p>
                   <p className="text-xs text-muted">
-                    {new Date(p.paidAt).toLocaleDateString('en-GB', {
-                      day: '2-digit',
-                      month: 'short',
-                      year: 'numeric',
-                    })}
+                    {day(p.paidAt)} &middot; {PAYMENT_METHOD_LABELS[p.method as keyof typeof PAYMENT_METHOD_LABELS] ?? p.method}
+                  </p>
+                  <p className="text-xs text-muted">
+                    {p.paymentNumber ? `Receipt ${p.paymentNumber} · ` : ''}Invoice {p.invoiceNumber}
                   </p>
                 </div>
                 <button
                   type="button"
                   disabled={fetchReceipt.isPending}
                   onClick={() => fetchReceipt.mutate(p.id)}
-                  className="inline-flex items-center gap-1.5 text-sm font-medium text-tone-teal app-action disabled:opacity-50"
+                  className="inline-flex items-center gap-1.5 text-sm font-medium text-tone-teal app-action disabled:opacity-50 print:hidden"
                 >
                   {fetchReceipt.isPending ? (
                     <Loader2 className="w-4 h-4 animate-spin" />
