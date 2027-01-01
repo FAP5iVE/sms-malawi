@@ -20,7 +20,7 @@
 import Link from 'next/link'
 import { PublicPageLayout } from '@/components/shared/PublicPageLayout'
 
-const LAST_UPDATED = 'August 2026'
+const LAST_UPDATED = 'December 2026'
 
 export default function PrivacyPolicyPage() {
   return (
@@ -394,14 +394,44 @@ export default function PrivacyPolicyPage() {
           <h2 className="font-heading font-bold text-lg text-brand-navy mb-2">
             10. How long we keep your information
           </h2>
-          <p>
+          <p className="mb-3">
             We keep personal data only for as long as necessary for the purposes
-            described in this Policy, including to meet our legal, academic
-            record-keeping, and safeguarding obligations. Academic records are generally
-            retained for the period required to support a former student&apos;s future
-            reference and transcript requests; other data (such as an unsuccessful
-            application) is retained only as long as necessary before being securely
-            deleted or anonymised.
+            described in this Policy, including our legal, academic record-keeping and
+            safeguarding obligations. In practice:
+          </p>
+          <ul className="list-disc pl-5 space-y-1.5">
+            <li>
+              <strong>Academic record</strong> (identity, enrolment history, term and
+              annual results, outcomes and transcripts): kept permanently, so that former
+              students can ask for transcripts and verification.
+            </li>
+            <li>
+              <strong>Support needs, welfare information and student-support case records:</strong>{' '}
+              while the student is enrolled and for 2 years after they leave or graduate.
+              After that the written details are removed; only the fact that support was
+              given, and its outcome, remain.
+            </li>
+            <li>
+              <strong>Parent and guardian contact details:</strong> while the student is
+              enrolled and for 2 years after they leave, unless fees remain owing.
+            </li>
+            <li>
+              <strong>Applications that did not lead to enrolment:</strong> 12 months after
+              our decision, then anonymised.
+            </li>
+            <li>
+              <strong>Portal login accounts of students who leave without graduating:</strong>{' '}
+              disabled when they leave and deleted 2 years later. Accounts of graduates
+              remain while they are in use.
+            </li>
+            <li>
+              <strong>Financial and audit records:</strong> kept as our accounting and
+              legal obligations require.
+            </li>
+          </ul>
+          <p className="mt-3">
+            When a period ends we securely delete or anonymise the data. To ask about
+            your data, see Section 12.
           </p>
         </section>
 

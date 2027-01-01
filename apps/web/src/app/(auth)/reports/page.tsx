@@ -2826,11 +2826,20 @@ function StudentSummaryPanel({ studentId }: { studentId: string }) {
   ])
 
   if (isLoading) return <SkeletonChart />
-  if (!data || data.results.length === 0) return <EmptyState message="No released results yet" />
+  const held = data?.withheld ?? []
+  const heldNote = held.length > 0 && (
+    <p className="text-sm text-muted">
+      Held until fees are paid: {held.map((t) => `Term ${t.term}, ${t.academicYear}`).join('; ')}.
+    </p>
+  )
+  if (!data || data.results.length === 0) {
+    return heldNote ? heldNote : <EmptyState message="No released results yet" />
+  }
 
   return (
     <div className="space-y-5">
       <SectionHeader title="My Results" icon={<FileText className="w-4 h-4" />} />
+      {heldNote}
       <div className="overflow-hidden">
         <div className="overflow-x-auto">
           <table className="w-full text-sm border-collapse">

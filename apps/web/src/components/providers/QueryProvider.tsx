@@ -40,11 +40,14 @@ const RISK_BEARING_QUERY_ROOTS: ReadonlyArray<readonly unknown[]> = [
  * Server answers that are a QUESTION for the caller, not a failure to report.
  * The invoice screen reacts to a 409 carrying `overpayments` by opening a
  * "this exceeds the balance - confirm?" dialog, and the results-compute
- * screen reacts to `missingCa` by offering "compute anyway". An error toast
- * on top of those would announce a failure that is really a prompt.
+ * screen reacts to `missingCa` by offering "compute anyway". The class register
+ * reacts to a 422 REASON_REQUIRED by asking why a past day is changing (HC-1.2).
+ * An error toast on top of those would announce a failure that is really a prompt.
  */
 function isPromptNotFailure(error: unknown): boolean {
-  if (!(error instanceof ApiError) || error.status !== 409) return false
+  if (!(error instanceof ApiError)) return false
+  if (error.status === 422) return (error.details as { code?: unknown } | undefined)?.code === 'REASON_REQUIRED'
+  if (error.status !== 409) return false
   const details = error.details as { overpayments?: unknown; missingCa?: unknown } | undefined
   return Array.isArray(details?.overpayments) || Array.isArray(details?.missingCa)
 }

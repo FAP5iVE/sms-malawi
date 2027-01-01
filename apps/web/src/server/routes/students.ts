@@ -23,7 +23,13 @@ import {
   requireAnyPermission,
   attachPermissions,
 } from '@/server/middleware/verifyPermission'
+import { convertApplication, sendDuplicateAware } from '@/server/lib/admissionRoute'
+import { describeMatch } from '@/server/services/studentDuplicateService'
+import type { ApiDuplicateMatch } from '@shared/types/api'
 import * as studentService             from '@/server/services/studentService'
+import * as studentClearanceService    from '@/server/services/studentClearanceService'
+import * as lifecycleService           from '@/server/services/lifecycleService'
+import * as studentAccessService       from '@/server/services/studentAccessService'
 import * as riskService                from '@/server/services/riskService'
 import * as classService               from '@/server/services/classService'
 import * as pendingActionService       from '@/server/services/pendingActionService'
@@ -37,10 +43,22 @@ import {
   UpdateSupportNeedSchema,
   StudentExitSchema,
   StudentSelfRegistrationSchema,
+  STUDENT_STATUS_LABELS,
+  StatusChangeNoteSchema,
 } from '@shared/schemas/student'
+import { EndSupportNeedSchema } from '@shared/schemas/history'
+import { endSupportNeed, listSupportNeeds } from '@/server/services/history/supportNeeds'
 import type { StudentStatus, Sex }     from '@prisma/client'
 import { sendError } from '@/server/lib/sendError'
 import { parsePageParams } from '@/lib/requestLimits'
+import * as studentIntegrityService from '@/server/services/studentIntegrityService'
+import * as retentionReportService from '@/server/services/retentionReportService'
+import * as enrollmentService from '@/server/services/enrollmentService'
+import * as studentCaseService from '@/server/services/studentCaseService'
+import * as student360Service from '@/server/services/student360Service'
+import * as studentTimelineService from '@/server/services/studentTimelineService'
+import { TimelineQuerySchema } from '@shared/schemas/studentTimeline'
+import { OpenCaseSchema } from '@shared/schemas/studentCase'
 import { z } from 'zod'
 
 const StudentListQuerySchema = z.object({
@@ -49,6 +67,7 @@ const StudentListQuerySchema = z.object({
   form:   z.coerce.number().int().min(1).max(6).optional(),
 })
 import { createDirectUploadTicket, FILE_PREFIX } from '@/lib/storage'
+import { hasPermission } from '@shared/types/permissions'
 
 export const studentsRouter = Router()
 
@@ -74,6 +93,33 @@ function periodFromQuery(req: Request): { academicYear?: string; term?: number }
 /** What this caller may see of the risk engine's output (see riskService.riskViewerFor). */
 function riskViewerOf(req: Request): riskService.RiskViewer {
   return riskService.riskViewerFor(req.user?.role, req.user?.superUser === true)
+}
+
+/**
+ * SIS-1.2: the fee balance and the number of books on loan are left out, not
+ * zeroed, for a viewer without the matching permission. `/me` is not masked:
+ * it is the student's own record.
+ */
+function maskFigures<T extends { feeBalance?: number; currentBorrowings?: number }>(
+  user: { role: Parameters<typeof hasPermission>[0]; superUser?: boolean | undefined },
+  row: T,
+): T {
+  const superUser = user.superUser === true
+  const masked = { ...row }
+  if (!hasPermission(user.role, 'student.viewFeeStatus', superUser)) delete masked.feeBalance
+  if (!hasPermission(user.role, 'student.viewLibraryStatus', superUser)) delete masked.currentBorrowings
+  return masked
+}
+
+/** The snapshot goes with the refusal, so the screen can show what has to be confirmed. */
+function exitRefusalFields(err: unknown): Record<string, unknown> {
+  const { code, clearance } = err as { code?: unknown; clearance?: unknown }
+  return code === 'CLEARANCE_ACK_REQUIRED' ? { code, clearance } : {}
+}
+
+/** Tells the approver what the requester confirmed. */
+function outstandingNote(clearance: { holds: string[] } | null): string {
+  return clearance && clearance.holds.length > 0 ? ` — outstanding: ${clearance.holds.join('; ')}` : ''
 }
 
 // ─────────────────────────────────────────────────────────
@@ -131,7 +177,11 @@ studentsRouter.get(
       ...periodFromQuery(req),
     }, riskViewerOf(req))
 
-    res.json({ ...result, capabilities: req.can })
+    res.json({
+      ...result,
+      students: result.students.map((row) => maskFigures(req.user!, row)),
+      capabilities: req.can,
+    })
   }
 )
 
@@ -158,11 +208,16 @@ studentsRouter.get(
       classIds = await classService.listClassIdsTaughtBy(user.uid, period.academicYear)
     }
 
-    const students = await riskService.getHighRiskStudents(period.term, period.academicYear, limit, classIds)
+    // SIS-1.2: the factor line can quote money owed or books out.
+    const { visibility } = riskService.riskViewerFor(user?.role, user?.superUser === true)
+    const students = await riskService.getHighRiskStudents(period.term, period.academicYear, limit, classIds, visibility)
+    // SIS-5.4: who is already following each student up.
+    const openCases = await studentCaseService.openCaseLabels(students.map((s) => s.id))
     res.json({
       students: students.map((s) => ({
         id: s.id, firstName: s.firstName, lastName: s.lastName, className: s.className,
         riskLevel: s.riskLevel, riskScore: s.riskScore, topFactor: s.topFactor, domains: s.domains,
+        openCases: openCases.get(s.id) ?? [],
       })),
     })
   }
@@ -195,6 +250,53 @@ studentsRouter.get(
   requirePermission('student.viewWelfare'),
   async (_req: Request, res: Response) => {
     res.json(await studentService.getWelfareSummary())
+  }
+)
+
+// ─────────────────────────────────────────────────────────
+//  GET /students/integrity-report
+//  Read-only checks on student records (counts and up to 20 ids each). Admin
+//  only. Registered before the '/:id' routes so it is not read as an id.
+// ─────────────────────────────────────────────────────────
+studentsRouter.get(
+  '/integrity-report',
+  requirePermission('student.view'),
+  requireRole(['admin']),
+  async (_req: Request, res: Response) => {
+    try {
+      res.json(await studentIntegrityService.runIntegrityReport())
+    } catch (err) {
+      return sendError(res, err, { tags: { module: 'students', route: 'integrity-report' } })
+    }
+  }
+)
+
+// GET /students/retention-report (SIS-7.1): what has passed its retention period, per rule. Read-only; admin only.
+studentsRouter.get(
+  '/retention-report',
+  requirePermission('student.view'),
+  requireRole(['admin']),
+  async (_req: Request, res: Response) => {
+    try {
+      res.json(await retentionReportService.runRetentionReport())
+    } catch (err) {
+      return sendError(res, err, { tags: { module: 'students', route: 'retention-report' } })
+    }
+  }
+)
+
+// POST /students/integrity-report/reconcile (SIS-2.3): opens the placement row for every student who has a class
+// and none. Admin only, audited, and safe to run again.
+studentsRouter.post(
+  '/integrity-report/reconcile',
+  requirePermission('student.edit'),
+  requireRole(['admin']),
+  async (req: Request, res: Response) => {
+    try {
+      res.json(await enrollmentService.reconcile({ uid: req.user!.uid, role: req.user!.role }))
+    } catch (err) {
+      return sendError(res, err, { tags: { module: 'students', route: 'reconcile' } })
+    }
   }
 )
 
@@ -290,7 +392,153 @@ studentsRouter.get(
       return
     }
 
-    res.json(detail)
+    // Why an archived student left, and what was outstanding. Staff only; each part needs its permission.
+    const exitRecord = detail.status === 'ARCHIVED' && user && user.role !== 'student'
+      ? await studentClearanceService.exitRecord(id, {
+          seesFees:    hasPermission(user.role, 'student.viewFeeStatus', user.superUser === true),
+          seesLibrary: hasPermission(user.role, 'student.viewLibraryStatus', user.superUser === true),
+          seesNote:    hasPermission(user.role, 'student.viewWelfare', user.superUser === true),
+        })
+      : null
+
+    // Those who can record an exit are told when the login did not follow it (SIS-4.4).
+    const loginSyncFailed = user && hasPermission(user.role, 'student.softDelete', user.superUser === true)
+      ? await studentAccessService.loginNeedsAttention(id)
+      : false
+
+    res.json({
+      ...maskFigures(req.user!, detail),
+      ...(exitRecord ? { exitRecord } : {}),
+      ...(loginSyncFailed ? { loginSyncFailed } : {}),
+    })
+  }
+)
+
+// ─────────────────────────────────────────────────────────
+//  STUDENT 360 (SIS-6): the story and the sections of one student's page.
+//  Each route states the permission that opens it; the services leave out any
+//  block or chapter the viewer may not see.
+// ─────────────────────────────────────────────────────────
+studentsRouter.get(
+  '/:id/timeline',
+  requirePermission('student.view'),
+  async (req: Request, res: Response) => {
+    const parsed = TimelineQuerySchema.safeParse(req.query)
+    if (!parsed.success) {
+      res.status(400).json({ error: parsed.error.issues[0]?.message ?? 'Invalid story request.' })
+      return
+    }
+    try {
+      res.json(await studentTimelineService.timeline(String(req.params['id'] ?? ''), parsed.data, req.user!))
+    } catch (err) {
+      return sendError(res, err, { tags: { module: 'students', route: 'timeline' } })
+    }
+  }
+)
+
+studentsRouter.get(
+  '/:id/360/academics',
+  requirePermission('student.view'),
+  async (req: Request, res: Response) => {
+    try {
+      res.json(await student360Service.academics(String(req.params['id'] ?? ''), req.user!))
+    } catch (err) {
+      return sendError(res, err, { tags: { module: 'students', route: '360-academics' } })
+    }
+  }
+)
+
+studentsRouter.get(
+  '/:id/360/accounts',
+  requireAnyPermission(['student.viewFeeStatus', 'student.viewLibraryStatus']),
+  async (req: Request, res: Response) => {
+    try {
+      res.json(await student360Service.accounts(String(req.params['id'] ?? ''), req.user!))
+    } catch (err) {
+      return sendError(res, err, { tags: { module: 'students', route: '360-accounts' } })
+    }
+  }
+)
+
+studentsRouter.get(
+  '/:id/360/care',
+  requireAnyPermission(['student.viewWelfare', 'student.viewRiskStatus']),
+  async (req: Request, res: Response) => {
+    try {
+      res.json(await student360Service.care(String(req.params['id'] ?? ''), req.user!))
+    } catch (err) {
+      return sendError(res, err, { tags: { module: 'students', route: '360-care' } })
+    }
+  }
+)
+
+// GET /students/:id/exit-clearance (SIS-4.1): what is still open, read live, for whoever can record an exit.
+studentsRouter.get(
+  '/:id/exit-clearance',
+  requirePermission('student.softDelete'),
+  async (req: Request, res: Response) => {
+    try {
+      res.json(await studentClearanceService.compute(String(req.params['id'] ?? '')))
+    } catch (err) {
+      return sendError(res, err, { tags: { module: 'students', route: 'exit-clearance' } })
+    }
+  }
+)
+
+// POST /students/:id/auth-resync (SIS-4.4): sets the login to what the current status implies. Admin only.
+studentsRouter.post(
+  '/:id/auth-resync',
+  requirePermission('student.edit'),
+  requireRole(['admin']),
+  async (req: Request, res: Response) => {
+    try {
+      const login = await studentAccessService.syncLogin(
+        String(req.params['id'] ?? ''), { uid: req.user!.uid, role: req.user!.role },
+      )
+      if (!login.ok) {
+        res.status(502).json({ error: 'The login could not be updated. Try again in a few minutes.' })
+        return
+      }
+      res.json({ hasLogin: login.hasLogin, disabled: login.disabled })
+    } catch (err) {
+      return sendError(res, err, { tags: { module: 'students', route: 'auth-resync' } })
+    }
+  }
+)
+
+// GET /students/:id/placements (SIS-2.10): the class history, newest first. Staff only.
+studentsRouter.get(
+  '/:id/placements',
+  requirePermission('student.view'),
+  async (req: Request, res: Response) => {
+    try {
+      res.json({ placements: await enrollmentService.listForStudent(String(req.params['id'] ?? '')) })
+    } catch (err) {
+      return sendError(res, err, { tags: { module: 'students', route: 'placements' } })
+    }
+  }
+)
+
+// POST /students/:id/cases (SIS-5.2): open a case. A welfare case also needs student.editWelfare (service).
+studentsRouter.post(
+  '/:id/cases',
+  requirePermission('student.manageCases'),
+  async (req: Request, res: Response) => {
+    const parsed = OpenCaseSchema.safeParse(req.body)
+    if (!parsed.success) {
+      res.status(400).json({ error: parsed.error.issues[0]?.message ?? 'Check the details.' })
+      return
+    }
+    try {
+      res.status(201).json(await studentCaseService.openCase(
+        String(req.params['id'] ?? ''), parsed.data,
+        { uid: req.user!.uid, role: req.user!.role, superUser: req.user!.superUser },
+      ))
+    } catch (err) {
+      // A 409 for an existing open case names it, so the screen can open it.
+      const caseId = (err as { caseId?: string } | null)?.caseId
+      return sendError(res, err, { tags: { module: 'students', route: 'open-case' }, ...(caseId ? { extraFields: { caseId } } : {}) })
+    }
   }
 )
 
@@ -335,6 +583,17 @@ studentsRouter.post(
       return
     }
 
+    // SIS-3.4: the confirmation sent after a duplicate match was shown, if any.
+    const {
+      confirmNotDuplicate, duplicateReason, duplicateConfirmation, confirmedDuplicateIds,
+    } = req.body as studentService.CreateStudentInput
+    const duplicateAnswer = {
+      ...(confirmNotDuplicate !== undefined ? { confirmNotDuplicate } : {}),
+      ...(duplicateReason !== undefined ? { duplicateReason } : {}),
+      ...(duplicateConfirmation !== undefined ? { duplicateConfirmation } : {}),
+      ...(confirmedDuplicateIds !== undefined ? { confirmedDuplicateIds } : {}),
+    }
+
     // lower_rank must go through pending action workflow
     if (user.role === 'lower_rank') {
       const alreadyPending = await pendingActionService.hasPendingAction(
@@ -347,11 +606,23 @@ studentsRouter.post(
         return
       }
 
+      // Show a duplicate to the person filling in the form, not to the approver later.
+      let confirmedAgainst: ApiDuplicateMatch[] = []
+      try {
+        confirmedAgainst = await studentService.assertNotDuplicate(req.body as studentService.CreateStudentInput)
+      } catch (err) {
+        sendDuplicateAware(req, res, err)
+        return
+      }
+
       const pendingAction = await pendingActionService.create({
         entityType:     'Student',
         entityId:       `new:${guardianPhone}:${dateOfBirth}`,
         action:         'student.create',
-        description:    `Create student: ${firstName} ${lastName} (guardian: ${guardianName})`,
+        description:    `Create student: ${firstName} ${lastName} (guardian: ${guardianName})` +
+          (confirmedAgainst.length === 0
+            ? ''
+            : ` - says this is not ${confirmedAgainst.map(describeMatch).join(', ')}`),
         requestedByUid: user.uid,
         requestedByRole:user.role,
         targetState:    req.body as Record<string, unknown>,
@@ -366,19 +637,23 @@ studentsRouter.post(
 
     // Admin / high_rank — direct create. The body carries a one-time tempPassword
     // (when a login was created) so the form can show it, as the staff form does.
-    const student = await studentService.create(
-      {
-        firstName, lastName, otherNames, dateOfBirth, sex, nationality,
-        district, village, address, phone, email,
-        guardianName, guardianPhone, guardianRelation,
-        classId, photoKey, firebaseUid,
-        ...demographics.data,
-      },
-      user.uid,
-      user.role
-    )
-
-    res.status(201).json(student)
+    try {
+      const student = await studentService.create(
+        {
+          firstName, lastName, otherNames, dateOfBirth, sex, nationality,
+          district, village, address, phone, email,
+          guardianName, guardianPhone, guardianRelation,
+          classId, photoKey, firebaseUid,
+          ...demographics.data,
+          ...duplicateAnswer,
+        },
+        user.uid,
+        user.role
+      )
+      res.status(201).json(student)
+    } catch (err) {
+      sendDuplicateAware(req, res, err)
+    }
   }
 )
 
@@ -461,6 +736,12 @@ studentsRouter.patch(
       return
     }
 
+    const reasonCheck = StatusChangeNoteSchema.shape.reason.safeParse((req.body as Record<string, unknown>)['classChangeReason'])
+    if (!reasonCheck.success) {
+      res.status(400).json({ error: 'The reason for the class change must be text of up to 300 characters.' })
+      return
+    }
+
     // lower_rank → pending action
     if (user.role === 'lower_rank') {
       const pendingAction = await pendingActionService.create({
@@ -512,33 +793,39 @@ studentsRouter.delete(
       return
     }
 
-    if (user.role === 'lower_rank') {
-      const pendingAction = await pendingActionService.create({
-        entityType:     'Student',
-        entityId:       id,
-        action:         'student.softDelete',
-        description:    `Archive student record ${id}`,
-        requestedByUid: user.uid,
-        requestedByRole:user.role,
-        targetState:    { action: 'archive', ...exit.data },
-      })
+    try {
+      if (user.role === 'lower_rank') {
+        const clearance = await lifecycleService.checkExitClearance(id, exit.data)
+        const label = await studentService.describeStudent(id)
+        const pendingAction = await pendingActionService.create({
+          entityType:     'Student',
+          entityId:       id,
+          action:         'student.softDelete',
+          description:    `Archive student record ${label ?? id}${outstandingNote(clearance)}`,
+          requestedByUid: user.uid,
+          requestedByRole:user.role,
+          targetState:    { action: 'archive', ...exit.data },
+        })
 
-      res.status(202).json({
-        message:         'Student archival submitted for approval.',
-        pendingActionId: pendingAction.id,
-      })
-      return
+        res.status(202).json({
+          message:         'Student archival submitted for approval.',
+          pendingActionId: pendingAction.id,
+        })
+        return
+      }
+
+      const { loginSyncFailed } = await studentService.softDelete(id, user.uid, user.role, exit.data)
+      res.json({ ok: true, archived: id, ...(loginSyncFailed ? { loginSyncFailed } : {}) })
+    } catch (err) {
+      return sendError(res, err, { tags: { module: 'students', route: 'archive' }, extraFields: exitRefusalFields(err) })
     }
-
-    await studentService.softDelete(id, user.uid, user.role, exit.data)
-    res.json({ ok: true, archived: id })
   }
 )
 
 // ─────────────────────────────────────────────────────────
 //  PATCH /students/:id/status
 //  Change student lifecycle status (ACTIVE, AWAITING_MANEB, GRADUATED).
-//  Admin and high_rank only.
+//  Admin and high_rank: direct. lower_rank: pending action.
 // ─────────────────────────────────────────────────────────
 
 studentsRouter.patch(
@@ -573,8 +860,55 @@ studentsRouter.patch(
       }
       exit = parsedExit.data
     }
-    const student = await studentService.changeStatus(id, status, user.uid, user.role, exit)
-    res.json(student)
+
+    const note = StatusChangeNoteSchema.safeParse(req.body)
+    if (!note.success) {
+      res.status(400).json({ error: note.error.issues[0]?.message ?? 'Invalid details.' })
+      return
+    }
+
+    // lower_rank → pending action, the same as PATCH /:id and DELETE /:id (SIS-1.1).
+    // The pending-action executor applies it through changeStatus on approval.
+    if (user.role === 'lower_rank') {
+      const label = await studentService.describeStudent(id)
+      if (!label) {
+        res.status(404).json({ error: 'Student not found.' })
+        return
+      }
+      let outstanding = ''
+      if (exit) {
+        try {
+          outstanding = outstandingNote(await lifecycleService.checkExitClearance(id, exit))
+        } catch (err) {
+          return sendError(res, err, { tags: { module: 'students', route: 'status' }, extraFields: exitRefusalFields(err) })
+        }
+      }
+      const pendingAction = await pendingActionService.create({
+        entityType:      'Student',
+        entityId:        id,
+        action:          'student.statusChange',
+        description:     `Change the status of ${label} to ${STUDENT_STATUS_LABELS[status]}${outstanding}`,
+        requestedByUid:  user.uid,
+        requestedByRole: user.role,
+        targetState:     { status, ...(exit ?? {}), ...note.data },
+      })
+      res.status(202).json({
+        message:         'Status change submitted for approval.',
+        pendingActionId: pendingAction.id,
+      })
+      return
+    }
+
+    try {
+      res.json(await studentService.changeStatus(id, status, user.uid, user.role, exit, note.data))
+    } catch (err) {
+      // A refused transition says which states are allowed, so the screen can offer them.
+      const allowed = (err as { allowed?: unknown }).allowed
+      return sendError(res, err, {
+        tags: { module: 'students', route: 'status' },
+        extraFields: { ...(allowed ? { allowed } : {}), ...exitRefusalFields(err) },
+      })
+    }
   }
 )
 
@@ -591,7 +925,10 @@ studentsRouter.get(
   '/:id/welfare',
   requirePermission('student.viewWelfare'),
   async (req: Request, res: Response) => {
-    res.json(await studentService.getWelfare(String(req.params['id'] ?? '')))
+    const id = String(req.params['id'] ?? '')
+    const welfare = await studentService.getWelfare(id)
+    await student360Service.recordWelfareView(id, req.user!, 'welfare-card')
+    res.json(welfare)
   }
 )
 
@@ -644,14 +981,32 @@ studentsRouter.patch(
   }
 )
 
-studentsRouter.delete(
-  '/:id/support-needs/:needId',
+// [HC-1.5] A need is ended, never deleted. Past needs are read with ?includeEnded=true.
+studentsRouter.get(
+  '/:id/support-needs',
+  requirePermission('student.viewWelfare'),
+  async (req: Request, res: Response) => {
+    const includeEnded = req.query['includeEnded'] === 'true'
+    const id = String(req.params['id'] ?? '')
+    const needs = await listSupportNeeds(id, { includeEnded })
+    await student360Service.recordWelfareView(id, req.user!, 'support-needs')
+    res.json(needs)
+  }
+)
+
+studentsRouter.post(
+  '/:id/support-needs/:needId/end',
   requirePermission('student.editWelfare'),
   async (req: Request, res: Response) => {
     const { user } = req
     if (!user) { res.status(401).json({ error: 'Not authenticated.' }); return }
-    await studentService.deleteSupportNeed(
-      String(req.params['id'] ?? ''), String(req.params['needId'] ?? ''), user.uid, user.role,
+    const parsed = EndSupportNeedSchema.safeParse(req.body)
+    if (!parsed.success) {
+      res.status(400).json({ error: parsed.error.issues[0]?.message ?? 'Say why this need is ending.' })
+      return
+    }
+    await endSupportNeed(
+      String(req.params['id'] ?? ''), String(req.params['needId'] ?? ''), parsed.data, { uid: user.uid, role: user.role },
     )
     res.json({ ok: true })
   }
@@ -779,42 +1134,7 @@ studentsRouter.post(
 studentsRouter.post(
   '/from-application/:applicationId',
   requirePermission('application.convertToStudent'),
-  async (req: Request, res: Response) => {
-    const { user }          = req
-    const applicationId = String(req.params['applicationId'] ?? '')
-
-    if (!user || !applicationId) {
-      res.status(400).json({ error: 'applicationId is required.' })
-      return
-    }
-
-    const {
-      classId,
-      createLoginAccount,
-    } = req.body as {
-      classId?:            string
-      createLoginAccount?: boolean
-    }
-
-    const result = await studentService.createFromApplication({
-      applicationId,
-      classId,
-      actorUid:  user.uid,
-      actorRole: user.role,
-      createLoginAccount,
-    })
-
-    // Never return the temp password in the response body —
-    // it should be communicated to the guardian via the notification service.
-    // We include a flag so the UI can prompt the admin to share it.
-    res.status(201).json({
-      student:             result.student,
-      firebaseUid:         result.firebaseUid,
-      firebaseAccountCreated: Boolean(result.firebaseUid),
-      // tempPasswordSet is true — admin must communicate password to student/guardian
-      tempPasswordSet:     Boolean(result.tempPassword),
-    })
-  }
+  async (req: Request, res: Response) => convertApplication(req, res, String(req.params['applicationId'] ?? ''), req.body)
 )
 
 // ─────────────────────────────────────────────────────────

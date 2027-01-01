@@ -47,6 +47,7 @@ import { type NextRequest, NextResponse } from 'next/server'
 import { getIdTokenFromRequest } from '@/lib/verifyAuth'
 import { canReadFile, streamFile } from '@/lib/storage'
 import { prisma } from '@/lib/prisma'
+import { isTermPublished, publicationKey, publishedTermKeys } from '@/server/services/termPublication'
 import { canAccessAssignmentFile } from '@/server/services/assignmentService'
 import { isSuperUserClaim } from '@shared/constants/superUser'
 import { isInlineSafeMime } from '@shared/utils/assignment'
@@ -100,7 +101,7 @@ export async function GET(
       // two steps rather than a nested include.
       const tr = await prisma.termResult.findFirst({
         where: { reportCardKey: fileId },
-        select: { studentId: true },
+        select: { studentId: true, classId: true, academicYear: true, term: true },
       })
       if (tr) {
         const student = await prisma.student.findUnique({
@@ -108,6 +109,10 @@ export async function GET(
           select: { firebaseUid: true },
         })
         ownerUid = student?.firebaseUid ?? undefined
+        // SIS-1.9: a card generated earlier must not outlive the release for the learner.
+        if (role === 'student' && !(await isTermPublished(prisma, tr.classId, tr.academicYear, tr.term))) {
+          return NextResponse.json({ error: 'Results for this term have not been published yet.' }, { status: 403 })
+        }
       }
     } else if (fileId.startsWith('receipt_')) {
       // Payment -> Invoice -> Student. Receipts used to have no ownership
@@ -142,9 +147,21 @@ export async function GET(
     } else if (fileId.startsWith('transcript_')) {
       const student = await prisma.student.findFirst({
         where: { transcriptKey: fileId },
-        select: { firebaseUid: true },
+        select: { id: true, firebaseUid: true },
       })
       ownerUid = student?.firebaseUid ?? undefined
+      // A stored transcript may hold a term that was not released when it was built, or was reopened since. The file
+      // does not say which terms it holds, so the learner opens it only while every computed term is released.
+      if (student && role === 'student') {
+        const results = await prisma.termResult.findMany({
+          where: { studentId: student.id },
+          select: { classId: true, academicYear: true, term: true },
+        })
+        const published = await publishedTermKeys(prisma, results)
+        if (!results.every((r) => published.has(publicationKey(r.classId, r.academicYear, r.term)))) {
+          return NextResponse.json({ error: 'Your transcript is not available while results are waiting to be released.' }, { status: 403 })
+        }
+      }
     }
   } catch (err) {
     // FAIL CLOSED. This used to swallow the error and fall through to

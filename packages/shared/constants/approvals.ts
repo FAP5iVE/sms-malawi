@@ -653,6 +653,8 @@ export interface ApprovalItem {
   href: string
   isMine: boolean
   capabilities: ApprovalCapabilities
+  /** Set on a pending request that would record this student as having left (SIS-4). */
+  exitStudentId?: string
 }
 
 export type ApprovalScope = 'all' | 'review' | 'mine'

@@ -86,6 +86,7 @@ import { useReactToPrint }   from 'react-to-print'
 import { Printer, X }        from 'lucide-react'
 import { useGradingScales }  from '@/hooks/useSettings'
 import { FONT_BODY, FONT_HEAD, LetterheadPanel, PAPER } from '@/components/shared/PrintLetterhead'
+import { showsValidationStamp } from '@shared/utils/reportCard'
 import { MSCE_AGGREGATE_BEST, MSCE_AGGREGATE_SUBJECT_COUNT, MSCE_AGGREGATE_WORST, getGradingTrack } from '@shared/constants/malawi'
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -226,6 +227,9 @@ export interface ReportCardData {
   headTeacher:            string   // head teacher's name, or '—'
   headTeacherTitle?:      string   // their job title, e.g. "Head Teacher"
   headTeacherComment:     string
+
+  /** Calculated but not released, so the figures can still change. Absent on a published card. */
+  provisional?:    boolean
 
   // Outcome
   promotionStatus: 'PASS_AND_PROCEED' | 'REPEAT' | null   // null = no promotion determination yet (Terms 1–2, or Term 3 pre-commit)
@@ -440,7 +444,7 @@ export function PrintableReportCardPage({ data }: { data: ReportCardData }) {
           <div style={{ fontFamily: FONT_HEAD, fontWeight: 700, fontSize: '12pt', letterSpacing: '0.12em', textTransform: 'uppercase' }}>
             {maneb ? `MANEB ${maneb.examType} EXAMINATION RESULT` : 'STUDENT REPORT CARD'}
           </div>
-          <div style={{ fontSize: '8.2pt', color: PAPER.muted, marginTop: '1mm' }}>Academic year {data.academicYear} · Term {data.term}</div>
+          <div style={{ fontSize: '8.2pt', color: PAPER.muted, marginTop: '1mm' }}>Academic year {data.academicYear} · Term {data.term}{data.provisional ? ' · Provisional, results not yet released' : ''}</div>
         </div>
 
         <StudentCard
@@ -588,9 +592,11 @@ export function PrintableReportCardPage({ data }: { data: ReportCardData }) {
         <div style={{ display: 'flex', gap: '4mm', flex: '0 0 auto' }}>
           <SignCard title={maneb ? 'Class Teacher' : "Class Teacher's Comment"} comment={maneb ? null : data.classTeacherComment} name={data.classTeacher} role={data.classTeacherTitle} stampSide={false} />
           <SignCard title={maneb ? 'Head Teacher' : "Head Teacher's Comment"} comment={maneb ? null : data.headTeacherComment} name={data.headTeacher} role={data.headTeacherTitle} stampSide>
-            <div style={{ position: 'absolute', right: '1mm', bottom: '1.2mm' }}>
-              <SchoolStamp schoolName={data.schoolName} place={data.schoolPlace ?? ''} label="Official" date={fmtDay(data.issueDate, tz, 'short')} caption="Validated" color={PAPER.navy} size="21mm" />
-            </div>
+            {showsValidationStamp(data) && (
+              <div style={{ position: 'absolute', right: '1mm', bottom: '1.2mm' }}>
+                <SchoolStamp schoolName={data.schoolName} place={data.schoolPlace ?? ''} label="Official" date={fmtDay(data.issueDate, tz, 'short')} caption="Validated" color={PAPER.navy} size="21mm" />
+              </div>
+            )}
           </SignCard>
         </div>
 

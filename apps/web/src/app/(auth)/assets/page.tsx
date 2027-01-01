@@ -78,6 +78,8 @@ import { StocktakesTab } from '@/components/assets/StocktakesTab'
 import { LocationsTab } from '@/components/assets/LocationsTab'
 import { RecordAdvanceV2Dialog, ReconcileAdvanceDialog } from '@/components/assets/AdvanceDialogsV2'
 import { Modal, MODAL_BTN_PRIMARY, MODAL_BTN_SECONDARY } from '@/components/shared/Modal'
+import { ModuleTabs } from '@/components/shared/ModuleTabs'
+import { EntityHistoryList } from '@/components/history/EntityHistoryList'
 
 const CATEGORIES = [
   'FURNITURE',
@@ -888,6 +890,7 @@ function AssetDetailModal({ assetId, onClose }: { assetId: string; onClose: () =
   const { data: asset } = useAsset(assetId)
   const { data: assignments } = useAssetAssignments(assetId)
   const returnAsset = useReturnAsset()
+  const [tab, setTab] = useState<'details' | 'history'>('details')
 
   return (
     <Modal
@@ -896,6 +899,20 @@ function AssetDetailModal({ assetId, onClose }: { assetId: string; onClose: () =
       size="l"
       bodyClassName="space-y-4"
     >
+      {/* [HC-3.4] */}
+      <ModuleTabs
+        id="asset-detail"
+        tabs={[{ id: 'details', label: 'Details' }, { id: 'history', label: 'History' }]}
+        active={tab}
+        onChange={setTab}
+      />
+      {tab === 'history' && (
+        <div id="tabpanel-history" role="tabpanel" aria-label="History">
+          <EntityHistoryList url={`/assets/${assetId}/history`} />
+        </div>
+      )}
+      {tab === 'details' && (
+      <div id="tabpanel-details" role="tabpanel" aria-label="Details" className="space-y-4">
       {asset && (
         <div className="grid grid-cols-2 gap-3 text-sm">
           <div>
@@ -966,6 +983,8 @@ function AssetDetailModal({ assetId, onClose }: { assetId: string; onClose: () =
           ))}
         </div>
       </div>
+      </div>
+      )}
     </Modal>
   )
 }

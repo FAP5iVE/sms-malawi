@@ -18,7 +18,9 @@ import {
   commitPromotion,
   getPromotionRun,
   getPromotionEligibility,
+  PromotionDriftError,
 }                             from '@/server/services/promotionService'
+import { sendError }          from '@/server/lib/sendError'
 import { requireRole }        from '@/lib/verifyAuth'
 import { requirePermission }  from '@/server/middleware/verifyPermission'
 
@@ -71,7 +73,14 @@ promotionRouter.post(
     const parse = YearParam.safeParse(decodeURIComponent(String(req.params.year)))
     if (!parse.success) return res.status(400).json({ error: parse.error.issues[0]?.message })
 
-    const result = await commitPromotion(parse.data, req.user!.uid)
-    return res.json(result)
+    try {
+      const result = await commitPromotion(parse.data, req.user!.uid)
+      return res.json(result)
+    } catch (err: unknown) {
+      if (err instanceof PromotionDriftError) {
+        return sendError(res, err, { tags: { module: 'promotion' }, extraFields: { drift: err.drift } })
+      }
+      throw err
+    }
   },
 )

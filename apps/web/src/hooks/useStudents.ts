@@ -27,7 +27,7 @@
  *   Student.id is expected.
  * [DEPENDS ON]: W/lib/api-client.ts
  */
-import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
+import { useInfiniteQuery, useQueries, useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import type {
   CreateStudentInput,
   UpdateStudentInput,
@@ -37,6 +37,7 @@ import type {
   SupportNeedInput,
   UpdateSupportNeedInput,
   StudentExitInput,
+  DuplicateOverrideInput,
 } from '@shared/schemas/student'
 import type {
   ApiStudent,
@@ -46,6 +47,15 @@ import type {
   ApiStudentWelfare,
   ApiSupportNeed,
   ApiWelfareSummary,
+  ApiIntegrityReport,
+  ApiRetentionReport,
+  ApiStudentPlacement,
+  ApiStudentUpdateResult,
+} from '@shared/types/api'
+import type { ClearanceSnapshot } from '@shared/types/clearance'
+import type { TimelineChapter } from '@shared/schemas/studentTimeline'
+import type {
+  ApiStudent360Academics, ApiStudent360Accounts, ApiStudent360Care, ApiTimelineResponse,
 } from '@shared/types/api'
 import type { ApiStudentDetail } from '@/server/services/studentService'
 import { apiFetch, queryKeys } from '@/lib/api-client'
@@ -146,7 +156,7 @@ export function useCreateStudent() {
   const qc = useQueryClient()
   return useMutation({
     meta: { successMessage: 'Student created', failureTitle: 'Could not create student' },
-    mutationFn: (data: CreateStudentInput) =>
+    mutationFn: (data: CreateStudentInput & Partial<DuplicateOverrideInput>) =>
       apiFetch<ApiStudent & { tempPassword?: string }>('/students', { method: 'POST', body: JSON.stringify(data) }),
     onSuccess: () => qc.invalidateQueries({ queryKey: queryKeys.students.all() }),
   })
@@ -157,7 +167,7 @@ export function useUpdateStudent() {
   return useMutation({
     meta: { successMessage: 'Student updated', failureTitle: 'Could not update student' },
     mutationFn: ({ id, ...data }: { id: string } & UpdateStudentInput) =>
-      apiFetch<ApiStudent>(`/students/${id}`, { method: 'PATCH', body: JSON.stringify(data) }),
+      apiFetch<ApiStudentUpdateResult>(`/students/${id}`, { method: 'PATCH', body: JSON.stringify(data) }),
     onSuccess: (_data, variables) => {
       qc.invalidateQueries({ queryKey: queryKeys.students.detail(variables.id) })
       qc.invalidateQueries({ queryKey: queryKeys.students.lists() })
@@ -168,14 +178,45 @@ export function useUpdateStudent() {
   })
 }
 
+/** A lower_rank request is queued for approval (202) instead of being applied. */
+export type ArchiveStudentResult =
+  | { ok: true; archived: string; loginSyncFailed?: boolean }
+  | { message: string; pendingActionId: string }
+
+/**
+ * DELETE /students/:id. The Leave school dialog reports the outcome itself (archived or sent for approval, one
+ * student or many), so there is no automatic toast here.
+ */
 export function useArchiveStudent() {
   const qc = useQueryClient()
   return useMutation({
-    meta: { successMessage: 'Student archived', failureTitle: 'Could not archive student' },
+    meta: { feedback: 'manual', affectsRisk: true },
     // The reason for leaving and the exit date are required by the server.
     mutationFn: ({ id, ...exit }: { id: string } & StudentExitInput) =>
-      apiFetch<{ archived: boolean }>(`/students/${id}`, { method: 'DELETE', body: JSON.stringify(exit) }),
+      apiFetch<ArchiveStudentResult>(`/students/${id}`, { method: 'DELETE', body: JSON.stringify(exit) }),
     onSuccess: () => qc.invalidateQueries({ queryKey: queryKeys.students.all() }),
+  })
+}
+
+/** What each of these students still has outstanding, read fresh each time it is asked (one query per student). */
+export function useExitClearances(ids: string[]) {
+  return useQueries({
+    queries: ids.map((id) => ({
+      queryKey:  queryKeys.students.exitClearance(id),
+      queryFn:   () => apiFetch<ClearanceSnapshot>(`/students/${id}/exit-clearance`),
+      staleTime: 0,
+      gcTime:    0, // an earlier reading is never shown while the new one loads
+    })),
+  })
+}
+
+/** POST /students/:id/auth-resync (admin): switches the login off or on to match the record. */
+export function useResyncStudentLogin(studentId: string) {
+  const qc = useQueryClient()
+  return useMutation({
+    meta:       { successMessage: 'Login re-synced', failureTitle: 'Could not re-sync the login' },
+    mutationFn: () => apiFetch<{ hasLogin: boolean; disabled: boolean }>(`/students/${studentId}/auth-resync`, { method: 'POST' }),
+    onSuccess:  () => qc.invalidateQueries({ queryKey: queryKeys.students.all() }),
   })
 }
 
@@ -188,6 +229,24 @@ export function useStudentPhotoUrl(studentId: string, hasPhoto: boolean) {
     enabled: !!studentId && hasPhoto,
     staleTime: 50 * 60 * 1000, // 50 minutes
     gcTime: 60 * 60 * 1000, // 60 minutes
+  })
+}
+
+// ─── DATA CHECKS (admin) ─────────────────────────────────────────────────────
+
+// [Student 360 SIS-7.1] What has passed its retention period (admin only, read-only).
+export function useRetentionReport() {
+  return useQuery({
+    queryKey: queryKeys.students.retention(),
+    queryFn: () => apiFetch<ApiRetentionReport>('/students/retention-report'),
+  })
+}
+
+export function useStudentIntegrityReport(enabled: boolean) {
+  return useQuery({
+    queryKey: queryKeys.students.integrity(),
+    queryFn: () => apiFetch<ApiIntegrityReport>('/students/integrity-report'),
+    enabled,
   })
 }
 
@@ -270,6 +329,7 @@ function useWelfareInvalidation(studentId: string) {
   const qc = useQueryClient()
   return () => {
     qc.invalidateQueries({ queryKey: welfareKey(studentId) })
+    qc.invalidateQueries({ queryKey: queryKeys.students.section(studentId, 'care') })
     qc.invalidateQueries({ queryKey: ['student-welfare-summary'] })
   }
 }
@@ -304,12 +364,87 @@ export function useUpdateSupportNeed(studentId: string) {
   })
 }
 
-export function useDeleteSupportNeed(studentId: string) {
-  const invalidate = useWelfareInvalidation(studentId)
+// ─────────────────────────────────────────────────────────
+//  SIS-2: placement history and lifecycle
+// ─────────────────────────────────────────────────────────
+
+/** The class history, newest first (GET /students/:id/placements). Staff only. */
+export function useStudentPlacements(studentId: string, enabled = true) {
+  return useQuery({
+    queryKey: queryKeys.students.placements(studentId),
+    queryFn:  () => apiFetch<{ placements: ApiStudentPlacement[] }>(`/students/${studentId}/placements`),
+    enabled:  enabled && !!studentId,
+    select:   (data) => data.placements,
+  })
+}
+
+// ─── Student 360 SIS-6: story and section tabs ───────────
+// Each tab is read when it is opened, and read again every time it is opened.
+
+export function useStudentTimeline(studentId: string, chapter: TimelineChapter | null) {
+  return useInfiniteQuery({
+    queryKey: queryKeys.students.timeline(studentId, chapter),
+    enabled: !!studentId,
+    refetchOnMount: 'always',
+    initialPageParam: null as string | null,
+    queryFn: ({ pageParam }) => {
+      const params = new URLSearchParams()
+      if (chapter) params.set('chapters', chapter)
+      if (pageParam) params.set('before', pageParam)
+      const text = params.toString()
+      return apiFetch<ApiTimelineResponse>(`/students/${studentId}/timeline${text ? `?${text}` : ''}`)
+    },
+    getNextPageParam: (last) => last.nextCursor,
+  })
+}
+
+function useStudentSection<T>(studentId: string, section: 'academics' | 'accounts' | 'care') {
+  return useQuery({
+    queryKey: queryKeys.students.section(studentId, section),
+    queryFn: () => apiFetch<T>(`/students/${studentId}/360/${section}`),
+    enabled: !!studentId,
+    refetchOnMount: 'always',
+  })
+}
+
+export const useStudentAcademics = (studentId: string) =>
+  useStudentSection<ApiStudent360Academics>(studentId, 'academics')
+export const useStudentAccounts = (studentId: string) =>
+  useStudentSection<ApiStudent360Accounts>(studentId, 'accounts')
+export const useStudentCare = (studentId: string) => useStudentSection<ApiStudent360Care>(studentId, 'care')
+
+export interface ChangeStudentStatusInput {
+  status: 'ACTIVE' | 'GRADUATED' | 'ARCHIVED'
+  reason?: string
+  classId?: string
+  exitReason?: StudentExitInput['exitReason']
+  exitDate?: string
+  exitNote?: string
+}
+
+/** A lower_rank request is queued for approval (202) instead of being applied. */
+export type ChangeStudentStatusResult = ApiStudent | { message: string; pendingActionId: string }
+
+/** PATCH /students/:id/status. The caller shows a refusal in its own dialog, so there is no error toast here. */
+export function useChangeStudentStatus(studentId: string) {
+  const qc = useQueryClient()
   return useMutation({
-    meta: { successMessage: 'Special need removed', failureTitle: 'Could not remove special need' },
-    mutationFn: (needId: string) =>
-      apiFetch<{ ok: true }>(`/students/${studentId}/support-needs/${needId}`, { method: 'DELETE' }),
-    onSuccess: invalidate,
+    meta: { feedback: 'manual', affectsRisk: true },
+    mutationFn: (data: ChangeStudentStatusInput) =>
+      apiFetch<ChangeStudentStatusResult>(`/students/${studentId}/status`, {
+        method: 'PATCH',
+        body:   JSON.stringify(data),
+      }),
+    onSuccess: () => qc.invalidateQueries({ queryKey: queryKeys.students.all() }),
+  })
+}
+
+/** Opens the missing placement rows (admin). Runs once after the SIS-2 deployment, and whenever IC-03 finds some. */
+export function useReconcilePlacements() {
+  const qc = useQueryClient()
+  return useMutation({
+    meta:       { failureTitle: 'Could not fix the placements' },
+    mutationFn: () => apiFetch<{ opened: number }>('/students/integrity-report/reconcile', { method: 'POST' }),
+    onSuccess:  () => qc.invalidateQueries({ queryKey: queryKeys.students.all() }),
   })
 }

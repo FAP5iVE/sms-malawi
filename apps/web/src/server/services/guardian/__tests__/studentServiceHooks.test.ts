@@ -46,7 +46,7 @@ describe('studentService -> guardian portal wiring', () => {
 
   it('createFromApplication(): proposes after the student is committed and linked to the application', () => {
     const body = fnBody(svc, 'createFromApplication')
-    const link = body.indexOf('convertedStudentId: student.id')
+    const link = body.indexOf('convertedStudentId: row.id')
     const hook = body.indexOf('syncAfterWrite(student.id')
     expect(link).toBeGreaterThan(-1)
     expect(hook).toBeGreaterThan(link)

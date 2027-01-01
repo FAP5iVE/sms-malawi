@@ -66,6 +66,9 @@ model Student {
   guardianLinks    GuardianLink[]      // Guardian PORTAL access grants (see GuardianLink). Not the contact cards above.
   supportNeeds     StudentSupportNeed[]
   yearOutcomes     StudentYearOutcome[]
+  enrollments      StudentEnrollment[] // [SIS-2] placement ledger
+  cases            StudentCase[]       // [SIS-5] what the school did about a concern
+  applications     Application[]       @relation("ApplicationConvertedStudent") // [SIS-3] first admission, plus any return
   createdAt        DateTime  @default(now())
   updatedAt        DateTime  @updatedAt
 
@@ -108,6 +111,9 @@ model StudentSupportNeed {
   identifiedAt    DateTime?
   recordedByUid   String
   createdAt       DateTime        @default(now())
+  endedAt         DateTime?       // [HC-1.5] null = a current need. A need is ended, never deleted.
+  endedReason     String?         // [HC-1.5]
+  endedByUid      String?         // [HC-1.5]
 
   @@index([studentId])
   @@map("student_support_needs")
@@ -227,6 +233,7 @@ model Class {
   createdAt   DateTime  @default(now())
   updatedAt   DateTime  @updatedAt
 
+  enrollments StudentEnrollment[] // [SIS-2] placement ledger
   @@index([form])
   @@index([academicYear])
   @@index([status])
@@ -360,6 +367,7 @@ model Attendance {
                                          // match), no DB-level FK across the
                                          // Firebase-UID/Postgres boundary is possible
   createdAt DateTime @default(now())
+  updatedAt DateTime @default(now()) @updatedAt // HC-1.2: when the mark last changed
 
   @@unique([studentId, classId, date])
   @@index([classId, date])
@@ -433,10 +441,14 @@ model Application {
   reviewedAt       DateTime?
   notes            String?
   convertedStudentId String?         // set when converted to Student record
+  // SIS-3.1. At most one first admission per student: a partial unique index, written in the migration
+  // because the schema language cannot express it. Returnee applications (SIS-3.5) are outside it.
+  convertedStudent Student?          @relation("ApplicationConvertedStudent", fields: [convertedStudentId], references: [id], onDelete: Restrict)
   createdAt        DateTime          @default(now())
   updatedAt        DateTime          @updatedAt
 
   @@index([status])
+  @@index([convertedStudentId])
   @@map("applications")
 }
 
@@ -2477,6 +2489,7 @@ model TermResult {
   classPosition    Int       @default(0)
   classTotal       Int       @default(0)
   releasedAt     DateTime?
+  currentRevisionId String? // [HC-2.1] the sealed version in force; null until sealed, and again while reopened
   createdAt      DateTime @default(now())
   updatedAt      DateTime @updatedAt
   teacherComments TeacherComment[]
@@ -5857,6 +5870,273 @@ enum CashCountStatus {
   APPROVED
   REJECTED
   CANCELLED
+}
+
+// ===== SIS: student 360 =====
+
+/// [SIS-2] One row per stretch of time a student spent in one class. The row covers
+/// [startDate, endDate); endDate is null while the placement is open. At most one row
+/// per student is open (partial unique index, written by hand in the migration, with
+/// the CHECK constraints). Written only by enrollmentService and, set-based, by the
+/// promotion commit. A closed row is never edited again, except for exitSnapshot
+/// inside the exit transaction; a mistake is corrected by appending rows.
+model StudentEnrollment {
+  id           String                @id @default(cuid())
+  studentId    String
+  student      Student               @relation(fields: [studentId], references: [id], onDelete: Restrict)
+  classId      String
+  class        Class                 @relation(fields: [classId], references: [id], onDelete: Restrict)
+  academicYear String // copied from the class when the row is written; never recomputed
+  form         Int
+  startDate    DateTime              @db.Date
+  endDate      DateTime?             @db.Date
+  startReason  EnrollmentStartReason
+  endReason    EnrollmentEndReason?
+  exitReason   ExitReason? // only when endReason is EXITED
+  exitNote     String?
+  exitSnapshot Json?
+  createdByUid String
+  endedByUid   String?
+  createdAt    DateTime              @default(now())
+  updatedAt    DateTime              @updatedAt
+
+  @@index([studentId, startDate])
+  @@index([classId])
+  @@index([academicYear])
+  @@map("student_enrollments")
+}
+
+enum EnrollmentStartReason {
+  ADMISSION
+  PROMOTION
+  REPEAT
+  CLASS_CHANGE
+  REACTIVATION
+  CORRECTION
+}
+
+enum EnrollmentEndReason {
+  PROMOTED
+  REPEATED
+  CLASS_CHANGE
+  EXITED
+  GRADUATED
+  CORRECTION
+}
+
+// What the school did about a student who was flagged or worried someone (SIS-5). Opened by a person only.
+// At most one case per student and domain is not CLOSED (partial unique index, written by hand in the migration).
+model StudentCase {
+  id           String     @id @default(cuid())
+  studentId    String
+  student      Student    @relation(fields: [studentId], references: [id], onDelete: Restrict)
+  domain       CaseDomain
+  source       CaseSource
+  status       CaseStatus @default(OPEN)
+  title        String
+  ownerUid     String
+  openedByUid  String
+  openedAt     DateTime   @default(now())
+  dueDate      DateTime?  @db.Date
+  closedAt     DateTime?
+  closedByUid  String?
+  outcomeType  CaseOutcomeType?
+  outcome      String?
+  riskSnapshot Json? // risk level, score and factors as at opening; never welfare
+  academicYear String // the school's current period at opening
+  term         Int
+  updatedAt    DateTime   @updatedAt
+
+  notes StudentCaseNote[]
+
+  @@index([studentId, status])
+  @@index([ownerUid, status])
+  @@map("student_cases")
+}
+
+// Append only: there is no route that edits or deletes a note.
+model StudentCaseNote {
+  id         String      @id @default(cuid())
+  caseId     String
+  case       StudentCase @relation(fields: [caseId], references: [id], onDelete: Restrict)
+  authorUid  String
+  authorRole String
+  body       String
+  createdAt  DateTime    @default(now())
+
+  @@index([caseId, createdAt])
+  @@map("student_case_notes")
+}
+
+enum CaseDomain {
+  ACADEMIC
+  ATTENDANCE
+  FEES
+  LIBRARY
+  WELFARE
+  OTHER
+}
+
+enum CaseSource {
+  RISK_ALERT
+  MANUAL
+}
+
+enum CaseStatus {
+  OPEN
+  IN_PROGRESS
+  CLOSED
+}
+
+enum CaseOutcomeType {
+  RESOLVED
+  IMPROVED
+  NO_CHANGE
+  REFERRED
+  STUDENT_LEFT
+}
+
+// ===== end SIS: student 360 =====
+
+// ===== HC: historical continuity =====
+
+// Dates of one term of one academic year (HC-1.1, HD-08). A term with no row uses the built-in ACADEMIC_TERMS dates.
+model AcademicTerm {
+  id           String   @id @default(cuid())
+  academicYear String // "2025/2026"
+  term         Int
+  startDate    DateTime @db.Date
+  endDate      DateTime @db.Date
+  createdAt    DateTime @default(now())
+
+  @@unique([academicYear, term])
+  @@map("academic_terms")
+}
+
+// One change to a mark that already existed (HC-1.2). The first mark writes none; the earliest row's
+// previousStatus and previousMarkedByUid are how the first mark is recovered.
+// attendanceId is deliberately not a relation, so the history outlives the row it describes.
+model AttendanceCorrection {
+  id                  String                      @id @default(cuid())
+  attendanceId        String
+  studentId           String
+  classId             String
+  date                DateTime // same type as Attendance.date
+  previousStatus      AttendanceStatus
+  newStatus           AttendanceStatus
+  previousMarkedByUid String?
+  correctedByUid      String
+  reasonCode          AttendanceCorrectionReason? // required once the register's day is past, in Malawi (HD-17)
+  reasonText          String? // only with OTHER
+  correctedAt         DateTime                    @default(now())
+
+  @@index([studentId, date])
+  @@index([attendanceId])
+  @@map("attendance_corrections")
+}
+
+enum AttendanceCorrectionReason {
+  MARKED_IN_ERROR
+  ARRIVED_LATE
+  ABSENCE_EXPLAINED
+  OTHER
+}
+
+// [HC-1.3] Every version of the grading scale, the promotion rules and the continuous-assessment settings.
+model AcademicPolicyRevision {
+  id           String     @id @default(cuid())
+  kind         PolicyKind
+  payload      Json
+  contentHash  String
+  reason       String?
+  createdByUid String?
+  createdAt    DateTime   @default(now())
+
+  @@index([kind, createdAt])
+  @@map("academic_policy_revisions")
+}
+
+enum PolicyKind {
+  GRADING_SCALE
+  PROMOTION_RULES
+  CA_CONFIG
+}
+
+// [HC-1.4] What a student's identity details were before each change: the changed fields only. The NRB number is
+// never copied, only that it changed. studentId is deliberately not a relation, so the history outlives the row.
+model StudentIdentityRevision {
+  id            String    @id @default(cuid())
+  studentId     String
+  changedFields String[]
+  before        Json? // null once redacted
+  after         Json?
+  nrbChanged    Boolean   @default(false)
+  changedByUid  String
+  recordedAt    DateTime  @default(now())
+  redactedAt    DateTime?
+
+  @@index([studentId, recordedAt])
+  @@map("student_identity_revisions")
+}
+
+// [HC-2.1] A published term result exactly as it was released. Rows are never changed; a correction adds a version.
+// No relation to TermResult, so the history outlives the row it describes.
+model TermResultRevision {
+  id                   String   @id @default(cuid())
+  termResultId         String
+  studentId            String
+  academicYear         String
+  term                 Int
+  revisionNo           Int
+  classId              String
+  contentHash          String // sha256 of the canonical JSON of content
+  content              Json
+  policyRevisionId     String? // the AcademicPolicyRevision(GRADING_SCALE) in force
+  releasedAt           DateTime
+  releasedByUid        String?
+  changeReasons        String[]
+  supersedesRevisionId String?
+  createdAt            DateTime @default(now())
+
+  @@unique([termResultId, revisionNo])
+  @@index([studentId, academicYear, term])
+  @@index([classId, academicYear, term])
+  @@map("term_result_revisions")
+}
+
+// [HC-2.3] Every report card and transcript that was issued. A file is never overwritten: a changed document is a new
+// row and the earlier one is marked superseded. No relation to Student, so the record outlives the row it describes.
+model StudentDocument {
+  id                String         @id @default(cuid())
+  studentId         String
+  kind              DocumentKind
+  scopeKey          String // "TERM:2025/2026:1" or "TRANSCRIPT"; never null, so the unique key dedupes
+  templateVersion   String
+  inputHash         String // sha256 of what the document says, apart from dates, signatures and the letterhead
+  sourceRevisionIds String[] // the TermResultRevision rows it was built from
+  storageKey        String
+  sha256            String
+  sizeBytes         Int
+  status            DocumentStatus @default(CURRENT)
+  issuedAt          DateTime       @default(now())
+  issuedByUid       String?
+  supersededById    String?
+  supersededAt      DateTime?
+  createdAt         DateTime       @default(now())
+
+  @@unique([studentId, kind, scopeKey, templateVersion, inputHash])
+  @@index([studentId, kind, status])
+  @@map("student_documents")
+}
+
+enum DocumentKind {
+  REPORT_CARD
+  TRANSCRIPT
+}
+
+enum DocumentStatus {
+  CURRENT
+  SUPERSEDED
 }
 
 // [P9-06] UAT sign-off before go-live: one in force per role, never edited, only withdrawn (database trigger).

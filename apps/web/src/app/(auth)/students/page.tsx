@@ -28,8 +28,9 @@
  *     server-paginated table re-orders the whole dataset, not just the
  *     visible page. Sorting resets to page 1.
  *   • The bulk-archive action — previously N immediate soft-deletes from a
- *     single unconfirmed tap — now routes through the shared ConfirmDialog
- *     stating exactly how many students it will archive.
+ *     single unconfirmed tap — asks first, stating how many students.
+ *     (SIS-4.2: that dialog is now components/students/LeaveSchoolDialog.tsx,
+ *     which also shows what is outstanding and reports failures by name.)
  *
  * [MAINT 2026-10-23 — Duplicate classes in the filter] The class dropdown listed
  *   every class three times ("Form 2A" ×3). Class rows are ONE PER ACADEMIC
@@ -53,9 +54,9 @@
  *     via its internal visible state and onExitComplete callback.
  */
 
-import { useState }                               from 'react'
+import { useEffect, useRef, useState }            from 'react'
 import { Archive, Pencil, UserPlus }              from 'lucide-react'
-import { useStudents, useArchiveStudent, useWelfareSummary } from '@/hooks/useStudents'
+import { useStudents, useWelfareSummary }       from '@/hooks/useStudents'
 import { useClasses }                             from '@/hooks/useClasses'
 import { useEffectiveAcademicPeriod }                from '@/hooks/useSettings'
 import { usePermissions }                         from '@/hooks/usePermissions'
@@ -65,9 +66,7 @@ import { PermissionGuard }                        from '@/components/shared/Perm
 import { StudentForm }                            from '@/components/students/StudentForm'
 import { DataTable }                              from '@/components/shared/DataTable'
 import type { DataColumn, MobileAction }          from '@/components/shared/DataTable'
-import { Modal }                                  from '@/components/shared/Modal'
-import { EXIT_REASONS, EXIT_REASON_LABELS }       from '@shared/constants/malawi'
-import { StudentExitSchema }                      from '@shared/schemas/student'
+import { LeaveSchoolDialog, type LeavingStudent } from '@/components/students/LeaveSchoolDialog'
 import { StudentRiskBadge }                       from '@/components/shared/StudentRiskBadge'
 import type { ApiStudent }                        from '@shared/types/api'
 import { useRouter }                              from 'next/navigation'
@@ -224,18 +223,11 @@ function StudentsContent() {
   const [editStudentId, setEditStudentId] = useState<string | null>(null)
   const [status,        setStatus]        = useState('ACTIVE')
   const [page,          setPage]          = useState(1)
-  const [actionError,   setActionError]   = useState<string | null>(null)
   // R15 — server-side sort state, dispatched by DataTable's onSort
   const [sortBy,  setSortBy]  = useState<string | undefined>(undefined)
   const [sortDir, setSortDir] = useState<'asc' | 'desc' | undefined>(undefined)
-  // R15 — ids awaiting bulk-archive confirmation (null = dialog closed)
-  const [pendingArchiveIds, setPendingArchiveIds] = useState<string[] | null>(null)
-  // Archiving records WHY the student left (required by the server). One reason,
-  // date and note apply to every student in a bulk archive.
-  const [exitReason, setExitReason] = useState('')
-  const [exitDate, setExitDate]     = useState(() => new Date().toISOString().slice(0, 10))
-  const [exitNote, setExitNote]     = useState('')
-  const [exitError, setExitError]   = useState<string | null>(null)
+  // SIS-4.2 — the students in the Leave school dialog (null = closed); one or many.
+  const [leaving, setLeaving] = useState<LeavingStudent[] | null>(null)
   // R19 — free-text search, wired to useStudents()'s existing `search` filter
   const [search, setSearch] = useState('')
   // Class filter — useStudents + GET /students already support classId; this
@@ -259,8 +251,6 @@ function StudentsContent() {
       ? { status, page, sortBy, sortDir, search: search || undefined, classId: classId || undefined, sex: sex || undefined }
       : { status, page, search: search || undefined, classId: classId || undefined, sex: sex || undefined },
   )
-  const archive             = useArchiveStudent()
-  const [bulkArchiving, setBulkArchiving] = useState(false)
   const { can }             = usePermissions()
   // Welfare COUNTS (never names) for roles holding student.viewWelfare.
   const canSeeWelfare       = can('student.viewWelfare')
@@ -278,9 +268,18 @@ function StudentsContent() {
     return true
   })
 
+  // The table keeps its selection across pages and filters, so names are remembered for every row shown.
+  const names = useRef(new Map<string, string>())
+  useEffect(() => {
+    data?.students.forEach((st) => names.current.set(st.id, `${st.firstName} ${st.lastName}`))
+  }, [data])
+  const openArchive = (ids: string[]) =>
+    setLeaving(ids.map((id) => ({ id, name: names.current.get(id) ?? 'Student' })))
+
   // ── Mobile per-row actions — rendered in the C3 bottom-sheet, gated on
   // the actual permission each action requires rather than shown
   // unconditionally to every role allowed on this page.
+  const canArchive = can('student.softDelete') && (status === 'ACTIVE' || status === 'AWAITING_MANEB_RESULTS')
   const mobileActions: MobileAction<Student>[] = [
     ...(can('student.edit')
       ? [{
@@ -290,12 +289,13 @@ function StudentsContent() {
           onClick: (row: Student) => setEditStudentId(row.id),
         }]
       : []),
-    ...(can('student.softDelete')
+    // SIS-2.4: a graduate or an archived student cannot be archived, so those tabs do not offer it.
+    ...(canArchive
       ? [{
           label:   'Archive',
           icon:    Archive,
           variant: 'danger' as const,
-          onClick: (row: Student) => setPendingArchiveIds([row.id]),
+          onClick: (row: Student) => openArchive([row.id]),
         }]
       : []),
   ]
@@ -400,15 +400,6 @@ function StudentsContent() {
         </div>
       )}
 
-      {actionError && (
-        <p
-          role="alert"
-          className="text-sm text-tone-coral bg-brand-coral/8 border border-brand-coral/20 rounded-xl px-4 py-3"
-        >
-          {actionError}
-        </p>
-      )}
-
       {/* ── Data table ──────────────────────────────────────────────────── */}
       {/*
         columns: priority system hides low-priority columns on small screens.
@@ -429,7 +420,7 @@ function StudentsContent() {
         rowKey="id"
         mobileActions={mobileActions}
         onRowClick={(row) => router.push(`/students/${row.id}`)}
-        onBulkArchive={(ids) => setPendingArchiveIds(ids)}
+        {...(canArchive ? { onBulkArchive: openArchive } : {})}
         onSort={(column, direction) => {
           setSortBy(column)
           setSortDir(direction)
@@ -466,102 +457,8 @@ function StudentsContent() {
         />
       )}
 
-      {/* ── R15 — bulk-archive confirmation ─────────────────────────────── */}
-      {pendingArchiveIds !== null && (
-        <Modal
-          title={
-            pendingArchiveIds.length === 1
-              ? 'Archive this student?'
-              : `Archive ${pendingArchiveIds.length} students?`
-          }
-          description={`${pendingArchiveIds.length === 1 ? 'This student' : `These ${pendingArchiveIds.length} students`} will be archived (soft-deleted) and removed from the active list. Records are preserved and can be restored by an administrator. Record why they are leaving.`}
-          onClose={() => setPendingArchiveIds(null)}
-          busy={bulkArchiving}
-          bodyClassName="space-y-4"
-          onSubmit={async (e) => {
-            e.preventDefault()
-            const parsed = StudentExitSchema.safeParse({ exitReason, exitDate, exitNote })
-            if (!parsed.success) {
-              setExitError(exitReason ? (parsed.error.issues[0]?.message ?? 'Check the details.') : 'Choose the reason for leaving.')
-              return
-            }
-            setExitError(null)
-            const ids = pendingArchiveIds
-            setActionError(null)
-            setBulkArchiving(true)
-            // Wait for every request: the dialog shows a spinner meanwhile, and a
-            // partial failure is reported (individual failures are toasted too).
-            const results = await Promise.allSettled(ids.map((id) => archive.mutateAsync({ id, ...parsed.data })))
-            const failed = results.filter((r) => r.status === 'rejected').length
-            if (failed > 0) setActionError(`${failed} of ${ids.length} student(s) could not be archived.`)
-            setBulkArchiving(false)
-            setPendingArchiveIds(null)
-            setExitReason(''); setExitNote('')
-          }}
-          footer={
-            <>
-              <button
-                type="button"
-                disabled={bulkArchiving}
-                onClick={() => setPendingArchiveIds(null)}
-                className="min-h-[44px] px-4 rounded-xl border border-base text-sm font-semibold"
-              >
-                Cancel
-              </button>
-              <button
-                type="submit"
-                disabled={bulkArchiving}
-                className="min-h-[44px] px-4 rounded-xl bg-btn-danger text-btn-danger-fg text-sm font-semibold disabled:opacity-40"
-              >
-                {bulkArchiving ? 'Archiving…' : 'Archive'}
-              </button>
-            </>
-          }
-        >
-          <div>
-            <label className="block text-xs font-heading font-semibold text-muted mb-1.5" htmlFor="exit-reason">
-              Reason for leaving
-            </label>
-            <select
-              id="exit-reason"
-              value={exitReason}
-              onChange={(e) => setExitReason(e.target.value)}
-              className="w-full min-h-[44px] border border-base rounded-xl px-3 py-2.5 text-sm bg-page text-body"
-            >
-              <option value="">Select…</option>
-              {EXIT_REASONS.map((r) => <option key={r} value={r}>{EXIT_REASON_LABELS[r]}</option>)}
-            </select>
-          </div>
-          <div>
-            <label className="block text-xs font-heading font-semibold text-muted mb-1.5" htmlFor="exit-date">
-              Date left
-            </label>
-            <input
-              id="exit-date"
-              type="date"
-              value={exitDate}
-              max={new Date().toISOString().slice(0, 10)}
-              onChange={(e) => setExitDate(e.target.value)}
-              className="w-full min-h-[44px] border border-base rounded-xl px-3 py-2.5 text-sm bg-page text-body"
-            />
-          </div>
-          <div>
-            <label className="block text-xs font-heading font-semibold text-muted mb-1.5" htmlFor="exit-note">
-              Note (optional)
-            </label>
-            <textarea
-              id="exit-note"
-              rows={2}
-              value={exitNote}
-              maxLength={500}
-              onChange={(e) => setExitNote(e.target.value)}
-              className="w-full border border-base rounded-xl px-3 py-2.5 text-sm bg-page text-body"
-              placeholder="Visible only to admin, headteacher and HR"
-            />
-          </div>
-          {exitError && <p className="text-sm text-tone-coral" role="alert">{exitError}</p>}
-        </Modal>
-      )}
+      {/* ── SIS-4.2 — leaving school (the list's "Archive") ──────────────── */}
+      {leaving && <LeaveSchoolDialog students={leaving} onClose={() => setLeaving(null)} />}
       </ModuleSurface>
     </div>
   )

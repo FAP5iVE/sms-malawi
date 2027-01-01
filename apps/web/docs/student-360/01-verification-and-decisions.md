@@ -167,8 +167,8 @@ Privacy notice §10 says only "as long as necessary" and that academic records a
 | Data | Rule |
 |---|---|
 | Permanent academic record: identity, enrollment ledger, term and annual results, outcomes, transcript | Kept indefinitely (purpose: transcripts and verification for former students) |
-| Support needs, welfare entries, cases and case notes | While enrolled + **2 years** after exit or graduation, then free text is redacted; the fact that a case existed and its outcome category stay |
-| Guardian contact cards | While enrolled + **2 years** after exit, unless money is still owed |
+| Support needs, welfare entries, cases and case notes | While enrolled + **2 years** after exit or graduation, then free text is redacted; the fact that a case existed and its outcome type stay |
+| Guardian contact cards, and the parent portal's copies of the same details | While enrolled + **2 years** after exit or graduation, unless fees are still owing (library fines do not count). A parent with another child in school is kept |
 | Applications never admitted (denied, withdrawn) | **12 months** after the decision, then anonymised |
 | Login accounts of exited (ARCHIVED) students | Disabled at exit; deleted **2 years** after exit. Graduates' accounts stay while enabled |
 | Audit entries and finance records | Not changed by this plan; finance follows the school's accounting obligations |

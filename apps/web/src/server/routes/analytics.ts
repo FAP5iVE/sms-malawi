@@ -374,11 +374,14 @@ analyticsRouter.get('/student/performance-trend',
     const studentId = await resolveStudentId(req, res)
     if (studentId === null) return
     const trend = await analytics.getStudentPerformanceTrend(studentId)
-    // A student reads results only for terms whose fee gate is open — the same
-    // rule examService.getStudentResults enforces. Staff lookups are not gated.
+    // A student reads results only for terms that are published and whose fee gate
+    // is open — the same rules examService.getStudentResults enforces. Staff
+    // lookups are not filtered.
     if (req.user!.role === 'student') {
-      const open = await Promise.all(trend.map((p) => checkBalanceGate(studentId, p.term, p.academicYear)))
-      res.json(trend.filter((_, i) => open[i]))
+      const published = await analytics.getPublishedResultPeriods(studentId)
+      const visible = trend.filter((p) => published.has(`${p.academicYear}|${p.term}`))
+      const open = await Promise.all(visible.map((p) => checkBalanceGate(studentId, p.term, p.academicYear)))
+      res.json(visible.filter((_, i) => open[i]))
       return
     }
     res.json(trend)
@@ -392,6 +395,11 @@ analyticsRouter.get('/student/subject-breakdown',
     const { academicYear, term } = await resolvePeriod(req)
     if (req.user!.role === 'student' && !(await checkBalanceGate(studentId, term, academicYear))) {
       res.status(403).json({ error: 'Outstanding fee balance. Pay fees to view results.' })
+      return
+    }
+    if (req.user!.role === 'student'
+      && !(await analytics.getPublishedResultPeriods(studentId)).has(`${academicYear}|${term}`)) {
+      res.json([])
       return
     }
     res.json(await analytics.getStudentSubjectBreakdown(studentId, academicYear, term))

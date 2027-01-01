@@ -40,11 +40,13 @@
 
 import { useState } from 'react'
 import { useStudentResults, useReportCardData } from '@/hooks/useExams'
+import { isNotPublished } from '@/lib/resultPublication'
 import { useEffectiveViewingPeriod } from '@/hooks/useViewingPeriod'
 import { PrintableReportCard } from '@/components/shared/PrintableReportCard'
 import { AlertTriangle, FileText, TrendingUp, Loader2 } from 'lucide-react'
 import type { ApiTermResult } from '@shared/types/api'
 import { Modal } from '@/components/shared/Modal'
+import { ResultVersionHistory } from '@/components/history/ResultVersionHistory' // HC-SEAM:ui-versions
 
 interface Props {
   studentId: string
@@ -89,17 +91,20 @@ export function StudentResultsView({ studentId, bordered = true }: Props) {
   if (error) {
     const msg = (error as Error).message
     const isFeeGate = msg.includes('fee') || msg.includes('Outstanding')
+    const notPublished = isNotPublished(error)
     return (
       <div className="rounded-xl p-5 app-tint flex items-start gap-3">
         <AlertTriangle className={`w-5 h-5 mt-0.5 shrink-0 ${isFeeGate ? 'text-tone-coral' : 'text-muted'}`} />
         <div>
           <p className={`font-semibold ${isFeeGate ? 'text-tone-coral' : 'text-body'}`}>
-            {isFeeGate ? 'Results unavailable: outstanding fee balance' : 'Results Not Yet Released'}
+            {isFeeGate ? 'Results unavailable: outstanding fee balance' : notPublished ? 'Not published yet' : 'Results could not be loaded'}
           </p>
           <p className="text-sm text-muted mt-1">
             {isFeeGate
               ? 'Your exam results are blocked until all outstanding fees for this term are paid in full. Please visit the Finance office.'
-              : 'Results have not been released yet. Please check back later.'}
+              : notPublished
+                ? 'Results for this term have not been published yet.'
+                : 'Please try again in a moment.'}
           </p>
         </div>
       </div>
@@ -277,6 +282,9 @@ export function StudentResultsView({ studentId, bordered = true }: Props) {
           </tbody>
         </table>
       </div>
+
+      {/* HC-SEAM:ui-versions (renders only for staff who may see any student's results) */}
+      {academicYear && <ResultVersionHistory studentId={studentId} academicYear={academicYear} term={term} />}
 
       {/* SR-3: same modal shape as the staff-side student profile screen.
          [PRODUCTION FIX] Portals directly under <body> — same reasoning as

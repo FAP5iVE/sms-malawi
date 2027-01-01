@@ -19,7 +19,7 @@ import type {
   ApiAssignmentReport, ApiAssignmentRow, ApiExamReadiness, ApiStudentAttentionReport,
   ApiStudentAttentionRow, ApiTeachingClass, ApiTeachingReport, ApiTeachingSubjectRow, StudentFlag,
 } from '@shared/types/reporting-academic'
-import { getTermDateRange } from '@/server/services/attendanceService'
+import { getTermDateRange, resolveTermDateRange } from '@/server/services/attendanceService'
 import { getTeacherSubjectAssignments } from '@/server/services/classService'
 import { getPassMarkThreshold } from '@/server/services/gradeService'
 import { getAttendanceReport } from './attendanceAnalytics'
@@ -301,7 +301,7 @@ export async function getStudentAttention(uid: string, academicYear: string, ter
   if (scope.classIds.length === 0) return empty
 
   const passMarks = await loadPassMarks()
-  const { start, end } = getTermDateRange(academicYear, term)
+  const { start, end } = await resolveTermDateRange(academicYear, term)
   const prevTerm = term > 1 ? term - 1 : null
 
   const [students, current, previous, attendance] = await Promise.all([

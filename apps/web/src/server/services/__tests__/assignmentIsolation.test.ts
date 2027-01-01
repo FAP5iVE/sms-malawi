@@ -33,6 +33,7 @@ const ALLOWED = new Set([
   'server/services/analytics/academicAnalytics.ts',       // groupBy status only
   'server/routes/calendar.ts',                            // due dates only
   'app/api/files/[fileId]/route.ts',                      // owner lookup for a hand-in file
+  'server/__integration__/studentLifecycle.itest.ts',      // test fixture only: creates an assignment for the class-history report
 ])
 
 describe('assignment data stays out of exams, CA, grades, ranking and report cards', () => {

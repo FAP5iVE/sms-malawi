@@ -25,6 +25,7 @@ import { StatusText } from '@/components/shared/StatusText'
 import { Loader2, Save }       from 'lucide-react'
 import { apiFetch }            from '@/lib/api-client'
 import { AcademicYearSelect }  from '@/components/shared/AcademicYearSelect'
+import { AcademicTermsTable }  from '@/components/history/AcademicTermsTable'
 
 const inputCls = 'w-full min-h-11 border border-base rounded-xl px-3 py-2.5 text-sm bg-page text-body focus:outline-none focus:ring-2 focus:ring-brand-teal/25'
 
@@ -66,6 +67,8 @@ export function AcademicPolicySettings() {
     min_attendance_pct:     '80',
     report_card_comment_required: 'true',
   })
+  /** The current academic year as saved, which the term dates table follows. The dropdown above may be ahead of it. */
+  const [savedYear, setSavedYear] = useState('')
   const [loading, setLoading] = useState(true)
   const [saving,  setSaving]  = useState(false)
   const [saved,   setSaved]   = useState(false)
@@ -73,7 +76,10 @@ export function AcademicPolicySettings() {
 
   useEffect(() => {
     apiFetch<Partial<AcademicPolicy>>('/settings/academic-policy')
-      .then((data) => setPolicy((prev) => ({ ...prev, ...data })))
+      .then((data) => {
+        setPolicy((prev) => ({ ...prev, ...data }))
+        setSavedYear(data.current_academic_year ?? '')
+      })
       .catch((e) => setError(e instanceof Error ? e.message : 'Failed to load'))
       .finally(() => setLoading(false))
   }, [])
@@ -87,6 +93,7 @@ export function AcademicPolicySettings() {
     setSaving(true); setError(null); setSaved(false)
     try {
       await apiFetch('/settings/academic-policy', { method: 'PATCH', body: JSON.stringify(policy) })
+      setSavedYear(policy.current_academic_year)
       setSaved(true)
       setTimeout(() => setSaved(false), 3000)
     } catch (err) {
@@ -139,7 +146,11 @@ export function AcademicPolicySettings() {
 
         {/* Term Dates */}
         <div className="pb-5 border-b border-base">
-          <h3 className="font-heading font-semibold text-sm text-body mb-4">Term calendar dates</h3>
+          <h3 className="font-heading font-semibold text-sm text-body">Calendar, report card and finance term dates</h3>
+          <p className="text-xs text-muted mt-0.5 mb-4">
+            Used by the school calendar, the next term date on report cards, fee revenue recognition and finance reports.
+            Attendance totals use the academic term dates by year, below.
+          </p>
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             {([
               ['term1_start', 'Term 1 Start'],
@@ -200,6 +211,9 @@ export function AcademicPolicySettings() {
           {saved && <StatusText tone="success" size="md">Saved</StatusText>}
         </div>
       </form>
+
+      {/* [HC-1.1] Term dates per academic year. Outside the form: it saves on its own. */}
+      <AcademicTermsTable currentYear={savedYear} />
     </div>
   )
 }

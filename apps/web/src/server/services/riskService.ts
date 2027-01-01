@@ -53,7 +53,7 @@
  *   Thresholds come from the admin settings (RISK_*), not constants.
  *
  * [DEPENDS ON]: gradeService.getPassMarkThreshold, settingsService,
- *   attendanceService.getTermDateRange
+ *   attendanceService.resolveTermDateRange
  */
 
 import 'server-only'
@@ -61,12 +61,13 @@ import { prisma }               from '@/lib/prisma'
 import { fineOutstanding, OPEN_FINE_STATUSES } from '@shared/schemas/finance'
 import { logger }               from '@/lib/logger'
 import { getPassMarkThreshold } from '@/server/services/gradeService'
-import { getTermDateRange }     from '@/server/services/attendanceService'
+import { resolveTermDateRange } from '@/server/services/attendanceService'
 import * as settingsService     from '@/server/services/settingsService'
 import { SETTING_KEYS }         from '@shared/types/settings'
 import { formatMWK }            from '@shared/constants/malawi'
 import { hasPermission }        from '@shared/types/permissions'
 import type { UserRole }        from '@shared/types/roles'
+import { ABSENCE_STREAK_DAYS }  from '@shared/schemas/studentTimeline'
 
 // ─────────────────────────────────────────────────────────────────────────────
 // TYPES
@@ -181,7 +182,7 @@ const LEVEL_MEDIUM_AT = 25
 const DECLINE_MEDIUM_POINTS = 15
 const DECLINE_LOW_POINTS    = 8
 /** Consecutive absences that count as a streak. */
-const STREAK_HIGH   = 5
+const STREAK_HIGH   = ABSENCE_STREAK_DAYS
 const STREAK_MEDIUM = 3
 /** A streak only matters while it is ongoing: latest record this recent. */
 const STREAK_RECENT_DAYS = 14
@@ -448,7 +449,7 @@ async function gatherFacts(ids: string[], period: RiskPeriod): Promise<{
   passMarkByStudent: Map<string, number>
 }> {
   const { academicYear, term } = period
-  const { start, end } = getTermDateRange(academicYear, term)
+  const { start, end } = await resolveTermDateRange(academicYear, term)
   const now = new Date()
   const facts = new Map<string, RiskFacts>(ids.map((id) => [id, emptyFacts(id)]))
   const passMarkByStudent = new Map<string, number>()
@@ -702,13 +703,20 @@ export function riskViewerFor(role: UserRole | undefined, superUser = false): Ri
   }
 }
 
+const isHiddenDomain = (d: RiskDomain, vis: RiskVisibility): boolean =>
+  (d === 'FEES' && !vis.fees) || (d === 'LIBRARY' && !vis.library) || (d === 'ATTENDANCE' && !vis.attendance)
+
+/** Replaces the detail of factors from areas this viewer may not read (also used on stored case snapshots). */
+export function redactFactors<F extends { domain: RiskDomain; detail: string }>(factors: F[], vis: RiskVisibility): F[] {
+  return factors.map((f) => (isHiddenDomain(f.domain, vis) ? { ...f, detail: REDACTED_DETAIL[f.domain] } : f))
+}
+
 export function redactAssessment(a: RiskAssessment, vis: RiskVisibility): RiskAssessment {
-  const hidden = (d: RiskDomain) =>
-    (d === 'FEES' && !vis.fees) || (d === 'LIBRARY' && !vis.library) || (d === 'ATTENDANCE' && !vis.attendance)
+  const hidden = (d: RiskDomain) => isHiddenDomain(d, vis)
   if (vis.fees && vis.library && vis.attendance) return a   // nothing to hide
   return {
     ...a,
-    factors: a.factors.map((f) => (hidden(f.domain) ? { ...f, detail: REDACTED_DETAIL[f.domain] } : f)),
+    factors: redactFactors(a.factors, vis),
     insights: a.insights.filter((i) => {
       if (!vis.fees && /fee|balance|finance/i.test(i)) return false
       if (!vis.library && /library/i.test(i)) return false
@@ -752,6 +760,8 @@ export interface HighRiskStudentSummary {
   riskLevel: RiskLevel
   riskScore: number
   topFactor: string | null
+  /** Which area `topFactor` describes, so it can be withheld from a viewer. */
+  topFactorDomain?: RiskDomain | null
   domains:   RiskDomain[]
 }
 
@@ -793,6 +803,7 @@ async function getOverview(period: RiskPeriod): Promise<Overview> {
         className: s.class?.name ?? null,
         riskLevel: a.riskLevel, riskScore: a.riskScore,
         topFactor: a.factors[0]?.detail ?? null,
+        topFactorDomain: a.factors[0]?.domain ?? null,
         domains: a.domains,
       })
     }
@@ -815,8 +826,14 @@ export async function getHighRiskStudents(
   limit = 6,
   /** Restrict to these classes (a teacher sees only classes they teach). Undefined = whole school. */
   classIds?: string[],
+  /** What the viewer may read; the factor text of a hidden area is replaced. */
+  visibility: RiskVisibility = FULL_RISK_VIEWER.visibility,
 ): Promise<HighRiskStudentSummary[]> {
   const { ranked } = await getOverview({ academicYear, term: academicTerm })
   const scoped = classIds ? ranked.filter((s) => s.classId && classIds.includes(s.classId)) : ranked
-  return scoped.slice(0, limit)
+  return scoped.slice(0, limit).map((s) => (
+    s.topFactorDomain && isHiddenDomain(s.topFactorDomain, visibility)
+      ? { ...s, topFactor: REDACTED_DETAIL[s.topFactorDomain] }
+      : s
+  ))
 }
