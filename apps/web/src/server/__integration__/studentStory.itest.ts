@@ -3,9 +3,11 @@
  * [CHANGE TYPE]: NEW FILE. Historical Continuity Part 7, INT-8 ("one student story", §9).
  *
  * One student from application to leaving, through the real services against a REAL Postgres: admit, mark attendance,
- * correct it, edit a phone number, release results, reopen with a reason, release again, issue the report card twice,
- * move class, promote, leave. The Story tab must show each moment once, in order, under the right chapter; each role
+ * correct it, edit a phone number, record a special need, release results, reopen with a reason, release again, issue
+ * the report card twice, move class, end the need, promote, leave. The Story tab must show each moment once, in order, under the right chapter; each role
  * only its own chapters; and what was published must read the same after the class, teacher and scale change.
+ * Also INT-2 (an identity edit keeps one revision with one audit entry; a class move or a status change keeps none)
+ * and the part of INT-1 that a story can show (all five history sources, without the welfare details).
  *
  * Only the clock, sign-in and outside services are stood in for.
  *
@@ -58,6 +60,7 @@ import * as reportCards from '../services/reportCardService'
 import * as promotionService from '../services/promotionService'
 import * as lifecycleService from '../services/lifecycleService'
 import * as settingsService from '../services/settingsService'
+import { endSupportNeed } from '../services/history/supportNeeds'
 import { reportCardFromRevision } from '../services/history/reportCardFromRevision'
 import { invalidateGradeCache } from '../services/gradeService'
 import { timeline } from '../services/studentTimelineService'
@@ -87,6 +90,15 @@ describe.skipIf(!integrationEnabled())('INT-8: one student story', () => {
   let studentId = ''
   const classes: Record<'a' | 'b' | 'next', string> = { a: '', b: '', next: '' }
   const cards: Record<string, Awaited<ReturnType<typeof reportCards.getReportCardData>>> = {}
+  const kept: Record<string, { revisions: number; edits: number }> = {}
+
+  /** What has been kept about edits to the student record: identity revisions, and audit entries for an edit. */
+  const keep = async (moment: string) => {
+    kept[moment] = {
+      revisions: await db.prisma.studentIdentityRevision.count({ where: { studentId } }),
+      edits: await db.prisma.auditLog.count({ where: { action: 'student.edit', entityId: studentId } }),
+    }
+  }
 
   const staff = (uid: string, role: 'lower_rank' | 'high_rank' | 'admin' | 'exam_officer', firstName: string, lastName: string) =>
     db.prisma.staffProfile.create({
@@ -183,7 +195,14 @@ describe.skipIf(!integrationEnabled())('INT-8: one student story', () => {
     )
 
     on('2025-09-20')
+    await keep('beforePhoneEdit')
     await studentService.update(studentId, { guardianPhone: '0880000000' }, ADMIN.uid, ADMIN.role)
+    await keep('afterPhoneEdit')
+
+    on('2025-10-05')
+    const need = await studentService.addSupportNeed(
+      studentId, { type: 'LOW_VISION', accommodation: 'Front row seat', assistiveDevice: 'Large print' }, ADMIN.uid, ADMIN.role,
+    )
 
     // ── Term 1: published, reopened with a reason, published again ──
     on('2025-12-10')
@@ -213,6 +232,9 @@ describe.skipIf(!integrationEnabled())('INT-8: one student story', () => {
     await p.gradingScale.updateMany({ data: { label: 'New band' } })
     invalidateGradeCache()
 
+    on('2026-02-10')
+    await endSupportNeed(studentId, need.id, { endedReason: 'Glasses now fitted' }, ADMIN)
+
     // ── Term 3, promotion, leaving ──
     on('2026-07-20')
     await term(3)
@@ -228,10 +250,12 @@ describe.skipIf(!integrationEnabled())('INT-8: one student story', () => {
     on('2026-09-15')
     await settingsService.set(SETTING_KEYS.CURRENT_ACADEMIC_YEAR, NEXT, ADMIN.uid)
     await term(1)
+    await keep('beforeExit')
     await lifecycleService.changeStatus({
       studentId, to: 'ARCHIVED', actor: ADMIN,
       exit: { exitReason: 'WITHDRAWN', exitDate: '2026-09-15', clearanceAck: true },
     })
+    await keep('afterExit')
     on('2026-10-01')
   }, 240_000)
 
@@ -251,11 +275,13 @@ describe.skipIf(!integrationEnabled())('INT-8: one student story', () => {
       '2025-09-01 admission: Admitted',
       '2025-09-12 attendance: Attendance corrected: Absent → Present on 10 Sept',
       '2025-09-20 records: Record updated: guardian phone',
+      '2025-10-05 care: Special need recorded: Low vision',
       '2025-12-18 academics: Term 1 results published (version 1)',
       '2025-12-19 attendance: Term 1 2025/2026 attendance',
       '2026-01-09 academics: Term 1 results published (version 2)',
       '2026-01-12 academics: Report card issued (Term 1, 2025/2026)',
       '2026-02-02 journey: Moved to Form 1 B',
+      '2026-02-10 care: Special need ended: Low vision',
       '2026-07-28 academics: Term 3 results published (version 1)',
       '2026-08-10 journey: Promoted to Form 2 A',
       '2026-08-10 journey: Form 1 result for 2025/2026: Promoted',
@@ -266,13 +292,32 @@ describe.skipIf(!integrationEnabled())('INT-8: one student story', () => {
       .toBe('2025/2026 · Average 82.0 · Pass')
   })
 
+  it('keeps the welfare details of the ended need out of the story, for every role', async () => {
+    for (const role of ['admin', 'finance', 'library', 'academic', 'hr'] as const) {
+      expect(JSON.stringify(await story(role))).not.toMatch(/Front row seat|Large print|Glasses now fitted/)
+    }
+  })
+
+  it('keeps one revision and one audit entry for the phone edit, and no revision for a class move or leaving', () => {
+    expect(kept.beforePhoneEdit).toEqual({ revisions: 0, edits: 0 })
+    expect(kept.afterPhoneEdit).toEqual({ revisions: 1, edits: 1 })
+    // The class move is audited as an edit, but changes no identity detail.
+    expect(kept.beforeExit).toEqual({ revisions: 1, edits: 2 })
+    expect(kept.afterExit).toEqual(kept.beforeExit)
+  })
+
   it.each(['finance', 'library', 'academic', 'hr'] as const)('gives %s only the chapters it may see', async (role) => {
     const all = (await story('admin')).events
     const { events, chapters } = await story(role)
     expect(chapters).toEqual(CHAPTERS[role])
     // Academics is told differently without the permission for version history: checked below.
+    // The Care chapter also holds cases and risk, so having it does not mean seeing the special needs: those ask for
+    // the welfare permission, which of these four roles only HR holds.
+    const welfare = (e: ApiTimelineEvent) => e.title.startsWith('Special need ')
     expect(events.filter((e) => e.chapter !== 'academics').map((e) => e.id))
-      .toEqual(all.filter((e) => e.chapter !== 'academics' && CHAPTERS[role].includes(e.chapter)).map((e) => e.id))
+      .toEqual(all
+        .filter((e) => e.chapter !== 'academics' && CHAPTERS[role].includes(e.chapter) && (role === 'hr' || !welfare(e)))
+        .map((e) => e.id))
     expect(told(events.filter((e) => e.chapter === 'academics'))).toEqual(chapters.includes('academics') ? [
       '2025-12-18 academics: Term 1 2025/2026 results',
       '2026-07-28 academics: Term 3 2025/2026 results',

@@ -97,6 +97,20 @@ What stays, on purpose: the student's identity, class history, results, outcomes
 need or case existed, with its type, dates and outcome type; a parent who still has a child in school; all finance
 records and audit entries.
 
+### The history tables (Historical Continuity)
+
+The Retention review lists these beside the Student 360 rules. The script above covers them; there is no separate step.
+
+| Table | Rule | What the script does |
+|---|---|---|
+| `attendance_corrections` | 2 years after exit or graduation | removes the typed note; the dates, marks, reason code and who corrected stay |
+| `student_identity_revisions` | with guardian details: 2 years, and no fees owed | removes the old and new values; which fields changed, when and by whom stays |
+| `student_support_needs` | 2 years after exit or graduation | removes the accommodation, device and end reason; the type and dates stay |
+| `term_result_revisions` | permanent academic record | nothing |
+| `student_documents` | permanent academic record | nothing |
+| `academic_policy_revisions` | school configuration | nothing |
+| `academic_terms` | school configuration | nothing |
+
 ## 3. After
 
 Record the date, who ran it, the counts and who approved it, and keep that with the school's records.

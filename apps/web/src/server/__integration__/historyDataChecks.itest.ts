@@ -26,6 +26,7 @@ vi.mock('@/lib/logger', () => ({ logger: { info: vi.fn(), warn: vi.fn(), error: 
 vi.mock('@/lib/redis', () => ({ getRedis: () => null }))
 
 import { runIntegrityReport } from '../services/studentIntegrityService'
+import { sealClassResults } from '../services/history/resultSealing'
 import type { ApiIntegrityReport } from '@shared/types/api'
 
 const day = (value: string) => new Date(`${value}T00:00:00.000Z`)
@@ -99,5 +100,21 @@ describe.skipIf(!integrationEnabled())('history data checks on the Data checks p
     expect(found('IC-18')).toMatchObject({
       count: 1, samples: [{ entity: 'academicYear', id: YEAR, label: `Enter the term dates for ${YEAR}` }],
     })
+  })
+
+  // Last: it repairs what the tests above read.
+  it('clears each one once its problem is put right', async () => {
+    const p = db.prisma
+    const { classId } = await p.student.findUniqueOrThrow({ where: { id: studentId }, select: { classId: true } })
+    await sealClassResults(classId!, YEAR, 1, { uid: 'u1', role: 'admin' })                                   // IC-15
+    await p.student.update({ where: { id: studentId }, data: { transcriptKey: null } })                       // IC-16
+    await p.attendance.create({                                                                               // IC-17
+      data: { id: 'gone', studentId, classId: classId!, date: day('2025-10-06'), status: 'PRESENT', markedBy: 'u1' },
+    })
+    await p.academicTerm.create({                                                                             // IC-18
+      data: { academicYear: YEAR, term: 1, startDate: day('2025-09-01'), endDate: day('2025-12-19') },
+    })
+    const after = (await runIntegrityReport()).checks.filter((c) => /^IC-1[5-8]$/.test(c.code))
+    expect(after.map((c) => [c.code, c.count])).toEqual([['IC-15', 0], ['IC-16', 0], ['IC-17', 0], ['IC-18', 0]])
   })
 })
