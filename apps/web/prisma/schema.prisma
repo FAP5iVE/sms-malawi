@@ -659,9 +659,9 @@ enum FeeSchedule {
 model StudentFeeCommitment {
   id            String               @id @default(cuid())
   studentId     String
-  student       Student              @relation(fields: [studentId], references: [id], onDelete: Cascade)
+  student       Student              @relation(fields: [studentId], references: [id], onDelete: Restrict)
   feeStructureId String
-  feeStructure  FeeStructure         @relation(fields: [feeStructureId], references: [id], onDelete: Cascade)
+  feeStructure  FeeStructure         @relation(fields: [feeStructureId], references: [id], onDelete: Restrict)
   academicYear  String
   status        FeeCommitmentStatus  @default(COMMITTED)
   notes         String?
@@ -715,7 +715,8 @@ model Invoice {
   createdAt       DateTime        @default(now())
   updatedAt       DateTime        @updatedAt
 
-  @@unique([studentId, academicYear, term])   // one invoice per student per term
+  // One invoice per student per term, voided ones aside: a partial unique index in the P9-06 migration (I-136).
+  @@index([studentId, academicYear, term])
   @@index([studentId])
   @@index([status])
   @@index([academicYear, term])
@@ -959,7 +960,8 @@ enum ExpenseCategory {
 enum ExpenseStatus  { 
   PENDING  
   APPROVED  
-  REJECTED 
+  REJECTED
+  REVERSED // [P9-07]
   }
 
 // ─── PAYROLL ─────────────────────────────────────────────
@@ -1657,6 +1659,7 @@ enum FinancialSourceType {
   STOCK_MOVEMENT // [P8-06]
   HISTORICAL_REPAIR // [P9-03] an entry posted by a repair batch; the source id is the repair item
   ACCRUAL_CUTOVER   // [P9-04] an opening transition entry (PR-33); the source id is the repair item
+  MANUAL_JOURNAL // [P9-07]
 }
 
 enum PartyType {
@@ -4003,7 +4006,7 @@ model PurchaseRequisitionLine {
   // front rather than guessed at goods-receipt time (validated in procurementService).
   assetCategory           AssetCategory?
 
-  purchaseRequisition PurchaseRequisition @relation(fields: [purchaseRequisitionId], references: [id], onDelete: Cascade)
+  purchaseRequisition PurchaseRequisition @relation(fields: [purchaseRequisitionId], references: [id], onDelete: Restrict)
   budget              Budget?             @relation(fields: [budgetId], references: [id])
   rfqLines            RFQLine[]
   quotationLines      QuotationLine[]
@@ -4202,7 +4205,7 @@ model PurchaseOrderLine {
   notes                     String?
   assetCategory             AssetCategory?  // carried forward from the requisition line — see PurchaseRequisitionLine.assetCategory
 
-  purchaseOrder           PurchaseOrder            @relation(fields: [purchaseOrderId], references: [id], onDelete: Cascade)
+  purchaseOrder           PurchaseOrder            @relation(fields: [purchaseOrderId], references: [id], onDelete: Restrict)
   purchaseRequisitionLine PurchaseRequisitionLine? @relation(fields: [purchaseRequisitionLineId], references: [id])
   goodsReceiptLines       GoodsReceiptLine[]
   supplierInvoiceLines    SupplierInvoiceLine[]  // [P4-06]
@@ -6134,4 +6137,44 @@ enum DocumentKind {
 enum DocumentStatus {
   CURRENT
   SUPERSEDED
+}
+
+// [P9-06] UAT sign-off before go-live: one in force per role, never edited, only withdrawn (database trigger).
+model GoLiveSignoff {
+  id              String    @id @default(cuid())
+  role            String    // finance | high_rank
+  signedByUid     String
+  signedAt        DateTime  @default(now())
+  scripts         String[]
+  backupReference String
+  note            String?
+  checks          Json
+  checksHash      String
+  withdrawnAt     DateTime?
+  withdrawnByUid  String?
+  withdrawnReason String?
+
+  @@map("golive_signoffs")
+}
+
+// [P9-07] A correction of the books asked for by one person and decided by another (migration 20270116000000).
+// The partial unique index, the checks and the guard trigger live in the migration.
+model FinanceCorrection {
+  id             String    @id @default(cuid())
+  kind           String
+  status         String    @default("REQUESTED")
+  targetId       String?
+  title          String
+  amount         Decimal   @db.Decimal(14, 2)
+  payload        Json?
+  reason         String
+  requestedByUid String
+  requestedAt    DateTime  @default(now())
+  decidedByUid   String?
+  decidedAt      DateTime?
+  decisionNotes  String?
+  transactionId  String?
+
+  @@index([status, requestedAt])
+  @@map("finance_corrections")
 }

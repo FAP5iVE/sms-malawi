@@ -608,3 +608,16 @@ Self-review only.
 - Unit: 4736 pass, the same 21 fail; `typecheck` clean; `lint` and `hills` unchanged; `next build` passes.
 - `studentStatementAsAt`, `studentStory` and `historyDataChecks` integration tests: 19 pass.
 - The picker the entry above skips for INT-4 is built here, so INT-1 to INT-8 have nothing left.
+
+## 2027-01-01: merged with `main` and released to it (Student 360 SIS-0 to SIS-7, HC-0 to HC-4, INT-1 to INT-8)
+
+- `main` `5e4cc22` (finance P9-06 and P9-07) merged into `feat/student-360`. Conflicts: `prisma/schema.prisma` (both
+  blocks kept) and the generated endpoint inventory (regenerated).
+- Checks on the merged code: typecheck clean; `next build` passes; unit 4,763 pass, 21 fail, all failing before; lint
+  unchanged (2 errors, 4 warnings). Local Postgres stand-in: 344 pass, 27 fail, 117 skipped.
+- Two of the 27 are new: `corrections.itest.ts` and `goLive.itest.ts` from `main` set up the 2026 fiscal year, which is
+  refused from 1 January 2027 until 2027 exists. Both pass with the clock on 31 December 2026.
+- Upgrade rehearsal: the 12 new migrations applied on top of `main`'s 94 give the same columns and indexes as a fresh
+  install. Two can be refused by existing data (second primary guardian card; second first-admission application or a
+  missing converted student); the checks to run are in the migration files.
+- Not run: anything on Neon, Vercel or in a browser.

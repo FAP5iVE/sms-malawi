@@ -2009,10 +2009,8 @@ export async function passesFeGate(
   academicYear: string,
   term:         number
 ): Promise<boolean> {
-  const invoice = await prisma.invoice.findUnique({
-    where: {
-      studentId_academicYear_term: { studentId, academicYear, term },
-    },
+  const invoice = await prisma.invoice.findFirst({
+    where: { studentId, academicYear, term, status: { not: 'VOID' } },
     select: { balance: true, status: true },
   })
 

@@ -13,6 +13,9 @@ import 'server-only'
 import { FinancialError } from '@/server/lib/financialUnitOfWork'
 import { isFinanceV2 } from '@/server/services/settingsService'
 
+/** [P7-01] Uses that bring money in from outside, where a cheque can arrive. */
+export const CHEQUE_RECEIVING_USES = ['RECEIVE_STUDENT_PAYMENTS', 'RECEIVE_FINES', 'RECEIVE_SPONSOR_FUNDS'] as const
+
 /** True when this payment is a cheque and cash control is on, so it must go into a clearing account. */
 export async function chequeNeedsClearing(method: string): Promise<boolean> {
   if (method !== 'CHEQUE') return false

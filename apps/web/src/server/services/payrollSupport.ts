@@ -57,6 +57,7 @@ export interface PayingAccount {
   displayName: string
   /** The ledger account code the posting uses. */
   ledgerCode: string
+  category: string
 }
 
 /**
@@ -66,13 +67,14 @@ export interface PayingAccount {
 export async function resolvePayingAccount(
   db: Pick<FinancialTx, 'financialAccount'>,
   financialAccountId: string,
-  use: FinancialAccountUse,
+  use: FinancialAccountUse | readonly FinancialAccountUse[],
   method: PaymentMethod,
 ): Promise<PayingAccount> {
+  const uses: readonly FinancialAccountUse[] = typeof use === 'string' ? [use] : use
   const row = await db.financialAccount.findUnique({
     where: { id: financialAccountId },
     select: {
-      id: true, accountCode: true, displayName: true, status: true, currency: true, allowedUses: true, supportedMethods: true,
+      id: true, accountCode: true, displayName: true, status: true, currency: true, category: true, allowedUses: true, supportedMethods: true,
       ledgerAccount: { select: { code: true, isActive: true, isPostable: true } },
     },
   })
@@ -83,8 +85,8 @@ export async function resolvePayingAccount(
   if (row.currency !== 'MWK') {
     throw new FinancialError('VALIDATION_ERROR', 400, `Payment account ${row.accountCode} does not hold Malawi kwacha.`)
   }
-  if (!row.allowedUses.includes(use)) {
-    throw new FinancialError('VALIDATION_ERROR', 400, `Payment account ${row.accountCode} is not open for this kind of payment (${use}).`)
+  if (!uses.some((u) => row.allowedUses.includes(u))) {
+    throw new FinancialError('VALIDATION_ERROR', 400, `Payment account ${row.accountCode} is not open for this kind of payment (${uses.join(', ')}).`)
   }
   if (!row.supportedMethods.includes(method)) {
     throw new FinancialError('VALIDATION_ERROR', 400, `Payment account ${row.accountCode} does not take the method ${method}.`)
@@ -92,7 +94,7 @@ export async function resolvePayingAccount(
   if (!row.ledgerAccount.isActive || !row.ledgerAccount.isPostable) {
     throw new FinancialError('VALIDATION_ERROR', 400, `The ledger account behind ${row.accountCode} cannot take postings.`)
   }
-  return { id: row.id, accountCode: row.accountCode, displayName: row.displayName, ledgerCode: row.ledgerAccount.code }
+  return { id: row.id, accountCode: row.accountCode, displayName: row.displayName, ledgerCode: row.ledgerAccount.code, category: row.category }
 }
 
 export interface StoredEvidence {

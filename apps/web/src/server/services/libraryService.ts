@@ -393,15 +393,17 @@ export async function returnBook(borrowingId: string, data: ReturnBorrowingInput
   const borrowerUid = borrowing.student?.firebaseUid ?? borrowing.staff?.uid
   if (borrowerUid && (fineId || conditionFeeId)) {
     try {
+      // [I-441] With how to pay.
+      const how = await settingsService.get(SETTING_KEYS.LIBRARY_FINES_PAY_INSTRUCTIONS)
       await notificationFeedService.pushToFeed(borrowerUid, {
         title: 'Library fine added',
-        body: describeReturnCharges({
+        body: `${describeReturnCharges({
           bookTitle: borrowing.book.title,
           condition,
           overdueDays,
           lateFine: fineId ? fineAmount : 0,
           conditionFee: conditionFeeId ? conditionFee : 0,
-        }),
+        })} ${how ?? ''}`.trim(),
         type: 'WARNING',
         category: 'library_fine',
         actionUrl: borrowing.studentId ? '/reports?tab=library' : '/library',
@@ -966,4 +968,4 @@ export async function getCatalogReportStats() {
       availableCount: c._sum.availableCopies ?? 0,
     })),
   }
-}
+}

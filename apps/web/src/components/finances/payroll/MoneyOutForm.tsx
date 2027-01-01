@@ -27,7 +27,7 @@ export interface MoneyOutValues {
 type Use = 'PAY_PAYROLL' | 'PAY_STATUTORY' | 'DISBURSE_LOANS'
 
 export function MoneyOutForm({
-  title, description, use, submitLabel, pending, error, onCancel, onSubmit, children, extraValid = true,
+  title, description, use, submitLabel, pending, error, onCancel, onSubmit, children, extraValid = true, incoming = false,
 }: {
   title: string
   description?: string
@@ -40,8 +40,10 @@ export function MoneyOutForm({
   /** Extra fields of the particular screen, shown above the common ones. */
   children?: ReactNode
   extraValid?: boolean
+  /** The money is coming in (a repayment), not going out. */
+  incoming?: boolean
 }) {
-  const accounts = useSelectableAccounts(use)
+  const accounts = useSelectableAccounts(use, undefined, incoming)
   const [accountId, setAccountId] = useState('')
   const [method, setMethod] = useState<PaymentMethodCode | ''>('')
   const [reference, setReference] = useState('')
@@ -78,7 +80,7 @@ export function MoneyOutForm({
       <div className="space-y-4">
         {children}
         <div>
-          <label className={LABEL} htmlFor="p5-account">Pay from</label>
+          <label className={LABEL} htmlFor="p5-account">{incoming ? 'Paid into' : 'Pay from'}</label>
           <select
             id="p5-account" className={FIELD} value={accountId}
             onChange={(e) => { setAccountId(e.target.value); setMethod('') }}

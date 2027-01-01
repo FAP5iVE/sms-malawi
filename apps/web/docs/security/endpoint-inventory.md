@@ -8,9 +8,9 @@ Every server entry point, extracted from source by `test/security/endpointInvent
 
 | Measure | Count |
 |---|---:|
-| Express endpoints (mounted under `/api`) | 910 |
-| — mutations (non-GET) | 443 |
-| — with a role/permission gate | 820 (412 mutations) |
+| Express endpoints (mounted under `/api`) | 922 |
+| — mutations (non-GET) | 452 |
+| — with a role/permission gate | 832 (421 mutations) |
 | — signed-in only, with a declared policy | 65 |
 | — public (no identity) | 25 |
 | — declared `cron-or-admin` | 1 |
@@ -104,6 +104,9 @@ A student token passes `verifyAuth`; any mutation that is reachable without a ga
 | `chart.manage` | admin, finance | finance | `finance.manageChartOfAccounts` |
 | `chart.view` | admin, high_rank, finance | high_rank, finance | `finance.viewLedger` |
 | `controlCentre.view` | admin, high_rank, finance | admin, high_rank, finance | `finance.viewControlCentre` |
+| `correction.approve` | high_rank | high_rank | `finance.approveManualJournal` |
+| `correction.reverse` | high_rank, finance | high_rank, finance | `finance.reversePayment` |
+| `correction.view` | admin, high_rank, finance | admin, high_rank, finance | `finance.viewControlCentre` |
 | `credit.apply` | admin, finance | finance | `finance.applyCredit` |
 | `credit.view` | admin, high_rank, finance, student | high_rank, finance, student (own) | `finance.viewPayments` |
 | `exception.resolve` | high_rank, finance | high_rank, finance | `finance.resolveExceptions` |
@@ -138,6 +141,8 @@ A student token passes `verifyAuth`; any mutation that is reachable without a ga
 | `fixedAsset.manage` | finance | finance | `finance.manageFixedAssets` |
 | `fixedAsset.view` | admin, high_rank, finance | admin, high_rank, finance | `finance.viewFixedAssets` |
 | `forecast.view` | admin, high_rank, finance | high_rank, finance | `finance.viewForecast` |
+| `goLive.sign` | high_rank, finance | admin, high_rank, finance | `finance.viewControlCentre` |
+| `goLive.view` | admin, high_rank, finance | admin, high_rank, finance | `finance.viewControlCentre` |
 | `installment.manage` | admin, finance | finance | `finance.manageInstallmentPlans` |
 | `installment.view` | admin, finance, student | high_rank, finance, student (own) | `finance.viewInstallmentPlans` |
 | `invoice.bulkGenerate` | admin, finance | finance | `finance.bulkGenerateInvoices` |
@@ -149,6 +154,7 @@ A student token passes `verifyAuth`; any mutation that is reachable without a ga
 | `invoiceAdjustment.request` | admin, high_rank, finance | high_rank, finance | `finance.voidInvoice` |
 | `invoiceNote.add` | admin, finance | finance | `finance.addInvoiceNote` |
 | `invoiceNote.view` | admin, high_rank, finance | high_rank, finance | `finance.viewInvoices` |
+| `journal.request` | finance | finance | `finance.postManualJournal` |
 | `ledger.view` | admin, high_rank, finance | high_rank, finance | `finance.viewLedger` |
 | `libraryFine.assess` | admin, library | library | `library.applyFine` |
 | `libraryFine.clearClosed` | library | library | `library.applyFine` |
@@ -566,6 +572,18 @@ Columns: **Client IDs** = path params plus `body` / `query` when the handler rea
 |:-:|---|---|---|---|---|
 |  | GET | `/api/finance-control/audit-chain` | `requireFinancePermission(auditTrail.view)` |  | — |
 |  | GET | `/api/finance-control/audit-trail` | `requireFinancePermission(auditTrail.view)` |  | query |
+|  | GET | `/api/finance-control/corrections` | `requireFinancePermission(correction.view)` |  | — |
+| ● | POST | `/api/finance-control/corrections/:id/approve` | `requireFinancePermission(correction.approve)` |  | :id, body |
+| ● | POST | `/api/finance-control/corrections/:id/cancel` | `requireFinancePermission(correction.view)` |  | :id |
+| ● | POST | `/api/finance-control/corrections/:id/reject` | `requireFinancePermission(correction.approve)` |  | :id, body |
+|  | GET | `/api/finance-control/corrections/accounts` | `requireFinancePermission(journal.request)` |  | — |
+| ● | POST | `/api/finance-control/corrections/expenses/:id` | `requireFinancePermission(correction.reverse)` |  | :id |
+| ● | POST | `/api/finance-control/corrections/journals` | `requireFinancePermission(journal.request)` |  | body |
+| ● | POST | `/api/finance-control/corrections/journals/:id/reverse` | `requireFinancePermission(correction.reverse)` |  | :id |
+| ● | POST | `/api/finance-control/corrections/vouchers/:id` | `requireFinancePermission(correction.reverse)` |  | :id |
+|  | GET | `/api/finance-control/go-live` | `requireFinancePermission(goLive.view)` |  | — |
+| ● | POST | `/api/finance-control/go-live/sign-offs` | `requireFinancePermission(goLive.sign)` |  | body |
+| ● | POST | `/api/finance-control/go-live/sign-offs/:id/withdraw` | `requireFinancePermission(goLive.sign)` |  | :id, body |
 |  | GET | `/api/finance-control/summary` | `requireFinancePermission(controlCentre.view)` |  | — |
 
 ### financeInventoryValue

@@ -35,6 +35,7 @@ import { createMappingResolver } from '@/server/services/accountMappingService'
 import {
   assertLoansV2, attachEvidence, evidenceKindFor, EVIDENCE_OWNER, resolvePayingAccount, storeEvidence, type EvidenceUpload,
 } from '@/server/services/payrollSupport'
+import { assertChequeAccount, chequeNeedsClearing, CHEQUE_RECEIVING_USES } from '@/server/lib/chequeClearing' // [I-509]
 import { balanceAgrees, outstandingOf, splitRepayment } from '@/server/services/staffLoanMath'
 import type { UserRole } from '@shared/types/roles'
 
@@ -130,6 +131,8 @@ export async function recordRepayment(
 ) {
   await assertLoansV2()
   const segregate = await settingsService.isFinanceV2('permissions')
+  // [I-509] With cash control on, a cheque repaying a loan goes into the cheque clearing account like any other cheque.
+  const clearing = await chequeNeedsClearing(input.method)
   const evidence = await storeEvidence(file)
   const result = await runFinancialTransaction({ actorUid, idempotency }, async (tx) => {
     const loan = await lockLoan(tx, loanId)
@@ -146,7 +149,10 @@ export async function recordRepayment(
     }
     const owed = outstandingOf(loan, await repaidSoFar(tx, loanId))
     const split = splitRepayment(amount, owed)
-    const account = await resolvePayingAccount(tx, input.financialAccountId, 'DISBURSE_LOANS', input.method)
+    const account = await resolvePayingAccount(
+      tx, input.financialAccountId, clearing ? CHEQUE_RECEIVING_USES : 'DISBURSE_LOANS', input.method,
+    )
+    assertChequeAccount(clearing, account)
     const accounts = createMappingResolver(tx)
     const repaidAt = input.paidAt ?? new Date()
     const repaymentId = crypto.randomUUID()

@@ -946,8 +946,8 @@ export const SETTING_META: { readonly [K in SettingKey]: SettingMeta<K> } = {
     key: SETTING_KEYS.FINANCE_EMPLOYER_PENSION_PERCENT,
     category: SETTING_CATEGORIES.FINANCE,
     isPublic: false,
-    description: 'Employer pension contribution as a percentage of gross salary. 0 = none booked.',
-    defaultValue: 0,
+    description: 'Employer pension contribution as a percentage of gross salary. The Pensions Act 2023 minimum is 10. 0 = none booked.',
+    defaultValue: 10, // [I-313] Pensions Act No. 6 of 2023: employer 10%, employee 5%
   },
   // [P5-08] Salary deduction for library fines (D-23). The owner decided it stays OFF (OQ-12); nothing reads it while off.
   [SETTING_KEYS.LIBRARY_FINES_STAFF_PAYROLL_DEDUCTION_ENABLED]: {

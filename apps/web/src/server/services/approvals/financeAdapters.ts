@@ -22,7 +22,7 @@ import {
 
 const EXPENSE_STATUS: Record<ApprovalStatus, readonly ExpenseStatus[]> = {
   PENDING: ['PENDING'],
-  APPROVED: ['APPROVED'],
+  APPROVED: ['APPROVED', 'REVERSED'], // [P9-07] a reversed expense was approved first
   REJECTED: ['REJECTED'],
   CANCELLED: [],
   EXPIRED: [],
@@ -35,7 +35,7 @@ function expenseItem(r: ExpenseRow, names: Map<string, string>) {
     sourceId: r.id,
     title: `${humanize(r.category)} — ${r.description}`,
     summary: r.description,
-    status: r.status,
+    status: r.status === 'REVERSED' ? 'APPROVED' : r.status,
     sourceStatus: r.status,
     requester: person(r.recordedByUid, names.get(r.recordedByUid) ?? ''),
     amount: Number(r.amount),

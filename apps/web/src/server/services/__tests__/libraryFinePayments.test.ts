@@ -479,3 +479,18 @@ describe('reversal — rejection', () => {
     await expect(rejectPaymentReversal('pay-1', 'never mind', 'fin-2')).rejects.toMatchObject({ status: 403 })
   })
 })
+
+describe('receiveFinePayment — back-dating (I-417)', () => {
+  const MAX = 'finance.payment.maxBackdateDays'
+  beforeEach(() => { settings[MAX] = 7 })
+
+  it('refuses Finance a date older than the limit, and writes nothing', async () => {
+    await expect(receiveFinePayment({ ...cash, paidAt: '2027-03-01' }, 'fin-1', 'finance')).rejects.toMatchObject({ code: 'FORBIDDEN' })
+    expect(tx.libraryFinePayment.create).not.toHaveBeenCalled()
+  })
+
+  it('takes a date on the limit, and an older one from High Rank', async () => {
+    await expect(receiveFinePayment({ ...cash, paidAt: '2027-03-03' }, 'fin-1', 'finance')).resolves.toBeTruthy()
+    await expect(receiveFinePayment({ ...cash, paidAt: '2027-03-01' }, 'high-1', 'high_rank')).resolves.toBeTruthy()
+  })
+})

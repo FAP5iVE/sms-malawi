@@ -45,6 +45,8 @@ import { Modal, MODAL_BTN_PRIMARY, MODAL_BTN_SECONDARY } from '@/components/shar
 import { StatusText } from '@/components/shared/StatusText'
 import { ExpensePaymentDialog, outstandingOf } from '@/components/finances/ExpensePaymentDialog'
 import { ExpensePaymentsPanel } from '@/components/finances/ExpensePaymentsPanel'
+import { useRequestReversal } from '@/hooks/useCorrections' // [P9-07]
+import { useReasonDialog } from '@/components/shared/ReasonDialog'
 import type { ApiExpense } from '@shared/types/api'
 import { statusTone, statusWord } from '@/lib/hills/statusWord'
 
@@ -77,7 +79,11 @@ export function ExpensesTab({ academicYear, term }: { academicYear: string; term
   // [P4-03] While finance.v2.expenses is on, an approved expense is paid with a payment voucher that another person approves.
   const canRecordPayment = finance.offers('expensePayment.record', can('finance.recordExpensePayment'))
   const canApprovePayment = finance.offers('expensePayment.approve', can('finance.approveExpensePayment'))
+  const canReverse = finance.offers('correction.reverse', can('finance.reversePayment'))
   const [payTarget, setPayTarget] = useState<ApiExpense | null>(null)
+  // [P9-07] An approved expense or a booked payment is undone by a reversal that another person approves.
+  const reversal = useRequestReversal()
+  const { ask, dialog } = useReasonDialog()
 
   const { data: expenses = [], isLoading } = useExpenses({ academicYear, term })
   const { mutate: createExpense, isPending: isCreating } = useCreateExpense()
@@ -179,7 +185,7 @@ export function ExpensesTab({ academicYear, term }: { academicYear: string; term
   return (
     <div className="space-y-4">
       {finance.expensesV2 && (canRecordPayment || canApprovePayment) && (
-        <ExpensePaymentsPanel canApprove={canApprovePayment} />
+        <ExpensePaymentsPanel canApprove={canApprovePayment} canReverse={canReverse} />
       )}
       {/* Hidden file input shared by every row's "Attach" action */}
       <input
@@ -308,6 +314,22 @@ export function ExpensesTab({ academicYear, term }: { academicYear: string; term
                         )}
                       </div>
                     )}
+                    {canReverse && e.status === 'APPROVED' && (
+                      <div className="flex justify-end">
+                        <button
+                          type="button"
+                          disabled={reversal.isPending}
+                          onClick={async () => {
+                            const reason = await ask('Why should this expense be reversed?')
+                            if (reason) reversal.mutate({ target: 'expenses', id: e.id, reason })
+                          }}
+                          className="text-xs text-muted hover:text-tone-coral font-medium min-h-[44px]"
+                          aria-label={`Ask to reverse expense ${e.description}`}
+                        >
+                          Ask to reverse
+                        </button>
+                      </div>
+                    )}
                     {e.status === 'PENDING' && (
                       <div className="flex items-center gap-2 justify-end">
                         {canApprove && finance.expensesV2 && (
@@ -369,6 +391,7 @@ export function ExpensesTab({ academicYear, term }: { academicYear: string; term
       </div>
 
       {payTarget && <ExpensePaymentDialog expense={payTarget} onClose={() => setPayTarget(null)} />}
+      {dialog}
 
       {override && (
         <Modal

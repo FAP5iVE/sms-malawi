@@ -257,8 +257,10 @@ describe('approving a waiting voucher (SoD-04)', () => {
   it('books Dr Accounts Payable / Cr the payment account, moves held to paid, and records the approver', async () => {
     const saved = await approveExpensePayment('p1', 'boss', 'high_rank')
     expect(h.prisma.expensePayment.updateMany.mock.calls[0]![0]).toMatchObject({
-      where: { id: 'p1', status: 'PENDING_APPROVAL' }, data: { status: 'RECORDED', approvedByUid: 'boss' },
+      where: { id: 'p1', status: 'PENDING_APPROVAL', approvedByUid: null }, data: { approvedByUid: 'boss' },
     })
+    // The database refuses RECORDED without a register row, so the two are written together.
+    expect(h.prisma.expensePayment.update).toHaveBeenCalledWith({ where: { id: 'p1' }, data: { status: 'RECORDED', financialTransactionId: 'ft1' } })
     const [, event, plan] = h.recordAndPost.mock.calls[0]!
     expect(event).toMatchObject({ type: 'EXPENSE_PAYMENT', sourceId: 'p1', approvedByUid: 'boss', actorUid: 'boss' })
     expect(plan.lines.map((l: { accountCode: string; debit?: number; credit?: number }) => [l.accountCode, l.debit ?? 0, l.credit ?? 0]))

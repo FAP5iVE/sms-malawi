@@ -344,8 +344,9 @@ export async function generateInvoiceV2(
 ) {
   const applyScholarship = chargeOptions.applyScholarship ?? true
 
-  const existing = await prisma.invoice.findUnique({
-    where: { studentId_academicYear_term: { studentId: data.studentId, academicYear: data.academicYear, term: data.term } },
+  // A voided invoice does not hold the term (I-136): a corrected one may be raised.
+  const existing = await prisma.invoice.findFirst({
+    where: { studentId: data.studentId, academicYear: data.academicYear, term: data.term, status: { not: 'VOID' } },
     select: { id: true },
   })
   if (existing) throw new Error('Invoice already exists for this term')
@@ -434,7 +435,7 @@ export async function generateInvoiceV2(
         include: INVOICE_INCLUDE,
       })
     } catch (err) {
-      if ((err as { code?: string }).code === 'P2002' && String((err as { meta?: { target?: unknown } }).meta?.target ?? '').includes('studentId')) {
+      if ((err as { code?: string }).code === 'P2002' && String((err as { meta?: { target?: unknown } }).meta?.target ?? '').match(/studentId|student_term/)) {
         throw new Error('Invoice already exists for this term')
       }
       throw err
