@@ -83,18 +83,24 @@ const outstandingOf = (expense: Pick<Expense, 'amount' | 'paidTotal' | 'heldTota
 /**
  * Move an expense's totals, checking the totals it still has: the claim of a payment. Under the row lock it cannot fail
  * unless the code is wrong; it is the second line of defence after the lock.
+ * `paidAt` is set when the last kwacha is paid and cleared when a reversal makes the expense owed again, so the debts
+ * list and the reports that read the payment date agree with the totals.
  */
 export async function claimTotals(
   tx: FinancialTx,
   expense: Pick<Expense, 'id' | 'amount' | 'paidTotal' | 'heldTotal'>,
   change: { heldDelta?: Prisma.Decimal; paidDelta?: Prisma.Decimal },
+  settled?: { at: Date; byUid: string },
 ): Promise<void> {
   const held = add(expense.heldTotal, change.heldDelta ?? ZERO)
   const paid = add(expense.paidTotal, change.paidDelta ?? ZERO)
   const paymentStatus = paid.isZero() ? 'UNPAID' : paid.comparedTo(expense.amount) === 0 ? 'PAID' : 'PARTIALLY_PAID'
   const claim = await tx.expense.updateMany({
     where: { id: expense.id, status: 'APPROVED', paidTotal: expense.paidTotal, heldTotal: expense.heldTotal },
-    data: { heldTotal: held, paidTotal: paid, paymentStatus, version: { increment: 1 } },
+    data: {
+      heldTotal: held, paidTotal: paid, paymentStatus, version: { increment: 1 },
+      ...(paymentStatus !== 'PAID' ? { paidAt: null, paidByUid: null } : settled ? { paidAt: settled.at, paidByUid: settled.byUid } : {}),
+    },
   })
   if (claim.count !== 1) {
     throw new FinancialError('STATE_CONFLICT', 409, 'This expense was changed by someone else while you were paying it. Refresh and try again.')
@@ -275,7 +281,7 @@ export async function recordExpensePayment(
     } else {
       // At or below the limit: no approver is needed (the default limit of 0 means this branch is never taken).
       registerId = await bookVoucher(tx, payment, expense, { uid: actorUid, role: actorRole }, null, options.idempotency)
-      await claimTotals(tx, expense, { paidDelta: amount })
+      await claimTotals(tx, expense, { paidDelta: amount }, { at: paidAt, byUid: actorUid })
       payment = await tx.expensePayment.update({
         where: { id: payment.id }, data: { status: 'RECORDED', financialTransactionId: registerId },
       })
@@ -335,7 +341,9 @@ export async function approveExpensePayment(
     if (claim.count !== 1) throw new FinancialError('STATE_CONFLICT', 409, 'This voucher has already been decided.')
     const registerId = await bookVoucher(tx, payment, expense, { uid: actorUid, role: actorRole }, actorUid, options.idempotency)
     const saved = await tx.expensePayment.update({ where: { id: paymentId }, data: { status: 'RECORDED', financialTransactionId: registerId } })
-    await claimTotals(tx, expense, { heldDelta: payment.amount.negated(), paidDelta: payment.amount })
+    await claimTotals(
+      tx, expense, { heldDelta: payment.amount.negated(), paidDelta: payment.amount }, { at: payment.paidAt, byUid: actorUid },
+    )
     await auditService.recordFinancial(tx, {
       action: 'finance.expense_payment_approved', entityType: 'ExpensePayment', entityId: paymentId, actorUid, actorRole,
       financialTransactionId: registerId,

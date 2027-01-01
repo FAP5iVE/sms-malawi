@@ -2,9 +2,9 @@
  * [CHANGE TYPE]: NEW FILE (production fix, 2026-07-27)
  * [FILE]: apps/web/src/components/finances/DebtsLoansTab.tsx
  * [PURPOSE]: Finance's "Debts & Loans" view — two sections:
- *   1. Vendor & Company Debts — approved-but-unpaid expenses (paidAt null),
- *      each postable to "Mark as Paid" (clears ledger account 2000 Accounts
- *      Payable). Sourced from GET /finances/debts.
+ *   1. Vendor & Company Debts — approved expenses still owed, sourced from
+ *      GET /finances/debts. While finance.v2.expenses is on they are paid with a
+ *      payment voucher ("Record payment"); before that, "Mark as paid".
  *   2. Staff Loans — a READ-ONLY summary of disbursed/repaying staff loans.
  *      Full loan management (request/approve/disburse/repay) already lives
  *      on the HR page's Loans tab; this deliberately does not duplicate
@@ -15,10 +15,12 @@
  */
 'use client'
 
+import { useState } from 'react'
 import Link from 'next/link'
 import { useDebts, useMarkExpensePaid } from '@/hooks/useFinances'
 import { usePermissions, useFinanceAccess } from '@/hooks/usePermissions'
 import { formatMWK } from '@shared/constants/malawi'
+import { ExpensePaymentDialog, outstandingOf } from '@/components/finances/ExpensePaymentDialog'
 import { format } from 'date-fns'
 import { Building2, Users, ArrowUpRight, Check, Loader2, AlertCircle } from 'lucide-react'
 import type { ApiExpense, ApiStaffLoan } from '@shared/types/api'
@@ -31,7 +33,11 @@ export function DebtsLoansTab() {
   const markPaid = useMarkExpensePaid()
   const { can } = usePermissions()
   // [P1-10] Under finance.v2.permissions paying belongs to Finance, not to the approver.
-  const canMarkPaid = useFinanceAccess().offers('expense.markPaid', can('finance.approveExpense'))
+  const finance = useFinanceAccess()
+  // [P4-03] With payment vouchers on, the server refuses "Mark as paid": money leaves only through a voucher.
+  const canMarkPaid = !finance.expensesV2 && finance.offers('expense.markPaid', can('finance.approveExpense'))
+  const canRecordPayment = finance.expensesV2 && finance.offers('expensePayment.record', can('finance.recordExpensePayment'))
+  const [payTarget, setPayTarget] = useState<ApiExpense | null>(null)
   // [P5-06] With loans keeping money records: record repayments, write off, and see the statement here.
   const moneyMode = useLoanMoneyMode().data?.moneyRecords === true
   const canRepayLoan = can('finance.recordLoanRepayment')
@@ -87,33 +93,53 @@ export function DebtsLoansTab() {
           </div>
         ) : (
           <div className="divide-y divide-base">
-            {vendorDebts.map((e) => (
-              <div
-                key={e.id}
-                className="py-3 flex items-center justify-between gap-4 flex-wrap"
-              >
-                <div>
-                  <p className="font-semibold text-body">{e.description}</p>
-                  <p className="text-xs text-muted mt-0.5">
-                    {e.category} · Approved {e.incurredAt ? format(new Date(e.incurredAt), 'dd MMM yyyy') : '—'}
-                  </p>
-                  <p className="text-sm font-semibold text-tone-coral mt-1">{formatMWK(e.amount)}</p>
+            {vendorDebts.map((e) => {
+              const paid = Number(e.paidTotal ?? 0)
+              const held = Number(e.heldTotal ?? 0)
+              return (
+                <div
+                  key={e.id}
+                  className="py-3 flex items-center justify-between gap-4 flex-wrap"
+                >
+                  <div>
+                    <p className="font-semibold text-body">{e.description}</p>
+                    <p className="text-xs text-muted mt-0.5">
+                      {e.category} · Approved {e.incurredAt ? format(new Date(e.incurredAt), 'dd MMM yyyy') : '—'}
+                    </p>
+                    <p className="text-sm font-semibold text-tone-coral mt-1">
+                      {formatMWK(Number(e.amount) - paid)}
+                      {paid > 0 && <span className="text-xs text-muted font-normal ml-2">of {formatMWK(Number(e.amount))}, part paid</span>}
+                    </p>
+                    {held > 0 && (
+                      <p className="text-xs text-tone-amber mt-0.5">{formatMWK(held)} is waiting for a payment approval</p>
+                    )}
+                  </div>
+                  {canRecordPayment && outstandingOf(e) > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => setPayTarget(e)}
+                      aria-label={`Record payment for ${e.description}`}
+                      className="shrink-0 inline-flex items-center gap-2 bg-btn-brand text-btn-brand-fg rounded-lg px-4 py-2 text-xs font-semibold hover:bg-brand-teal-light min-h-11"
+                    >
+                      Record payment
+                    </button>
+                  )}
+                  {canMarkPaid && (
+                    <button
+                      type="button"
+                      onClick={() => markPaid.mutate(e.id)}
+                      disabled={markPaid.isPending}
+                      className="shrink-0 inline-flex items-center gap-2 bg-btn-brand text-btn-brand-fg rounded-lg px-4 py-2 text-xs font-semibold hover:bg-brand-teal-light disabled:opacity-60 min-h-11"
+                    >
+                      {markPaid.isPending
+                        ? <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden />
+                        : <Check className="w-3.5 h-3.5" aria-hidden />}
+                      Mark as paid
+                    </button>
+                  )}
                 </div>
-                {canMarkPaid && (
-                  <button
-                    type="button"
-                    onClick={() => markPaid.mutate(e.id)}
-                    disabled={markPaid.isPending}
-                    className="shrink-0 inline-flex items-center gap-2 bg-btn-brand text-btn-brand-fg rounded-lg px-4 py-2 text-xs font-semibold hover:bg-brand-teal-light disabled:opacity-60 min-h-11"
-                  >
-                    {markPaid.isPending
-                      ? <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden />
-                      : <Check className="w-3.5 h-3.5" aria-hidden />}
-                    Mark as paid
-                  </button>
-                )}
-              </div>
-            ))}
+              )
+            })}
           </div>
         )}
         {markPaid.isError && (
@@ -168,6 +194,8 @@ export function DebtsLoansTab() {
           </div>
         )}
       </div>
+
+      {payTarget && <ExpensePaymentDialog expense={payTarget} onClose={() => setPayTarget(null)} />}
     </div>
   )
 }

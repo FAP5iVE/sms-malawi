@@ -278,7 +278,10 @@ async function applyExpenseReversal(tx: Db, request: FinanceCorrection, actor: C
 async function releaseExpense(tx: Db, expense: Expense, reason: string): Promise<void> {
   const claim = await tx.expense.updateMany({
     where: { id: expense.id, status: 'APPROVED', version: expense.version },
-    data: { status: 'REVERSED', paidTotal: 0, heldTotal: 0, paymentStatus: 'UNPAID', version: { increment: 1 } },
+    data: {
+      status: 'REVERSED', paidTotal: 0, heldTotal: 0, paymentStatus: 'UNPAID', paidAt: null, paidByUid: null,
+      version: { increment: 1 },
+    },
   })
   if (claim.count !== 1) throw conflict('This expense was changed by someone else. Refresh and try again.')
   const allocations = await tx.expenseBudgetAllocation.findMany({ where: { expenseId: expense.id }, orderBy: { budgetId: 'asc' } })

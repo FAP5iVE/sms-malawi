@@ -158,6 +158,7 @@ import { bulkGenerateInvoices } from '@/server/services/bulkInvoiceService'
 import * as budgetWindowService from '@/server/services/budgetWindowService'
 import { CreateBudgetWindowSchema, SetBudgetWindowStatusSchema } from '@shared/schemas/assetsInventoryProcurement'
 import { sendError } from '@/server/lib/sendError'
+import { money, sum, toNumber } from '@/lib/money'
 import { FinancialError, financialIdempotency, replayAwareStatus } from '@/server/lib/financialUnitOfWork'
 import { isStaffRole } from '@shared/types/roles'
 
@@ -1208,7 +1209,8 @@ financesRouter.patch(
 financesRouter.get('/debts', verifyAuth, requireFinancePermission('expense.view'), async (_req, res) => {
   const [vendorDebts, staffLoans] = await Promise.all([
     prisma.expense.findMany({
-      where: { status: 'APPROVED', paidAt: null },
+      // Both: a voucher booked before `paidAt` was written is PAID by its totals.
+      where: { status: 'APPROVED', paidAt: null, paymentStatus: { not: 'PAID' } },
       orderBy: { approvedAt: 'asc' },
     }),
     prisma.staffLoan.findMany({
@@ -1217,7 +1219,8 @@ financesRouter.get('/debts', verifyAuth, requireFinancePermission('expense.view'
       include: { staff: { select: { firstName: true, lastName: true, employeeNo: true } } },
     }),
   ])
-  const totalVendorDebt = vendorDebts.reduce((sum, e) => sum + Number(e.amount), 0)
+  // What is still owed, not the face value: a part-paid expense counts only its remainder.
+  const totalVendorDebt = toNumber(sum(vendorDebts.map((e) => money(e.amount).minus(money(e.paidTotal)))))
   const totalStaffLoanBalance = staffLoans.reduce((sum, l) => sum + Number(l.balance), 0)
   res.json({ vendorDebts, totalVendorDebt, staffLoans, totalStaffLoanBalance })
 })

@@ -253,7 +253,7 @@ export async function reconcileAdvanceItems(
         if (gt(spent, owed)) {
           throw new FinancialError('STATE_CONFLICT', 409, `Only MWK ${toNumber(owed).toFixed(2)} of that expense is still unpaid.`, { outstanding: toNumber(owed) })
         }
-        await claimTotals(tx, expense, { paidDelta: spent })
+        await claimTotals(tx, expense, { paidDelta: spent }, { at: new Date(), byUid: actorUid })
         lines.push({ accountCode: await accounts.code('LIAB.AP'), debit: toNumber(spent), description: 'Clear payable with the advance' })
       } else {
         lines.push({ accountCode: await accounts.code('EXPENSE.CATEGORY.PROCUREMENT'), debit: toNumber(spent), description: 'Spent from the advance' })

@@ -153,10 +153,12 @@ describe('recording a payment', () => {
     expect(h.prisma.expense.updateMany.mock.calls[0]![0].data).toMatchObject({ paidTotal: dec('400'), heldTotal: dec('0'), paymentStatus: 'PARTIALLY_PAID' })
   })
 
-  it('paying all that is owed makes the expense PAID', async () => {
+  it('paying all that is owed makes the expense PAID and dates it', async () => {
     h.threshold = 5000
     await recordExpensePayment('e1', input({ amount: 1000 }), file, 'cashier', 'finance')
-    expect(h.prisma.expense.updateMany.mock.calls[0]![0].data).toMatchObject({ paidTotal: dec('1000'), paymentStatus: 'PAID' })
+    expect(h.prisma.expense.updateMany.mock.calls[0]![0].data).toMatchObject({
+      paidTotal: dec('1000'), paymentStatus: 'PAID', paidAt: new Date('2026-12-01'), paidByUid: 'cashier',
+    })
     // The supplier invoice it came from is PAID with it [P4-06].
     expect(h.prisma.supplierInvoice.updateMany).toHaveBeenCalledWith({
       where: { status: 'APPROVED', expense: { is: { id: 'e1' } } }, data: { status: 'PAID' },
@@ -166,6 +168,8 @@ describe('recording a payment', () => {
   it('a part payment leaves the supplier invoice alone', async () => {
     h.threshold = 5000
     await recordExpensePayment('e1', input({ amount: 400 }), file, 'cashier', 'finance')
+    // Still owed, so it has no payment date and stays on the debts list.
+    expect(h.prisma.expense.updateMany.mock.calls[0]![0].data).toMatchObject({ paidAt: null, paidByUid: null })
     expect(h.prisma.supplierInvoice.updateMany).not.toHaveBeenCalled()
   })
 
