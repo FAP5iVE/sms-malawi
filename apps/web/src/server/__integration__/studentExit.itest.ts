@@ -105,7 +105,7 @@ const studentData = (overrides: Record<string, unknown> = {}) => {
   }
 }
 
-/** A student with the placement row that reconcile or admission would have written. */
+/** A student with the placement row that admission would have written. */
 async function placedStudent(classId: string, overrides: Record<string, unknown> = {}, since = '2026-09-07') {
   const student = await db.prisma.student.create({ data: studentData({ classId, ...overrides }) as never })
   const cls = await db.prisma.class.findUniqueOrThrow({ where: { id: classId } })

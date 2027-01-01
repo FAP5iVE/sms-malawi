@@ -285,21 +285,6 @@ studentsRouter.get(
   }
 )
 
-// POST /students/integrity-report/reconcile (SIS-2.3): opens the placement row for every student who has a class
-// and none. Admin only, audited, and safe to run again.
-studentsRouter.post(
-  '/integrity-report/reconcile',
-  requirePermission('student.edit'),
-  requireRole(['admin']),
-  async (req: Request, res: Response) => {
-    try {
-      res.json(await enrollmentService.reconcile({ uid: req.user!.uid, role: req.user!.role }))
-    } catch (err) {
-      return sendError(res, err, { tags: { module: 'students', route: 'reconcile' } })
-    }
-  }
-)
-
 // ─────────────────────────────────────────────────────────
 //  GET /students/me
 //  Student-role self-lookup — derives studentId from firebaseUid.

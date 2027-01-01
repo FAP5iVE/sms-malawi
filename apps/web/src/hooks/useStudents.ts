@@ -438,13 +438,3 @@ export function useChangeStudentStatus(studentId: string) {
     onSuccess: () => qc.invalidateQueries({ queryKey: queryKeys.students.all() }),
   })
 }
-
-/** Opens the missing placement rows (admin). Runs once after the SIS-2 deployment, and whenever IC-03 finds some. */
-export function useReconcilePlacements() {
-  const qc = useQueryClient()
-  return useMutation({
-    meta:       { failureTitle: 'Could not fix the placements' },
-    mutationFn: () => apiFetch<{ opened: number }>('/students/integrity-report/reconcile', { method: 'POST' }),
-    onSuccess:  () => qc.invalidateQueries({ queryKey: queryKeys.students.all() }),
-  })
-}

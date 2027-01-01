@@ -6,7 +6,7 @@
 
 | Service | New? | Responsibility |
 |---|---|---|
-| `enrollmentService` | new | `openPlacement`, `changeClass`, `closePlacement`, `classForPeriod`, `reconcile`. The **only** writer of `Student.classId` |
+| `enrollmentService` | new | `openPlacement`, `changeClass`, `closePlacement`, `classForPeriod`. The **only** writer of `Student.classId` |
 | `lifecycleService` | new | `changeStatus` with the matrix (Part 3 §3), exit, reactivation, graduation. The **only** writer of `Student.status`/`exit*`. `studentService.changeStatus` becomes a thin call into it |
 | `studentClearanceService` | new, read-only | `compute(studentId)` from existing finance/library services |
 | `studentTimelineService` | new, read-only | Derived timeline (§9) |
@@ -187,7 +187,6 @@ Policy: Part 1 D-22. `GET /students/retention-report` (admin) lists, per rule, t
 | `POST /students/:id/cases`, `GET /cases`, `GET /cases/:id`, `POST /cases/:id/notes`, `PATCH /cases/:id` | new, core | SIS-5.2 |
 | `POST /students` | duplicate prompt (`confirmNotDuplicate`) | SIS-3.4 |
 | `DELETE /students/:id` | delegates to `lifecycleService`, clearance ack, bulk | SIS-2.5, SIS-4.2 |
-| `POST /students/integrity-report/reconcile` | new (admin) | SIS-2.3 |
 | `GET /students/retention-report` | new (admin) | SIS-7.1 |
 
 Route names for existing endpoints are placeholders for the path found at implementation time (V-xx re-reads them).

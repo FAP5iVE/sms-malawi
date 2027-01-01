@@ -38,7 +38,7 @@ SIS-0 safety nets ─► SIS-1 close bypasses ─► SIS-2 ledger + lifecycle �
 | 2.1 | Migration `student_enrollments` (Part 3 §2) incl. partial unique and CHECKs | — |
 | 2.1b | Migration `student_guardians_one_primary` | 6A-26 |
 | 2.2 | `enrollmentService` (open, change, close, `classForPeriod`); strict, no lazy repair | — |
-| 2.3 | `reconcile` + endpoint + Data checks button; IC-03, 04, 05 added | 6A-23 |
+| 2.3 | IC-03, 04, 05 added | 6A-23 |
 | 2.4 | `lifecycleService` with the matrix; graduation outcome inside the transaction; transactional audit | 6A-2 |
 | 2.5 | Funnel the five `classId` writers; `update()` stops writing `status`/`classId`; `softDelete` delegates to `lifecycleService` | 6A-1, 6A-3 |
 | 2.6 | Projection consistency tests | — |
@@ -147,7 +147,6 @@ Names are unique and descriptive (check `ls prisma/migrations`, V-08); timestamp
 - AT-09 results: release → student, parent and report card all see the term; unlock one exam → all three stop; re-release → all see it.
 - AT-10 archiving a class with placed students is rejected.
 - AT-11 single-invoice generation for ARCHIVED/GRADUATED is rejected.
-- AT-12 `reconcile` is idempotent; Data checks reports zero afterwards.
 - AT-13 cases: second open case in a domain returns 409 with the existing id; welfare cases invisible without `viewWelfare`; closing needs an outcome; notes cannot be edited.
 - AT-14 retention report counts match seeded ages for each D-22 rule.
 - AT-15 edit form no longer submits `status`; the server rejects `status`/`classId` through plain `update`.

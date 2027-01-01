@@ -4,8 +4,7 @@
  * [CHANGE TYPE]: NEW FILE
  * [PLAN]: Student 360 plan SIS-0.1 (Part 5 §4.9, manifest row 6A-23).
  * [PURPOSE]: Admin screen over GET /students/integrity-report: each check with
- *   its severity and count, and links to the records that fail it.
- *   SIS-2.3 adds the one repair, "Fix missing placements"; everything else only reads.
+ *   its severity and count, and links to the records that fail it. It only reads.
  */
 'use client'
 
@@ -18,7 +17,7 @@ import { StatusText, type StatusTone } from '@/components/shared/StatusText'
 import { Button } from '@/components/ui/button'
 import { RecordLinks } from '@/components/monitoring/RecordLinks'
 import { Skeleton } from '@/components/ui/skeleton'
-import { useReconcilePlacements, useStudentIntegrityReport } from '@/hooks/useStudents'
+import { useStudentIntegrityReport } from '@/hooks/useStudents'
 import type { ApiIntegrityCheck } from '@shared/types/api'
 
 function statusOf(check: ApiIntegrityCheck): { tone: StatusTone; word: string } {
@@ -73,7 +72,6 @@ function CheckRow({ check }: { check: ApiIntegrityCheck }) {
 
 function DataChecks() {
   const { data, isLoading, isError, isFetching, refetch } = useStudentIntegrityReport(true)
-  const reconcile = useReconcilePlacements()
 
   if (isLoading) {
     return (
@@ -106,24 +104,10 @@ function DataChecks() {
           {notRun > 0 && `${notRun === 1 ? '1 check' : `${notRun} checks`} could not run. `}
           Checked {new Date(data.generatedAt).toLocaleString('en-GB')} for {data.academicYear}.
         </p>
-        <div className="flex flex-wrap gap-2">
-          <Button type="button" variant="outline" loading={reconcile.isPending} onClick={() => reconcile.mutate()}>
-            Fix missing placements
-          </Button>
-          <Button type="button" variant="outline" loading={isFetching} onClick={() => refetch()}>
-            Run checks again
-          </Button>
-        </div>
+        <Button type="button" variant="outline" loading={isFetching} onClick={() => refetch()}>
+          Run checks again
+        </Button>
       </div>
-      {reconcile.data && (
-        <p className="text-sm" role="status">
-          {reconcile.data.opened === 0
-            ? 'No placements were missing.'
-            : reconcile.data.opened === 1
-              ? 'Opened 1 missing placement.'
-              : `Opened ${reconcile.data.opened} missing placements.`}
-        </p>
-      )}
       <ul className="divide-y divide-base">
         {data.checks.map((c) => <CheckRow key={c.code} check={c} />)}
       </ul>
@@ -142,8 +126,7 @@ export default function DataChecksPage() {
           </Link>
           <h1 className="font-heading text-2xl font-bold text-brand-navy">Data checks</h1>
           <p className="mt-0.5 text-sm text-muted">
-            Student records that do not add up. The checks only read. &ldquo;Fix missing placements&rdquo; adds the class
-            history row for students who have a class but no row.
+            Student records that do not add up. The checks only read.
           </p>
         </div>
         <ModuleSurface>
