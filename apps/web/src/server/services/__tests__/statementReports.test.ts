@@ -9,11 +9,12 @@
  */
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 
-const h = vi.hoisted(() => ({ queryRaw: vi.fn() }))
+const h = vi.hoisted(() => ({ queryRaw: vi.fn(), isFinanceV2: vi.fn() }))
 
 vi.mock('server-only', () => ({}))
 vi.mock('@prisma/client', () => ({ Prisma: {} }))
 vi.mock('@/lib/prisma', () => ({ prisma: { $queryRaw: h.queryRaw } }))
+vi.mock('@/server/services/settingsService', () => ({ isFinanceV2: h.isFinanceV2 }))
 vi.mock('@/server/services/cashbookService', () => ({
   startOfSchoolDay: (day: string) => new Date(Date.parse(`${day}T00:00:00+02:00`)),
   endOfSchoolDay: (day: string) => new Date(Date.parse(`${day}T00:00:00+02:00`) + 86_400_000),
@@ -21,9 +22,12 @@ vi.mock('@/server/services/cashbookService', () => ({
 
 import { cashFlow } from '../cashFlowService'
 import { payablesAgeing, receivablesAgeing, AGEING_MAX_ROWS } from '../ageingService'
-import { controlAccountReport, CONTROL_TIES, CUTOVER_NOTE } from '../controlAccountService'
+import { controlAccountReport, CONTROL_TIES, NOT_ACCRUING_NOTE } from '../controlAccountService'
 
-beforeEach(() => h.queryRaw.mockReset())
+beforeEach(() => {
+  h.queryRaw.mockReset()
+  h.isFinanceV2.mockReset().mockResolvedValue(true)
+})
 
 describe('cashFlow', () => {
   it('lists money in and out by what it was for, and agrees with the ledger when the register explains it', async () => {
@@ -124,18 +128,18 @@ describe('controlAccountReport', () => {
   }]
 
   it('reports each tie in the account\'s natural direction and says where they agree', async () => {
-    h.queryRaw.mockResolvedValueOnce(ledger()).mockResolvedValueOnce(subLedgers()).mockResolvedValueOnce([{ applied: true }])
+    h.queryRaw.mockResolvedValueOnce(ledger()).mockResolvedValueOnce(subLedgers())
     const report = await controlAccountReport(new Date('2026-12-19T10:00:00+02:00'))
     const tie = (code: string) => report.ties.find((t) => t.accountCode === code)!
     expect(tie('2000')).toMatchObject({ ledger: '300.00', subLedgerTotal: '300.00', difference: '0.00', status: 'AGREES', note: null })
     expect(tie('2200')).toMatchObject({ ledger: '80.00', status: 'AGREES' })
     expect(report.agrees).toBe(true)
-    expect(report.cutoverApplied).toBe(true)
+    expect(report.accruing).toBe(true)
     expect(report.asAt).toBe('2026-12-19')
   })
 
   it('marks the ties it cannot work out as NOT_CHECKED with the reason, never as agreeing', async () => {
-    h.queryRaw.mockResolvedValueOnce(ledger()).mockResolvedValueOnce(subLedgers()).mockResolvedValueOnce([{ applied: true }])
+    h.queryRaw.mockResolvedValueOnce(ledger()).mockResolvedValueOnce(subLedgers())
     const { ties } = await controlAccountReport()
     for (const code of ['2100']) {
       const t = ties.find((x) => x.accountCode === code)!
@@ -144,24 +148,25 @@ describe('controlAccountReport', () => {
     }
   })
 
-  it('ties staff loans and deferred fees to what the cutover carries over (P9-04)', async () => {
+  it('ties staff loans and deferred fees (P9-04)', async () => {
     h.queryRaw.mockResolvedValueOnce(ledger({ '1150': '450.00', '2210': '-200.00' }))
-      .mockResolvedValueOnce(subLedgers({ loanPrincipal: '450.00', deferredFees: '250.00' })).mockResolvedValueOnce([{ applied: true }])
+      .mockResolvedValueOnce(subLedgers({ loanPrincipal: '450.00', deferredFees: '250.00' }))
     const { ties } = await controlAccountReport()
     expect(ties.find((t) => t.accountCode === '1150')).toMatchObject({ ledger: '450.00', subLedgerTotal: '450.00', status: 'AGREES' })
     expect(ties.find((t) => t.accountCode === '2210')).toMatchObject({ ledger: '200.00', difference: '-50.00', status: 'DIFFERS' })
   })
 
-  it('a difference after the cutover is an exception; before it, it is expected and says so', async () => {
-    h.queryRaw.mockResolvedValueOnce(ledger({ '1100': '900.00' })).mockResolvedValueOnce(subLedgers()).mockResolvedValueOnce([{ applied: true }])
+  it('with the receivables rules on a difference is an exception; off, it is expected and says so', async () => {
+    h.queryRaw.mockResolvedValueOnce(ledger({ '1100': '900.00' })).mockResolvedValueOnce(subLedgers())
     const after = await controlAccountReport()
     expect(after.ties.find((t) => t.accountCode === '1100')).toMatchObject({ status: 'DIFFERS', difference: '-100.00', note: null })
     expect(after.agrees).toBe(false)
 
-    h.queryRaw.mockResolvedValueOnce(ledger({ '1100': '900.00' })).mockResolvedValueOnce(subLedgers()).mockResolvedValueOnce([{ applied: false }])
+    h.queryRaw.mockResolvedValueOnce(ledger({ '1100': '900.00' })).mockResolvedValueOnce(subLedgers())
+    h.isFinanceV2.mockResolvedValueOnce(false)
     const before = await controlAccountReport()
-    expect(before.cutoverApplied).toBe(false)
-    expect(before.ties.find((t) => t.accountCode === '1100')!.note).toBe(CUTOVER_NOTE)
+    expect(before.accruing).toBe(false)
+    expect(before.ties.find((t) => t.accountCode === '1100')!.note).toBe(NOT_ACCRUING_NOTE)
   })
 
   it('covers every control account the specification lists for INV-09 that has stored fields', () => {

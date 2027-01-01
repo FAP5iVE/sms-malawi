@@ -117,11 +117,11 @@ describe.skipIf(!integrationEnabled())('ledger statements (P8-01)', () => {
     expect(cf.reconciles).toBe(true)
   })
 
-  it('control accounts: receivables in the ledger that no invoice explains is a difference, expected before the cutover', async () => {
+  it('control accounts: receivables in the ledger that no invoice explains is a difference, expected while the receivables rules are off', async () => {
     const report = await controlAccountReport(new Date('2026-06-30T10:00:00Z'))
     const tie = report.ties.find((t) => t.accountCode === '1100')!
     expect(tie).toMatchObject({ ledger: '1200.00', subLedgerTotal: '0.00', status: 'DIFFERS' })
-    expect(report.cutoverApplied).toBe(false)
-    expect(tie.note).toContain('cutover')
+    expect(report.accruing).toBe(false)
+    expect(tie.note).toContain('not switched on')
   })
 })

@@ -305,8 +305,6 @@ export type Permission =
   | 'finance.reconcile'                    // Prepare reconciliations
   | 'finance.approveReconciliation'        // Sign off reconciliations
   | 'finance.viewReports'                  // View and export finance reports
-  | 'finance.runHistoricalRepair'          // Scan and dry-run historical repairs
-  | 'finance.approveHistoricalRepair'      // Approve historical repairs
   | 'finance.viewFixedAssets'              // [P8-05] See the fixed-asset register, depreciation runs and the policy
   | 'finance.manageFixedAssets'            // [P8-05] Propose a policy, request a capitalisation or disposal, post depreciation
   | 'finance.approveFixedAssets'           // [P8-05] Approve a policy, a capitalisation or a disposal; reverse a depreciation run
@@ -822,7 +820,6 @@ export const ROLE_PERMISSIONS: Readonly<Record<UserRole, ReadonlySet<Permission>
     'finance.approveTransfers',
     'finance.approveReconciliation',
     'finance.viewReports',
-    'finance.approveHistoricalRepair',
 
     // Library — view and reports
     'library.viewCatalog',
@@ -1030,7 +1027,6 @@ export const ROLE_PERMISSIONS: Readonly<Record<UserRole, ReadonlySet<Permission>
     'finance.importStatements',
     'finance.reconcile',
     'finance.viewReports',
-    'finance.runHistoricalRepair',
 
     // Library — fines access only (§3.14.1.3)
     'library.viewCatalog',
@@ -1832,16 +1828,6 @@ export const FINANCE_GATES = {
   // [P2-05] Financial periods. Generating months changes what dates can be posted to.
   'period.view':           { permissions: ['finance.viewLedger'], before: roles('admin', 'high_rank', 'finance') },
   'period.generate':       { permissions: ['finance.manageChartOfAccounts', 'finance.closePeriod'], before: roles('admin', 'high_rank', 'finance') },
-  // [P9-01] Historical repair. Finance scans (dry run only) and High Rank approves later; both may read the reports. Admin has no part.
-  'repair.view':           { permissions: ['finance.runHistoricalRepair', 'finance.approveHistoricalRepair'], before: roles('high_rank', 'finance') },
-  'repair.scan':           { permissions: ['finance.runHistoricalRepair'], before: roles('finance') },
-  // [P9-02..05] Finance prepares and applies a batch and works the manual-review list; High Rank approves it and may
-  // reverse it. Nobody approves a batch they prepared or a scan they ran (SoD-12, checked by the service).
-  'repair.prepare':        { permissions: ['finance.runHistoricalRepair'], before: roles('finance') },
-  'repair.apply':          { permissions: ['finance.runHistoricalRepair'], before: roles('finance') },
-  'repair.review':         { permissions: ['finance.runHistoricalRepair'], before: roles('finance') },
-  'repair.approve':        { permissions: ['finance.approveHistoricalRepair'], before: roles('high_rank') },
-  'repair.reverse':        { permissions: ['finance.approveHistoricalRepair'], before: roles('high_rank') },
   // [P9-06] Go-live readiness and UAT sign-off. Finance signs, then High Rank; the service refuses every other role.
   'goLive.view':           { permissions: ['finance.viewControlCentre'], before: roles('admin', 'high_rank', 'finance') },
   'goLive.sign':           { permissions: ['finance.viewControlCentre'], before: roles('high_rank', 'finance') },

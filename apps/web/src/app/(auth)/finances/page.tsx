@@ -73,7 +73,6 @@ import { TransfersTab }          from '@/components/finances/TransfersTab' // [P
 import { ReconciliationTab }     from '@/components/finances/ReconciliationTab' // [P7-02]
 import { CashbookTab }           from '@/components/finances/CashbookTab' // [P7-04]
 import { ControlCentreTab }      from '@/components/finances/ControlCentreTab' // [P8-04]
-import { RepairConsoleTab }      from '@/components/finances/RepairConsoleTab' // [P9-01]
 import { FixedAssetsTab }        from '@/components/finances/FixedAssetsTab' // [P8-05]
 import { StockValueTab }         from '@/components/finances/StockValueTab' // [P8-06]
 import { formatMWK }             from '@shared/constants/malawi'
@@ -112,8 +111,6 @@ type Tab =
   | 'cashbook'
   // [P8-04] Whether the books can be trusted, the problems that need a person, the audit trail.
   | 'control'
-  // [P9-01] The dry run of the historical repair.
-  | 'repair'
   // [P8-05] Fixed assets and depreciation. [P8-06] Stock value.
   | 'fixedAssets'
   | 'stockValue'
@@ -128,7 +125,6 @@ const TAB_IDS: readonly Tab[] = [
   'reconciliation', // [P7-02]
   'cashbook', // [P7-04]
   'control', // [P8-04]
-  'repair', // [P9-01]
   'fixedAssets', // [P8-05]
   'stockValue', // [P8-06]
   'corrections', // [P9-07]
@@ -296,7 +292,6 @@ function FinancesContent() {
         { id: 'control', label: 'Control centre', show: shows('controlCentre.view', wasFinanceOrHighRank) }, // [P8-04]
         { id: 'fixedAssets', label: 'Fixed assets', show: shows('fixedAsset.view', wasFinanceOrHighRank) }, // [P8-05]
         { id: 'stockValue', label: 'Stock value', show: shows('stockValue.view', wasFinanceOrHighRank) }, // [P8-06]
-        { id: 'repair', label: 'Repair', show: shows('repair.view', wasFinanceOrHighRank) }, // [P9-01]
       ],
     },
   ] as GroupDef[])
@@ -488,7 +483,6 @@ function FinancesContent() {
       {currentLeaf === 'corrections'  && <CorrectionsPanel />}
       {currentLeaf === 'reports'      && <ReportsExportPanel academicYear={YEAR} term={TERM} />}
       {currentLeaf === 'control'      && <ControlCentreTab />} {/* [P8-04] */}
-      {currentLeaf === 'repair'       && <RepairConsoleTab />} {/* [P9-01] */}
       {currentLeaf === 'fixedAssets'  && <FixedAssetsTab />} {/* [P8-05] */}
       {currentLeaf === 'stockValue'   && <StockValueTab />} {/* [P8-06] */}
       </ModuleSurface>

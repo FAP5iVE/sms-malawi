@@ -16,7 +16,6 @@ import * as auditService from '@/server/services/auditService'
 import { canonicalJson } from '@/server/services/auditService'
 import { peekIntegrity } from '@/server/services/integrityMonitorService'
 import { createMappingResolver, listMappings } from '@/server/services/accountMappingService'
-import { getCutoverStatus } from '@/server/services/accrualCutoverService'
 import * as settingsService from '@/server/services/settingsService'
 import { todayInSchool } from '@shared/utils/assignment'
 import { money } from '@/lib/money'
@@ -88,17 +87,10 @@ export async function goLiveChecks(now: Date = new Date()): Promise<GoLiveCheck[
     const off = FINANCE_V2_MODULES.filter((m) => !on[m])
     return blocker('flags', 'The new finance rules are switched on', off.length === 0, off.length === 0 ? 'All modules are on.' : `Off: ${off.join(', ')}.`)
   })
-  const batches = guarded('repair-batches', 'No repair batch is waiting', async () => {
-    const count = await prisma.repairBatch.count({ where: { status: { in: ['PENDING_APPROVAL', 'APPROVED'] } } })
-    return blocker('repair-batches', 'No repair batch is waiting', count === 0, count === 0 ? 'None.' : `${count} still to be applied, rejected or cancelled.`)
-  })
-  const cutover = guarded('cutover', 'Old invoices are in the ledger', async () => {
-    const label = 'Old invoices are in the ledger'
-    const status = await getCutoverStatus(undefined, now)
-    if (status.applied) return blocker('cutover', label, true, `Brought across by batch ${status.applied.batchNumber}, dated ${status.applied.cutoverDate}.`)
+  const invoices = guarded('invoices', 'Every invoice is in the ledger', async () => {
     const waiting = await prisma.invoice.count({ where: { recognitionStatus: 'NOT_POSTED', status: { not: 'VOID' } } })
-    return blocker('cutover', label, waiting === 0,
-      waiting === 0 ? 'Nothing needs bringing across.' : `${waiting} invoices are not posted. Finance prepares the accrual cutover under Historical repair; High Rank approves it.`)
+    return blocker('invoices', 'Every invoice is in the ledger', waiting === 0,
+      waiting === 0 ? 'None missing.' : `${waiting} invoices are not posted. Invoices must be raised in the app, which posts them; ones written straight into the database are not.`)
   })
   const policies = guarded('policies', 'Asset and stock policies are confirmed', async () => {
     const [asset, stock] = await Promise.all([
@@ -124,13 +116,8 @@ export async function goLiveChecks(now: Date = new Date()): Promise<GoLiveCheck[
     return warning('legacy-cash', 'No money is left in the old cash account', balance.isZero(),
       balance.isZero() ? 'Nothing left.' : `MWK ${balance.toFixed(2)} still to be moved to a payment account.`)
   })
-  const review = guarded('review', 'No record is waiting for a manual decision', async () => {
-    const open = await prisma.repairReviewItem.count({ where: { status: 'OPEN' } })
-    return warning('review', 'No record is waiting for a manual decision', open === 0, open === 0 ? 'None.' : `${open} on the manual-review list.`)
-  })
-
   const [integrity, ...rest] = await Promise.all([
-    integrityChecks(now), constraints, accounts, periods, mapping, people, flags, batches, cutover, policies, budgets, legacyCash, review,
+    integrityChecks(now), constraints, accounts, periods, mapping, people, flags, invoices, policies, budgets, legacyCash,
   ])
   return [...integrity, ...rest]
 }

@@ -85,16 +85,6 @@ export async function createDisbursement(
     if (run.status !== 'LOCKED') {
       throw new FinancialError('STATE_CONFLICT', 409, `Salaries can be paid only for a locked run (this one is ${run.status}).`)
     }
-    // [P9-03] A run whose salaries Finance attested as already paid (RB-6) must not be paid a second time.
-    const repaired = await tx.repairBatchItem.findFirst({
-      where: { ruleId: 'RB-6', sourceType: 'PAYROLL_NET', sourceId: runId, status: 'APPLIED' },
-      select: { batch: { select: { batchNumber: true } } },
-    })
-    if (repaired) {
-      throw new FinancialError(
-        'STATE_CONFLICT', 409, `The salaries of this run are recorded as already paid (repair batch ${repaired.batch.batchNumber}).`,
-      )
-    }
     const account = await resolvePayingAccount(tx, input.financialAccountId, 'PAY_PAYROLL', input.method)
 
     const owed = (await outstandingByPayslip(tx, runId)).filter((p) => gt(p.outstanding, ZERO))

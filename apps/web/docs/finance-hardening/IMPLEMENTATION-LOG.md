@@ -823,3 +823,19 @@ All open questions were put to the owner and answered; `DECISIONS.md` Status col
 ### Earlier "Next in order" (end of P1)
 P1 is complete in code. What is left is on the owner: run the integration suite, the rolled-back trial of `20261130090000_financial_audit_log` (the only
 migration new since `main`; runbook §2d), the screen check above, then merge. P2 starts only on the owner's instruction.
+
+## 2027-01-01 — Gaps close-out: two bugs, and removal of the historical repair
+
+Branch `finance-gaps/closeout`, from `main` `5e4cc22`.
+
+- Debts and loans: an expense paid in full now records when and by whom; the debts list pays by voucher when
+  `finance.v2.expenses` is on.
+- Removed the historical repair and accrual cutover (Repair tab, routes, services, permissions, tests). The database is
+  being reset, so there is no old history to repair. **Manual journals and reversals (Corrections) stay.**
+- Migration `20270117000000_remove_historical_repair` **deletes** the four repair tables and their data, drops
+  `expense_budget_allocations.repairBatchId`, and restores four guard functions to their pre-repair definitions.
+- Go-live checks: the three repair checks are gone; one new blocker, "Every invoice is in the ledger".
+- Control accounts (INV-09): an exception when the receivables switch is on (was: after an applied cutover).
+- Reversing a payment or fine receipt no longer posts a restatement; that step only applied after a cutover.
+- Consequence: an invoice created while the receivables switch is off is never posted to the ledger later. Switch the
+  finance rules on before creating invoices.

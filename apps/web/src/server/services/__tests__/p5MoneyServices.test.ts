@@ -56,8 +56,6 @@ function baseTx() {
     financialAccount: { findUnique: vi.fn(async () => account()), findUniqueOrThrow: vi.fn(async () => ({ id: 'fa1', ledgerAccount: { code: '1050' } })) },
     financialEvidence: { create: vi.fn(async () => ({})) },
     financialTransaction: { count: vi.fn(async () => 0) },
-    // [P9-03] No repair batch has recorded this run's salaries as paid.
-    repairBatchItem: { findFirst: vi.fn(async (): Promise<{ batch: { batchNumber: number } } | null> => null) },
   }
 }
 
@@ -89,16 +87,6 @@ describe('salary disbursement (P5-04)', () => {
     h.flags.accountsRegistry = false
     await expect(disbursements.createDisbursement('run1', { financialAccountId: 'fa1', method: 'BANK_TRANSFER', reference: 'R' }, file, 'u', 'finance' as never))
       .rejects.toMatchObject({ code: 'NOT_CONFIGURED' })
-  })
-
-  it('refuses a run whose salaries a repair batch recorded as already paid', async () => {
-    h.tx = {
-      ...baseTx(),
-      payrollRun: { findUnique: vi.fn(async () => ({ id: 'run1', status: 'LOCKED' })) },
-      repairBatchItem: { findFirst: vi.fn(async () => ({ batch: { batchNumber: 7 } })) },
-    }
-    await expect(disbursements.createDisbursement('run1', { financialAccountId: 'fa1', method: 'BANK_TRANSFER', reference: 'R' }, file, 'u', 'finance' as never))
-      .rejects.toMatchObject({ status: 409, message: expect.stringContaining('repair batch 7') })
   })
 
   it('refuses a run that is not locked', async () => {

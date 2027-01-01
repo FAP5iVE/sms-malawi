@@ -15,7 +15,7 @@ export interface ControlCentreSummary {
   /** The last scheduled integrity run; null if it has never run. */
   integrity: { lastRunAt: string | null; problemsFound: number | null }
   ledger: { trialBalanced: boolean; trialDifference: string; balanceSheetBalanced: boolean; balanceSheetDifference: string }
-  controlAccounts: { cutoverApplied: boolean; checked: number; differing: number; notChecked: number }
+  controlAccounts: { accruing: boolean; checked: number; differing: number; notChecked: number }
   periods: {
     /** The month holding today: its state. Null when no months are set up. */
     current: { id: string; startDate: string; status: 'OPEN' | 'SOFT_CLOSED' | 'CLOSED' } | null

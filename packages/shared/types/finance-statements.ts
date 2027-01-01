@@ -184,7 +184,7 @@ export interface ControlAccountReport {
   asAt: string
   ties: ControlTie[]
   /** Differences before the accrual cutover are expected; after it each one is an exception. */
-  cutoverApplied: boolean
+  accruing: boolean
   agrees: boolean
 }
 

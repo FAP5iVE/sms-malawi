@@ -13,14 +13,13 @@ import { describe, it, expect, vi, beforeEach } from 'vitest'
 
 type Row = { key: string; value: unknown; updatedByUid: string | null; updatedAt: Date }
 
-const { table, reads, db, audit, cutover } = vi.hoisted(() => {
+const { table, reads, db, audit } = vi.hoisted(() => {
   const table = new Map<string, Row>()
   const profiles = [
     { uid: 'fin-1', firstName: 'Fiona', lastName: 'Finance' },
     { uid: 'hr-1', firstName: 'Hank', lastName: 'Rank' },
   ]
   const reads = { findMany: 0 }
-  const cutover: { applied: { id: string; batchNumber: number; cutoverDate: Date; appliedAt: Date } | null } = { applied: null }
   const systemSettings = {
     findMany: async ({ where }: { where: { key: { in: string[] } } }) => {
       reads.findMany++
@@ -40,8 +39,6 @@ const { table, reads, db, audit, cutover } = vi.hoisted(() => {
   }
   const db: Record<string, unknown> = {
     systemSettings,
-    // [P9-04] The applied accrual cutover, if a test sets one.
-    repairBatch: { findFirst: async () => cutover.applied },
     staffProfile: {
       findMany: async ({ where }: { where: { uid: { in: string[] } } }) =>
         profiles.filter((p) => where.uid.in.includes(p.uid)),
@@ -52,7 +49,7 @@ const { table, reads, db, audit, cutover } = vi.hoisted(() => {
     $transaction: async (fn: (tx: unknown) => Promise<unknown>) => fn(db),
   }
   const audit = vi.fn(async (_entry: unknown) => undefined)
-  return { table, reads, db, audit, cutover }
+  return { table, reads, db, audit }
 })
 
 vi.mock('@/lib/prisma', () => ({ prisma: db }))
@@ -72,7 +69,6 @@ const HR = { uid: 'hr-1', role: 'high_rank' as const }
 beforeEach(async () => {
   table.clear()
   reads.findMany = 0
-  cutover.applied = null
   vi.clearAllMocks()
   await settings.invalidateAll()
 })
@@ -212,23 +208,5 @@ describe('decide', () => {
     await settings.proposeFinanceV2Change({ module: 'fines', enabled: false, reason: 'Rollback' }, FIN)
     await settings.decideFinanceV2Proposal({ module: 'fines', decision: 'APPROVE' }, HR)
     expect(await settings.isFinanceV2('fines')).toBe(false)
-  })
-
-  it('keeps the modules an applied accrual cutover depends on switched on (P9-04)', async () => {
-    for (const fm of ['fines', 'expenses'] as const) {
-      await settings.proposeFinanceV2Change({ module: fm, enabled: true, reason: 'On' }, FIN)
-      await settings.decideFinanceV2Proposal({ module: fm, decision: 'APPROVE' }, HR)
-    }
-    // Proposed before the cutover, decided after it: the approval is refused too.
-    await settings.proposeFinanceV2Change({ module: 'fines', enabled: false, reason: 'Rollback' }, FIN)
-    cutover.applied = { id: 'b1', batchNumber: 7, cutoverDate: new Date('2027-01-04T00:00:00Z'), appliedAt: new Date() }
-    await expect(settings.decideFinanceV2Proposal({ module: 'fines', decision: 'APPROVE' }, HR))
-      .rejects.toMatchObject({ status: 409, message: expect.stringMatching(/batch 7/) })
-
-    await expect(settings.proposeFinanceV2Change({ module: 'payroll', enabled: false, reason: 'Rollback' }, FIN))
-      .rejects.toMatchObject({ status: 409 })
-    // A module the cutover does not depend on can still be switched off.
-    await expect(settings.proposeFinanceV2Change({ module: 'expenses', enabled: false, reason: 'Rollback' }, FIN))
-      .resolves.toMatchObject({ module: 'expenses', enabled: false })
   })
 })

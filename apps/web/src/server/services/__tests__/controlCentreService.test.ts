@@ -33,7 +33,7 @@ beforeEach(() => {
   s.prisma.jobRun.findFirst.mockResolvedValue({ finishedAt: new Date('2026-12-10T04:00:10Z'), summary: { found: { 'INV-01.unbalanced': 0, 'INV-08.balance': 2, 'INV-02.invoice': 1 } } })
   s.tb.mockResolvedValue({ balanced: true, difference: '0.00' })
   s.bs.mockResolvedValue({ balanced: false, difference: '5.00' })
-  s.controls.mockResolvedValue({ cutoverApplied: false, ties: [{ status: 'AGREES' }, { status: 'DIFFERS' }, { status: 'DIFFERS' }, { status: 'NOT_CHECKED' }] })
+  s.controls.mockResolvedValue({ accruing: false, ties: [{ status: 'AGREES' }, { status: 'DIFFERS' }, { status: 'DIFFERS' }, { status: 'NOT_CHECKED' }] })
   s.prisma.financialPeriod.findFirst.mockResolvedValue({ id: 'p12', startDate: new Date('2026-12-01T00:00:00Z'), status: 'OPEN' })
   s.prisma.financialPeriod.count.mockResolvedValue(2)
 })
@@ -45,7 +45,7 @@ describe('controlCentreSummary', () => {
       exceptions: { total: 3, bySeverity: { ERROR: 2, WARNING: 1 } },
       integrity: { lastRunAt: '2026-12-10T04:00:10.000Z', problemsFound: 3 },
       ledger: { trialBalanced: true, trialDifference: '0.00', balanceSheetBalanced: false, balanceSheetDifference: '5.00' },
-      controlAccounts: { cutoverApplied: false, checked: 3, differing: 2, notChecked: 1 },
+      controlAccounts: { accruing: false, checked: 3, differing: 2, notChecked: 1 },
       periods: { current: { id: 'p12', startDate: '2026-12-01', status: 'OPEN' }, overdueToClose: 2 },
     })
   })

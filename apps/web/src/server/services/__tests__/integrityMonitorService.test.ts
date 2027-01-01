@@ -45,7 +45,7 @@ vi.mock('@/server/services/auditService', async () => ({
   verifyFinancialAuditChain: vi.fn(async () => ({ ok: true, checked: 0 })),
 }))
 // [P8-04] The computed rules read reports, which have their own tests; here they find nothing.
-vi.mock('@/server/services/controlAccountService', () => ({ controlAccountReport: vi.fn(async () => ({ cutoverApplied: true, ties: [] })) }))
+vi.mock('@/server/services/controlAccountService', () => ({ controlAccountReport: vi.fn(async () => ({ accruing: true, ties: [] })) }))
 vi.mock('@/server/services/ledgerStatementService', () => ({
   trialBalance: vi.fn(async () => ({ balanced: true, difference: '0.00' })),
   balanceSheet: vi.fn(async () => ({ balanced: true, difference: '0.00' })),
@@ -224,12 +224,12 @@ describe('the computed rules [P8-04]', () => {
     expect(await rule('INV-27.trial_balance').run!(NOW)).toEqual([])
   })
 
-  it('INV-09 lists each differing control account, but only once the accrual cutover is applied', async () => {
+  it('INV-09 lists each differing control account, but only once the receivables rules are on', async () => {
     const controls = await import('@/server/services/controlAccountService')
     const tie = { accountCode: '1100', accountName: 'Fees receivable', subLedger: 'Open invoices', ledger: '900.00', subLedgerTotal: '1000.00', difference: '-100.00', status: 'DIFFERS' }
-    vi.mocked(controls.controlAccountReport).mockResolvedValueOnce({ cutoverApplied: false, ties: [tie] } as never)
+    vi.mocked(controls.controlAccountReport).mockResolvedValueOnce({ accruing: false, ties: [tie] } as never)
     expect(await rule('INV-09.control_accounts').run!(NOW)).toEqual([])
-    vi.mocked(controls.controlAccountReport).mockResolvedValueOnce({ cutoverApplied: true, ties: [tie, { ...tie, accountCode: '2000', status: 'AGREES' }] } as never)
+    vi.mocked(controls.controlAccountReport).mockResolvedValueOnce({ accruing: true, ties: [tie, { ...tie, accountCode: '2000', status: 'AGREES' }] } as never)
     expect(await rule('INV-09.control_accounts').run!(NOW)).toEqual([{
       sourceId: '1100',
       detail: { account: 'Fees receivable', subLedger: 'Open invoices', ledger: '900.00', subLedgerTotal: '1000.00', difference: '-100.00' },

@@ -813,48 +813,6 @@ export async function applyLatePenalties(penaltyRate?: number): Promise<number> 
   return applied
 }
 
-// [REPAIR] One-time-per-invoice backfill for invoices that already accrued
-// a late penalty before the fix above existed (applyLatePenalties() used to
-// bump invoice.totalAmount/balance with no matching InvoiceLineItem, so
-// sum(lineItems.amount) permanently under-counted totalAmount by exactly
-// the penalty). Safe to call any number of times: it only ever adds the
-// missing line once per invoice (guarded by feeName below) and only when a
-// real gap exists, so a clean invoice is always a no-op.
-export async function repairMissingLatePenaltyLineItems(): Promise<{ checked: number; repaired: number }> {
-  const candidates = await prisma.invoice.findMany({
-    where: { latePenalty: { gt: 0 } },
-    include: { lineItems: true },
-  })
-  let repaired = 0
-  for (const inv of candidates) {
-    const lineTotal = sum(inv.lineItems.map((li) => li.amount))
-    const gap = sub(inv.totalAmount, lineTotal)
-    const alreadyRepaired = inv.lineItems.some((li) => li.feeName === 'Late Payment Penalty')
-    if (gt(gap, 1) && !alreadyRepaired) {
-      await prisma.$transaction(async (tx) => {
-        const line = await tx.invoiceLineItem.create({
-          data: {
-            invoiceId: inv.id,
-            feeStructureId: null,
-            feeName: 'Late Payment Penalty',
-            amount: gap,
-            paidAmount: 0,
-            balance: gap,
-          },
-        })
-        await auditService.recordFinancial(tx, {
-          action: 'finance.late_penalty_line_repaired', entityType: 'Invoice', entityId: inv.id,
-          actorUid: 'system:late-penalty-repair', actorRole: 'system',
-          after: { lineItemId: line.id, amount: gap },
-        })
-      })
-      repaired++
-    }
-  }
-  if (repaired > 0) logger.info({ event: 'late_penalties.repaired', checked: candidates.length, repaired })
-  return { checked: candidates.length, repaired }
-}
-
 // [ALGOLIA ROLLOUT — Tier 2 item 7] Bulk seed — same pattern as the other
 // entities. Loops in batches rather than one findMany, since invoices can
 // run into the thousands over a few years of history and the old route's

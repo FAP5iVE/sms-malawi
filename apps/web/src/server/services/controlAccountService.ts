@@ -12,13 +12,14 @@
  *   [P9-04] 1150 is tied on principal (the loan less the principal of its repayments) and 2210 on what is left to
  *   recognise on the lines of posted invoices.
  *
- *   Before the accrual cutover the ledger does not yet carry the sub-ledger balances, so a difference is expected and is
- *   shown with that note. After it, a difference is an exception (the integrity monitor raises it, INV-09).
+ *   While the receivables rules (finance.v2.receivables) are off, the ledger does not carry the sub-ledger balances, so a
+ *   difference is expected and is shown with that note. With them on, a difference is an exception (INV-09).
  */
 import 'server-only'
 import { Prisma } from '@prisma/client'
 import { money } from '@/lib/money'
 import { prisma } from '@/lib/prisma'
+import { isFinanceV2 } from '@/server/services/settingsService'
 import { todayInSchool } from '@shared/utils/assignment'
 import type { ControlAccountReport, ControlTie } from '@shared/types/finance-statements'
 
@@ -46,7 +47,7 @@ export const CONTROL_TIES: readonly TieDef[] = [
   { code: '2400', subLedger: 'Goods received not yet invoiced', natural: -1, key: 'grni' },
 ] as const
 
-export const CUTOVER_NOTE = 'The accrual cutover has not been applied yet, so the ledger does not carry this balance and a difference is expected.'
+export const NOT_ACCRUING_NOTE = 'The new receivables rules are not switched on, so the ledger does not carry this balance and a difference is expected.'
 
 type Totals = Record<string, Prisma.Decimal | string | null>
 
@@ -79,7 +80,7 @@ async function subLedgerTotals(): Promise<Totals> {
 }
 
 export async function controlAccountReport(now: Date = new Date()): Promise<ControlAccountReport> {
-  const [ledgerRows, totals, cutover] = await Promise.all([
+  const [ledgerRows, totals, accruing] = await Promise.all([
     prisma.$queryRaw<Array<{ code: string; name: string; balance: Prisma.Decimal | string }>>`
       SELECT a."code", a."name", COALESCE(SUM(jl."debit" - jl."credit"), 0) AS "balance"
       FROM "chart_of_accounts" a
@@ -88,10 +89,8 @@ export async function controlAccountReport(now: Date = new Date()): Promise<Cont
       WHERE a."code" IN ('1100','1110','1120','1150','1160','2000','2100','2110','2120','2121','2130','2200','2210','2250','1400','1410','1210','2400')
       GROUP BY a."code", a."name"`,
     subLedgerTotals(),
-    prisma.$queryRaw<Array<{ applied: boolean }>>`
-      SELECT EXISTS (SELECT 1 FROM "repair_batches" WHERE "repairClass" = 'CUTOVER' AND "status" = 'APPLIED') AS "applied"`,
+    isFinanceV2('receivables'),
   ])
-  const cutoverApplied = cutover[0]?.applied === true
   const byCode = new Map(ledgerRows.map((r) => [r.code, r]))
 
   const ties: ControlTie[] = CONTROL_TIES.map((def) => {
@@ -105,12 +104,12 @@ export async function controlAccountReport(now: Date = new Date()): Promise<Cont
     return {
       ...base, subLedgerTotal: subTotal.toFixed(2), difference: difference.toFixed(2),
       status: agrees ? ('AGREES' as const) : ('DIFFERS' as const),
-      note: agrees || cutoverApplied ? null : CUTOVER_NOTE,
+      note: agrees || accruing ? null : NOT_ACCRUING_NOTE,
     }
   })
   return {
-    asAt: todayInSchool(now), ties, cutoverApplied,
-    // Before the cutover a difference is expected, so the report only claims agreement where every checked tie agrees.
+    asAt: todayInSchool(now), ties, accruing,
+    // The report only claims agreement where every checked tie agrees, expected differences included.
     agrees: ties.every((t) => t.status !== 'DIFFERS'),
   }
 }

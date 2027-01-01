@@ -25,7 +25,7 @@ const summary = {
   exceptions: { total: 2, bySeverity: { CRITICAL: 1, WARNING: 1 } },
   integrity: { lastRunAt: '2026-12-10T04:00:10Z', problemsFound: 0 },
   ledger: { trialBalanced: true, trialDifference: '0.00', balanceSheetBalanced: false, balanceSheetDifference: '5.00' },
-  controlAccounts: { cutoverApplied: false, checked: 3, differing: 2, notChecked: 0 },
+  controlAccounts: { accruing: false, checked: 3, differing: 2, notChecked: 0 },
   periods: { current: { id: 'p12', startDate: '2026-12-01', status: 'OPEN' }, overdueToClose: 1 },
 }
 
@@ -68,7 +68,7 @@ describe('Control centre', () => {
     expect(screen.getByText('Found nothing wrong')).toBeTruthy()
     expect(screen.getByText(/Balance sheet is out by/)).toBeTruthy()
     expect(screen.getByText('2 differ')).toBeTruthy()
-    expect(screen.getByText(/Expected until the opening balances/)).toBeTruthy()
+    expect(screen.getByText(/Expected while the new receivables rules are off/)).toBeTruthy()
     expect(screen.getByText('1 overdue')).toBeTruthy()
   })
 

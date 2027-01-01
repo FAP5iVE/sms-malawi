@@ -92,8 +92,8 @@ function Headlines({ data }: { data: ControlCentreSummary }) {
       <Card
         label="Control accounts"
         value={controlAccounts.differing > 0 ? `${controlAccounts.differing} differ` : controlAccounts.checked === 0 ? 'Not checked' : 'All agree'}
-        tone={controlAccounts.differing > 0 ? (controlAccounts.cutoverApplied ? 'danger' : 'warning') : controlAccounts.checked === 0 ? 'neutral' : 'success'}
-        note={controlAccounts.differing > 0 && !controlAccounts.cutoverApplied ? 'Expected until the opening balances are brought across.' : `${plural(controlAccounts.checked, 'account', 'accounts')} checked against their subsidiary records.`}
+        tone={controlAccounts.differing > 0 ? (controlAccounts.accruing ? 'danger' : 'warning') : controlAccounts.checked === 0 ? 'neutral' : 'success'}
+        note={controlAccounts.differing > 0 && !controlAccounts.accruing ? 'Expected while the new receivables rules are off.' : `${plural(controlAccounts.checked, 'account', 'accounts')} checked against their subsidiary records.`}
       />
       <Card
         label="This month"

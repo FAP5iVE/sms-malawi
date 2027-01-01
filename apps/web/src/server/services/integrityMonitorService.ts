@@ -516,12 +516,12 @@ export const INTEGRITY_RULES: readonly IntegrityRule[] = [
   },
   {
     id: 'INV-09.control_accounts', kind: 'INVARIANT_VIOLATION', severity: 'ERROR', sourceType: 'ACCOUNT',
-    description: 'A control account in the ledger does not equal its sub-ledger (checked once the accrual cutover is applied)',
+    description: 'A control account in the ledger does not equal its sub-ledger (checked while the receivables rules are on)',
     run: async (now) => {
       const { controlAccountReport } = await import('@/server/services/controlAccountService')
       const report = await controlAccountReport(now)
-      // Before the cutover the ledger does not yet carry these balances: a difference is expected there, not a fault.
-      if (!report.cutoverApplied) return []
+      // While receivables post nothing, the ledger does not carry these balances: a difference is expected, not a fault.
+      if (!report.accruing) return []
       return report.ties
         .filter((tie) => tie.status === 'DIFFERS')
         .map((tie) => ({ sourceId: tie.accountCode, detail: { account: tie.accountName, subLedger: tie.subLedger, ledger: tie.ledger, subLedgerTotal: tie.subLedgerTotal, difference: tie.difference } }))

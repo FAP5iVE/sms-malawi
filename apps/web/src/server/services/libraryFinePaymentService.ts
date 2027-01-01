@@ -31,8 +31,6 @@ import { assertDateOpen } from '@/server/services/financialPeriodService'
 import { daysBefore } from '@/lib/businessDay'
 import { BACKDATE_OVERRIDE_ROLES } from '@/server/services/paymentV2Service' // [I-417]
 import { createMappingResolver } from '@/server/services/accountMappingService'
-import { restateReversedReceipt } from '@/server/services/accrualRestatement'
-import { standingCutover } from '@/server/services/cutoverState'
 import { nextNumber } from '@/server/services/invoiceNumberService'
 import { assertChequeAccount, chequeNeedsClearing } from '@/server/lib/chequeClearing' // [P7-01]
 import { add, eq, gt, lte, round2, sub, toNumber, ZERO, money } from '@/lib/money'
@@ -410,19 +408,6 @@ export async function approvePaymentReversal(
       },
     })
     await tx.libraryFinePayment.updateMany({ where: { id: paymentId }, data: { reversalTransactionId: reversal.transactionId } })
-
-    // [P9-04] Once the school is on accrual the fine is owed in the ledger too, also when it was paid before the cutover.
-    if (fine.accruedAt || await standingCutover(tx)) {
-      const receivable = await createMappingResolver(tx).code('AR.FINE')
-      const posted = await restateReversedReceipt(tx, {
-        journalEntryId: original.journalEntryId,
-        legs: [{ accountCode: receivable, amount: payment.amount, description: 'Fine owed again' }],
-        sourceType: 'LIBRARY_FINE', sourceId: fine.id, eventKey: `RESTATE:${payment.id}`,
-        reference: `${payment.paymentNumber}-RESTATE`,
-        party: party(fine), actorUid, now,
-      })
-      if (posted && !fine.accruedAt) await tx.libraryFine.update({ where: { id: fine.id }, data: { accruedAt: now } })
-    }
 
     await auditService.recordFinancial(tx, {
       action: 'library.fine_payment_reversed', entityType: 'LibraryFine', entityId: fine.id, actorUid,

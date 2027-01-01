@@ -40,7 +40,7 @@ export async function controlCentreSummary(now: Date = new Date()): Promise<Cont
     },
     ledger: { trialBalanced: tb.balanced, trialDifference: tb.difference, balanceSheetBalanced: bs.balanced, balanceSheetDifference: bs.difference },
     controlAccounts: {
-      cutoverApplied: controls.cutoverApplied,
+      accruing: controls.accruing,
       checked: controls.ties.filter((t) => t.status !== 'NOT_CHECKED').length,
       differing: controls.ties.filter((t) => t.status === 'DIFFERS').length,
       notChecked: controls.ties.filter((t) => t.status === 'NOT_CHECKED').length,

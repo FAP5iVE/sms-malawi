@@ -139,11 +139,6 @@ interface Movement {
   net: number
   /** Tambala already tied to statement lines (a positive number). */
   matched: number
-  /**
-   * [P9-05] Legacy cash carried into this account (PR-29). The bank showed the money long ago, so lines can be matched
-   * to it but what is left of it is not an item the bank has yet to show.
-   */
-  carried: boolean
 }
 
 interface MovementRow {
@@ -206,7 +201,6 @@ async function loadMovements(
     reversal: row.reversalOfId !== null,
     net: cents(row.net),
     matched: cents(row.matched),
-    carried: row.sourceType === 'HISTORICAL_REPAIR' && row.direction === 'NONE',
   }))
 }
 
@@ -1253,7 +1247,7 @@ export async function reconcilingItems(importId: string): Promise<{
   const account = await loadAccount(prisma, statement.financialAccountId)
   const asAt = dayText(statement.periodEnd)
   const open = (await loadMovements(prisma, account, { through: asAt, matchedThrough: asAt }))
-    .filter((m) => !m.carried && remainingOf(m) !== 0)
+    .filter((m) => remainingOf(m) !== 0)
   const [details, lines] = await Promise.all([
     describeMovements(prisma, open, account.id),
     prisma.statementLine.findMany({
@@ -1325,7 +1319,6 @@ export async function reconciliationSummary(importId: string, db: Db = prisma): 
   let outIn = 0
   let outOut = 0
   for (const movement of movements) {
-    if (movement.carried) continue
     const remaining = remainingOf(movement)
     if (remaining > 0) outIn += remaining
     else outOut -= remaining

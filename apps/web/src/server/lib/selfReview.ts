@@ -61,7 +61,6 @@ export const SOD_RULES = {
   'SoD-09': 'The person who prepared a reconciliation cannot approve it.',
   'SoD-10': 'The person who started a transfer cannot approve it.',
   'SoD-11': 'A period is not closed or reopened by the person who prepared the open work in it.',
-  'SoD-12': 'The person who scanned a historical repair cannot approve it.',
   'SoD-13': 'The person who proposed an account mapping cannot approve it.',
   'SoD-14': 'Nobody approves or processes something they are the beneficiary of.',
   'SoD-15': 'The super user is not exempt from these rules.',

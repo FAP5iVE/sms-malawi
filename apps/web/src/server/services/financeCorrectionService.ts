@@ -75,7 +75,7 @@ async function findBooked(
   const older = await tx.journalEntry.findMany({
     where: { reference, status: 'POSTED', reversalOfId: null }, select: { id: true }, take: 2,
   })
-  if (older.length > 1) throw conflict(`More than one ledger entry has the reference ${reference}. Use historical repair.`)
+  if (older.length > 1) throw conflict(`More than one ledger entry has the reference ${reference}. Correct it with a manual journal.`)
   return older[0] ? { journalEntryId: older[0].id, direction: 'NONE' } : null
 }
 
@@ -108,7 +108,7 @@ async function inspectExpense(tx: Db, expenseId: string) {
   const short = expenseId.slice(-8).toUpperCase()
   const recognition = await findBooked(tx, 'EXPENSE', expenseId, 'RECOGNITION', `EXP-${short}`)
   if (!recognition && gt(expense.amount, ZERO)) {
-    throw conflict('This expense has no ledger entry. It has to go through historical repair first.')
+    throw conflict('This expense has no ledger entry, so there is nothing to reverse. Correct it with a manual journal.')
   }
   const directPayment = await findBooked(tx, 'EXPENSE_PAYMENT', expenseId, 'PAYMENT', `EXP-PAY-${short}`)
   return { expense, recognition, directPayment }

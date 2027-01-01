@@ -28,7 +28,6 @@ import { add, eq, gt, lte, round2, sub, sum, toNumber, ZERO, type MoneyLike } fr
 import { FinancialError, runFinancialTransaction } from '@/server/lib/financialUnitOfWork'
 import * as financialRegister from '@/server/services/financialRegisterService'
 import { createMappingResolver } from '@/server/services/accountMappingService'
-import { restateReversedReceipt } from '@/server/services/accrualRestatement'
 import {
   journalLinesFrom, receivablesCodes, recognitionPlan, type PlanContext,
 } from '@/server/services/invoiceAccrualService'
@@ -82,7 +81,7 @@ export function reversalLinePlan(
     if (a.appliedAmount === null) {
       throw new FinancialError(
         'STATE_CONFLICT', 409,
-        'This payment was recorded before payments were split into fees and credit, so it cannot be reversed here. Ask the administrator to repair it.',
+        'This payment was recorded before payments were split into fees and credit, so it cannot be reversed here. Correct it with a manual journal under Accounting, Corrections.',
       )
     }
     const applied = round2(a.appliedAmount)
@@ -174,7 +173,7 @@ export async function requestPaymentReversal(
     if (!payment.paymentNumber) {
       throw new FinancialError(
         'STATE_CONFLICT', 409,
-        'This payment was recorded before the new payment rules, so it cannot be reversed here. Ask the administrator to repair it.',
+        'This payment was recorded before the new payment rules, so it cannot be reversed here. Correct it with a manual journal under Accounting, Corrections.',
       )
     }
     if (payment.status !== 'RECORDED') {
@@ -326,7 +325,7 @@ export async function approvePaymentReversal(
     if (!original || !original.journalEntryId || original.status !== 'POSTED') {
       throw new FinancialError(
         'STATE_CONFLICT', 409,
-        'This payment has no posted ledger entry to reverse. It needs the administrator’s repair first.',
+        'This payment has no posted ledger entry to reverse. Correct it with a manual journal under Accounting, Corrections.',
       )
     }
     const reversal = await financialRegister.reverseAndPost(tx, {
@@ -347,22 +346,6 @@ export async function approvePaymentReversal(
         ...(payment.financialAccountId ? { financialAccountId: payment.financialAccountId } : {}),
       },
     })
-
-    // [P9-04] A receipt from before accrual went to income: put what is owed again back where it belongs.
-    if (invoice.recognitionStatus === 'POSTED' || invoice.recognitionStatus === 'DEFERRED') {
-      const codes = await createMappingResolver(tx).codes(['AR.STUDENT', 'LIAB.STUDENT_CREDIT'] as const)
-      await restateReversedReceipt(tx, {
-        journalEntryId: original.journalEntryId,
-        legs: [
-          { accountCode: codes['AR.STUDENT'], amount: plan.total, description: 'Fees owed again' },
-          { accountCode: codes['LIAB.STUDENT_CREDIT'], amount: payment.creditAmount, description: 'Credit taken back' },
-        ],
-        sourceType: 'PAYMENT', sourceId: payment.id, eventKey: 'RESTATE',
-        reference: `${payment.paymentNumber ?? payment.id}-RESTATE`,
-        party: { partyType: 'STUDENT', partyId: invoice.studentId },
-        actorUid: approverUid, actorRole: approverRole, now,
-      })
-    }
 
     await tx.paymentReversalRequest.update({
       where: { id: requestId },

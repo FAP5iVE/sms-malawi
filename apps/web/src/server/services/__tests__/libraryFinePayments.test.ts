@@ -11,9 +11,6 @@ import { describe, it, expect, vi, beforeEach } from 'vitest'
 const { tx, prismaMock, settings, flags, recordAndPost, reverseAndPost, recordFinancial, nextNumber, assertDateOpen } = vi.hoisted(() => {
   const tx = {
     libraryFine: { findUnique: vi.fn(), findUniqueOrThrow: vi.fn(), updateMany: vi.fn(), update: vi.fn() },
-    // [P9-04] The accrual cutover (none unless a test sets one) and the lines of the receipt being reversed.
-    repairBatch: { findFirst: vi.fn() },
-    journalLine: { findMany: vi.fn() },
     libraryFinePayment: { create: vi.fn(), findFirst: vi.fn(), findUnique: vi.fn(), findMany: vi.fn(), updateMany: vi.fn() },
     financialAccount: { findUnique: vi.fn() },
     financialTransaction: { findUnique: vi.fn() },
@@ -89,9 +86,6 @@ beforeEach(() => {
   tx.libraryFinePayment.updateMany.mockResolvedValue({ count: 1 })
   tx.financialAccount.findUnique.mockResolvedValue(account())
   tx.staffProfile.findUnique.mockResolvedValue({ id: 'stf-fin' })
-  tx.repairBatch.findFirst.mockResolvedValue(null)
-  // Taken under accrual: the receipt credited the receivable, so reversing it needs nothing more.
-  tx.journalLine.findMany.mockResolvedValue([{ credit: '1500.00', account: { code: '1110' } }])
 })
 
 describe('reference rules', () => {
@@ -388,24 +382,6 @@ describe('reversal — approval', () => {
     }))
     expect(tx.libraryFinePayment.updateMany).toHaveBeenCalledWith({ where: { id: 'pay-1' }, data: { reversalTransactionId: 'ft-rev' } })
     expect(recordFinancial).toHaveBeenCalledWith(tx, expect.objectContaining({ action: 'library.fine_payment_reversed', financialTransactionId: 'ft-rev' }))
-  })
-
-  it('a receipt that went to income before accrual leaves the fine owed again in the ledger (P9-04)', async () => {
-    tx.journalLine.findMany.mockResolvedValue([{ credit: '1500.00', account: { code: '4300' } }])
-    await approvePaymentReversal('pay-1', 'hr-1')
-    const { event, plan } = posted()
-    expect(event).toMatchObject({ type: 'ACCRUAL_TRANSITION', sourceId: 'fine-1', eventKey: 'RESTATE:pay-1', direction: 'NONE' })
-    expect(plan.lines.map((l) => [l.accountCode, l.debit ?? 0, l.credit ?? 0])).toEqual([['1110', 1500, 0], ['4300', 0, 1500]])
-    expect(tx.libraryFine.update).not.toHaveBeenCalled()
-  })
-
-  it('once on accrual, a fine never booked as owed is marked as booked when its old receipt is reversed (P9-04)', async () => {
-    tx.libraryFine.findUnique.mockResolvedValue(fine({ status: 'PAID', amountPaid: '1500.00', accruedAt: null }))
-    tx.journalLine.findMany.mockResolvedValue([{ credit: '1500.00', account: { code: '4300' } }])
-    tx.repairBatch.findFirst.mockResolvedValue({ id: 'b1', batchNumber: 7, cutoverDate: new Date('2027-03-01T00:00:00Z'), appliedAt: new Date() })
-    await approvePaymentReversal('pay-1', 'hr-1')
-    expect(recordAndPost).toHaveBeenCalledTimes(1)
-    expect(tx.libraryFine.update).toHaveBeenCalledWith({ where: { id: 'fine-1' }, data: { accruedAt: expect.any(Date) } })
   })
 
   it('a part-paid fine goes back to PARTIALLY_PAID and keeps the latest remaining payment as its mirror', async () => {

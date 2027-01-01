@@ -100,7 +100,6 @@ export const APPROVAL_SOURCES = [
   'account_transfer', // [P7-01]
   'reconciliation', // [P7-03]
   'cash_count', // [P7-04]
-  'repair_batch', // [P9-02]
   'finance_correction', // [P9-07]
 ] as const
 export type ApprovalSource = (typeof APPROVAL_SOURCES)[number]
@@ -569,22 +568,6 @@ export const APPROVAL_SOURCE_META: Record<ApprovalSource, ApprovalSourceMeta> = 
     blockSelfReview: true,
     href: '/finances?tab=cashbook',
     approveHint: 'Approving posts the difference to Reconciliation Differences, so the books show what was counted in the cash box. The person who counted and the witness cannot approve it.',
-  },
-  // [P9-02] A historical repair batch. Approving does not change the books; Finance applies it afterwards, with a backup taken first.
-  repair_batch: {
-    source: 'repair_batch',
-    module: 'finance',
-    typeLabel: 'Repair batch',
-    approve: { roles: ['high_rank'], financeGate: 'repair.approve' },
-    reject:  { roles: ['high_rank'], financeGate: 'repair.approve' },
-    approveLabel: 'Approve repair',
-    rejectLabel: 'Reject',
-    returnLabel: 'Return',
-    reasonRequired: true,
-    requesterCanCancel: true,
-    blockSelfReview: true,
-    href: '/finances?tab=repair',
-    approveHint: 'Read the items in the Repair console first. Approving lets Finance apply exactly these items. Neither the person who prepared the batch nor the person who ran its scan can approve it.',
   },
   // [P9-07] Reversing an expense or voucher, a manual journal, or reversing one. Approving changes the books at once.
   finance_correction: {

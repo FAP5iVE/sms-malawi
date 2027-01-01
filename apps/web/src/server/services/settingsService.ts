@@ -22,8 +22,6 @@ import type { Prisma } from '@prisma/client'
 import { logger } from '@/lib/logger'
 import * as auditService from '@/server/services/auditService'
 import { assertNotSelfReview } from '@/server/lib/selfReview'
-import { standingCutover } from '@/server/services/cutoverState'
-import { CUTOVER_MODULES } from '@shared/types/finance-repair'
 import type { UserRole } from '@shared/types/roles'
 import {
   SETTING_KEYS,
@@ -823,23 +821,6 @@ export interface FinanceV2Actor {
 }
 
 /**
- * [P9-04] After the accrual cutover the modules that post its balances stay on: the paths from before would raise
- * invoices and take receipts outside accrual, and the books would no longer match their sub-ledgers.
- */
-async function assertNotHeldByCutover(
-  db: Parameters<typeof standingCutover>[0], fm: FinanceV2Module, enabled: boolean,
-): Promise<void> {
-  if (enabled || !(CUTOVER_MODULES as readonly string[]).includes(fm)) return
-  const cutover = await standingCutover(db)
-  if (cutover) {
-    throw rolloutError(
-      `"${fm}" cannot be switched off: the accrual cutover (batch ${cutover.batchNumber}) depends on it.`,
-      409,
-    )
-  }
-}
-
-/**
  * Finance proposes switching a module's flag. One pending proposal per
  * module; a proposal that would not change anything is refused.
  */
@@ -856,7 +837,6 @@ export async function proposeFinanceV2Change(
   if (reason.length > 500) throw rolloutError('The reason must be 500 characters or fewer.', 400)
 
   const flagKey = FINANCE_V2_FLAG_KEYS[fm]
-  await assertNotHeldByCutover(prisma, fm, input.enabled)
   const current = (await getFinanceV2Rollout()).find((r) => r.module === fm)
   if (current && current.enabled === input.enabled) {
     throw rolloutError(
@@ -927,7 +907,6 @@ export async function decideFinanceV2Proposal(
     await saveProposals(tx, rest, actor.uid)
 
     if (input.decision === 'APPROVE') {
-      await assertNotHeldByCutover(tx, fm, pending.enabled)
       await tx.systemSettings.upsert({
         where: { key: flagKey },
         update: { value: pending.enabled, updatedByUid: actor.uid },
