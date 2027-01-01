@@ -13,6 +13,18 @@ export type CaseStatus = (typeof CASE_STATUSES)[number]
 
 export type CaseSource = 'RISK_ALERT' | 'MANUAL'
 
+/** How a closed case ended. Kept after retention clears the written details (D-22). */
+export const CASE_OUTCOME_TYPES = ['RESOLVED', 'IMPROVED', 'NO_CHANGE', 'REFERRED', 'STUDENT_LEFT'] as const
+export type CaseOutcomeType = (typeof CASE_OUTCOME_TYPES)[number]
+
+export const CASE_OUTCOME_TYPE_LABELS: Record<CaseOutcomeType, string> = {
+  RESOLVED:     'Resolved',
+  IMPROVED:     'Improved',
+  NO_CHANGE:    'No change',
+  REFERRED:     'Referred for further help',
+  STUDENT_LEFT: 'Student left the school',
+}
+
 export const CASE_DOMAIN_LABELS: Record<CaseDomain, string> = {
   ACADEMIC:   'Academic',
   ATTENDANCE: 'Attendance',

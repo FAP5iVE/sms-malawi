@@ -442,10 +442,19 @@ No separate reviewer: the owner asked for the author to check the work.
 - "Special need recorded" names the type of need.
 - A report card that is not released carries no validation stamp. A card with no results on it has none either.
 
-### Choices made where the plan was silent (owner may change them)
-- A closed case keeps its outcome text. Exit notes are treated as welfare free text and removed.
-- Unpaid library fines do not hold guardian details; unpaid fee invoices do.
-- Parent portal accounts are not counted by the review; the runbook has a manual check.
+### Readings settled (31 December 2026, the owner asked the author to decide)
+- **Exit notes are removed; the exit reason stays.** The reason is the category the academic record needs; the note is
+  free text.
+- **Unpaid library fines do not hold guardian details.** The published notice says "unless fees remain owing", and
+  holding details for a fine would keep them longer than families were told. D-22's table now says the same.
+- **A card with no results gets no validation stamp**, as for a card that is not released.
+- **Changed: a closed case now records how it ended** (`outcomeType`, a fixed list). D-22 keeps the outcome category
+  and removes free text, but only typed text existed. Retention now clears that text and keeps the type. Migration
+  `20270122000000_sis_case_outcome_type` is additive; a case closed before it has no type.
+- **Changed: retention covers the parent portal's copies.** Guardian profiles, their phone numbers and emails, and the
+  card copy on each link still held what the script had cleared elsewhere. The review now counts them and the script
+  clears them. A parent with a child still in school is kept. Portal accounts are still closed by hand, first
+  (runbook step 1), and the review lists them.
 - An unpublished past-term card takes class, class teacher and next class from the placement history.
 - IC-11 has no separate "Run logins check" button.
 

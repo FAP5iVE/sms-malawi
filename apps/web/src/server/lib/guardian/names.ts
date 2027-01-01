@@ -20,6 +20,7 @@ const TITLES = new Set([
 const PLACEHOLDERS = new Set([
   'na', 'n a', 'none', 'nil', 'null', 'unknown', 'unk', 'tbc', 'tbd', 'xx', 'xxx',
   'guardian', 'parent', 'father', 'mother', 'no name', 'not known', 'not available',
+  'redacted', // what retention writes over a cleared card: never propose a portal profile from it
 ])
 
 export function tokenizeName(raw: unknown): string[] {

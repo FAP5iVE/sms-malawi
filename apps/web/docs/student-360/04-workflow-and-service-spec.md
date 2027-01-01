@@ -151,7 +151,7 @@ Purpose: record what the school did about a student the system flagged or a teac
 | `GET /cases` | Filters: `owner=me\|<uid>`, `status`, `domain`, `studentId`, `overdue`; paginated. Returns only what the viewer may see: welfare-domain cases need `student.viewWelfare`; other cases need `student.viewRiskStatus` or ownership |
 | `GET /cases/:id` | Case with its notes |
 | `POST /cases/:id/notes` | Append-only note |
-| `PATCH /cases/:id` | Owner, due date, status OPEN → IN_PROGRESS → CLOSED. Closing requires `outcome`. A closed case is never reopened; a new case is opened instead |
+| `PATCH /cases/:id` | Owner, due date, status OPEN → IN_PROGRESS → CLOSED. Closing requires `outcomeType` (kept after retention) and `outcome` (written; cleared after retention). A closed case is never reopened; a new case is opened instead |
 
 Permissions: `student.manageCases` (admin, high_rank, academic) to open, update and add notes; welfare-domain cases also need `student.editWelfare` to write. Reads of welfare cases write a LOW audit entry. Overdue is derived at read time (`dueDate` before today and not CLOSED); no job.
 Audit: `case.opened`, `case.closed`, `case.note_added`, registered in `ACTION_SEVERITY` and written with the transaction.

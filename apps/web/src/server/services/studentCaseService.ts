@@ -146,6 +146,7 @@ function toApi(row: CaseRow, name: (uid: string) => string, viewer: CaseViewer, 
     dueDate,
     overdue:        row.status !== 'CLOSED' && dueDate !== null && dueDate < today,
     closedAt:       row.closedAt?.toISOString() ?? null,
+    outcomeType:    row.outcomeType,
     outcome:        row.outcome,
     academicYear:   row.academicYear,
     term:           row.term,
@@ -395,6 +396,7 @@ export async function updateCase(id: string, input: UpdateCaseInput, viewer: Cas
     before['status'] = row.status
     after['status'] = input.status
     if (input.status === 'CLOSED') {
+      data.outcomeType = input.outcomeType ?? null
       data.outcome = input.outcome ?? null
       data.closedAt = new Date()
       data.closedByUid = viewer.uid

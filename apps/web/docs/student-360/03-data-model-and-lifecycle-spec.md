@@ -132,6 +132,7 @@ model StudentCase {
   dueDate      DateTime?
   closedAt     DateTime?
   closedByUid  String?
+  outcomeType  CaseOutcomeType?  // RESOLVED IMPROVED NO_CHANGE REFERRED STUDENT_LEFT
   outcome      String?
   riskSnapshot Json?               // level, score, factors when opened (never welfare)
   academicYear String

@@ -68,7 +68,7 @@ vi.mock('@/lib/prisma', async () => {
           throw new Prisma.PrismaClientKnownRequestError('duplicate', { code: 'P2002', clientVersion: 'test' })
         }
         const row = {
-          status: 'OPEN', outcome: null, closedAt: null, closedByUid: null,
+          status: 'OPEN', outcomeType: null, outcome: null, closedAt: null, closedByUid: null,
           openedAt: new Date(), updatedAt: new Date(Date.now() - 1000), ...data, id: `case-${++ids}`,
         }
         db.cases.push(row)
@@ -149,7 +149,7 @@ describe('opening a case', () => {
       .rejects.toMatchObject({ status: 409, caseId: first.id })
     await expect(cases.openCase('stu-1', input('ACADEMIC'), academic)).resolves.toBeDefined()
 
-    await cases.updateCase(first.id, { status: 'CLOSED', outcome: 'Back in class.' }, academic)
+    await cases.updateCase(first.id, { status: 'CLOSED', outcomeType: 'RESOLVED', outcome: 'Back in class.' }, academic)
     await expect(cases.openCase('stu-1', input('ATTENDANCE'), academic)).resolves.toBeDefined()
   })
 
@@ -262,10 +262,13 @@ describe('notes and closing', () => {
     expect(UpdateCaseSchema.safeParse({ status: 'CLOSED', outcome: '   ' }).success).toBe(false)
     expect(UpdateCaseSchema.safeParse({ status: 'OPEN' }).success).toBe(false)
     expect(UpdateCaseSchema.safeParse({ outcome: 'Done' }).success).toBe(false)
+    // The type is what survives retention, so a closed case must have one.
+    expect(UpdateCaseSchema.safeParse({ status: 'CLOSED', outcome: 'Done' }).success).toBe(false)
+    expect(UpdateCaseSchema.safeParse({ status: 'IN_PROGRESS', outcomeType: 'RESOLVED' }).success).toBe(false)
 
     const { id } = await cases.openCase('stu-1', input('ACADEMIC'), academic)
-    await cases.updateCase(id, { status: 'CLOSED', outcome: 'Marks recovered.' }, academic)
-    expect(db.cases[0]).toMatchObject({ status: 'CLOSED', outcome: 'Marks recovered.', closedByUid: 'uid-academic' })
+    await cases.updateCase(id, { status: 'CLOSED', outcomeType: 'IMPROVED', outcome: 'Marks recovered.' }, academic)
+    expect(db.cases[0]).toMatchObject({ status: 'CLOSED', outcomeType: 'IMPROVED', outcome: 'Marks recovered.', closedByUid: 'uid-academic' })
     await expect(cases.updateCase(id, { status: 'IN_PROGRESS' }, admin)).rejects.toMatchObject({ status: 409 })
     await expect(cases.addNote(id, 'Late note', admin)).rejects.toMatchObject({ status: 409 })
     expect(db.notes).toHaveLength(0)

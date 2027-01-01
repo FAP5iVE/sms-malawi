@@ -10,6 +10,7 @@ import {
   CASE_DOMAINS,
   CASE_NOTE_MAX,
   CASE_OUTCOME_MAX,
+  CASE_OUTCOME_TYPES,
   CASE_STATUSES,
   CASE_TITLE_MAX,
 } from '../constants/studentCases'
@@ -56,12 +57,19 @@ export const UpdateCaseSchema = z
     /** null removes the due date. */
     dueDate:  Day.nullable().optional(),
     status:   z.enum(['IN_PROGRESS', 'CLOSED']).optional(),
+    outcomeType: z.enum(CASE_OUTCOME_TYPES, { errorMap: () => ({ message: 'Choose how the case ended.' }) }).optional(),
     outcome:  z.string().trim().max(CASE_OUTCOME_MAX, `Keep the outcome under ${CASE_OUTCOME_MAX} characters.`).optional(),
   })
   .strict()
   .superRefine((value, ctx) => {
     if (value.ownerUid === undefined && value.dueDate === undefined && value.status === undefined) {
       ctx.addIssue({ code: z.ZodIssueCode.custom, message: 'Nothing to change.' })
+    }
+    if (value.status === 'CLOSED' && !value.outcomeType) {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['outcomeType'], message: 'Choose how the case ended.' })
+    }
+    if (value.status !== 'CLOSED' && value.outcomeType !== undefined) {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['outcomeType'], message: 'An outcome is recorded only when the case is closed.' })
     }
     if (value.status === 'CLOSED' && !value.outcome) {
       ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['outcome'], message: 'Say what the outcome was before closing.' })
