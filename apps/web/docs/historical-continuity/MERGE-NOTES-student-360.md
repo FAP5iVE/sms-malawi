@@ -57,3 +57,9 @@ Merging `feat/student-360` into `main` `f508f01` now conflicts in two files. Bot
 2. `apps/web/docs/security/endpoint-inventory.md`: take either side, then regenerate it with the command above.
 
 A trial merge done this way passes `prisma validate` and `typecheck`, and fails only the 21 unit tests that already fail on `feat/student-360`.
+
+## HC-4 (1 January 2027)
+
+`hc/4-as-at-statement` is already merged into `feat/student-360`. It has no migration.
+
+It edits two finance files that `main` also owns: `server/routes/finances.ts` (the statement route reads `?asAt=`) and `server/services/studentStatementService.ts` (two optional fields and the as-at wording). A trial merge with `main` `5e4cc22` merged both without conflict. The two conflicts listed above for HC-3 remain.
