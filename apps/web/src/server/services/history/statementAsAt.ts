@@ -150,23 +150,30 @@ export async function statementDataAsAt(
   })
   if (!student) throw new FinancialError('NOT_FOUND', 404, 'That student does not exist.')
 
-  const invoices = await prisma.invoice.findMany({
+  const [found, credits] = await Promise.all([prisma.invoice.findMany({
     where: { studentId, OR: [{ academicYear: { lt: academicYear } }, { academicYear, term: { lte: term } }] },
     include: {
       lineItems: { orderBy: { createdAt: 'asc' }, select: { feeName: true, amount: true, createdAt: true } },
       payments: {
         orderBy: { paidAt: 'asc' },
         select: {
-          paidAt: true, paymentNumber: true, receiptNumber: true, method: true, amount: true, status: true, reversedAt: true,
-          creditAmount: true, studentCredits: { select: { originalAmount: true } },
+          id: true, paidAt: true, paymentNumber: true, receiptNumber: true, method: true, amount: true, status: true,
+          reversedAt: true, creditAmount: true,
         },
       },
       creditApplications: { orderBy: { appliedAt: 'asc' }, select: { appliedAt: true, amount: true, reversedAt: true } },
     },
-  })
+  }), prisma.studentCredit.findMany({
+    where: { studentId }, select: { originalAmount: true, paymentId: true, sourcePaymentId: true },
+  })])
+  // An overpayment recorded before the new receivables rules names its payment only in sourcePaymentId.
+  const madeBy = (paymentId: string) => credits.filter((c) => (c.paymentId ?? c.sourcePaymentId) === paymentId)
+  const invoices = found.map((i) => ({
+    ...i, lines: i.lineItems, creditUses: i.creditApplications,
+    payments: i.payments.map((p) => ({ ...p, studentCredits: madeBy(p.id) })),
+  }))
   const view = statementOn(
-    invoices.map((i) => ({ ...i, lines: i.lineItems, creditUses: i.creditApplications })),
-    academicYear, term, endOfSchoolDay(day),
+    invoices, academicYear, term, endOfSchoolDay(day),
     (m) => (PAYMENT_METHOD_LABELS as Record<string, string>)[m] ?? m,
   )
   if (!view) throw new FinancialError('NOT_FOUND', 404, 'That term had not been invoiced for this student by that date.')

@@ -5,7 +5,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 const h = vi.hoisted(() => ({
-  student: vi.fn(), invoices: vi.fn(), classRow: vi.fn(), text: [] as string[],
+  student: vi.fn(), invoices: vi.fn(), classRow: vi.fn(), credits: vi.fn(), text: [] as string[],
   ledgerClass: vi.fn(),
 }))
 
@@ -16,6 +16,7 @@ vi.mock('@/lib/prisma', () => ({
     student: { findUnique: h.student },
     invoice: { findMany: h.invoices },
     class: { findUnique: h.classRow },
+    studentCredit: { findMany: h.credits },
   },
 }))
 vi.mock('@/lib/logger', () => ({ logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() } }))
@@ -43,8 +44,8 @@ const stored = {
   voidedAt: null, totalAmount: 1000, balance: 600,
   lineItems: [{ feeName: 'Tuition', amount: 1000, createdAt: at('2026-09-07') }],
   payments: [{
-    paidAt: at('2026-09-20'), paymentNumber: 'PMT-1', receiptNumber: 'RCT-1', method: 'CASH', amount: 400, status: 'RECORDED',
-    reversedAt: null, creditAmount: 0, studentCredits: [],
+    id: 'p1', paidAt: at('2026-09-20'), paymentNumber: 'PMT-1', receiptNumber: 'RCT-1', method: 'CASH', amount: 400, status: 'RECORDED',
+    reversedAt: null, creditAmount: 0,
   }],
   creditApplications: [],
 }
@@ -59,6 +60,7 @@ beforeEach(() => {
   h.student.mockReset().mockResolvedValue({ firstName: 'Chikondi', lastName: 'Banda', registrationNo: 'MSS/2026/0001' })
   h.invoices.mockReset().mockResolvedValue([stored])
   h.classRow.mockReset().mockResolvedValue({ name: 'Form 2A' })
+  h.credits.mockReset().mockResolvedValue([])
   reader.classForPeriod.mockReset().mockResolvedValue({ classId: 'c1', form: 2 })
 })
 
@@ -72,6 +74,18 @@ describe('statementDataAsAt', () => {
       closing: 1000, broughtForward: 0, asAt: '2026-09-19', classLine: 'Form 2A', credit: 0, refunds: [],
     })
     expect(reader.classForPeriod).toHaveBeenCalledWith('s1', YEAR, 1)
+  })
+
+  // An overpayment recorded the old way names its payment only in sourcePaymentId, and records no creditAmount.
+  it.each([
+    ['sourcePaymentId alone', { paymentId: null, sourcePaymentId: 'p1' }],
+    ['paymentId', { paymentId: 'p1', sourcePaymentId: 'p1' }],
+  ])('takes off only what went to the invoice when the overpayment credit is linked by %s', async (_name, link) => {
+    h.invoices.mockResolvedValue([{ ...stored, status: 'PAID', balance: 0, payments: [{ ...stored.payments[0]!, amount: 1200 }] }])
+    h.credits.mockResolvedValue([{ originalAmount: 200, ...link }])
+    expect((await read('2026-09-19')).closing).toBe(1000)
+    expect((await read('2026-09-20')).closing).toBe(0)
+    expect(h.credits.mock.calls[0]![0].where).toEqual({ studentId: 's1' })
   })
 
   it('takes the class from the placement history when no reader is handed in', async () => {

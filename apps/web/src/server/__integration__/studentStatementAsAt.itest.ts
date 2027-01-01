@@ -8,7 +8,11 @@ import { createTestDb, integrationEnabled, patient, type TestDb } from './harnes
 
 vi.setConfig({ testTimeout: 240_000 })
 
-const holder = vi.hoisted(() => ({ current: null as null | Record<string, unknown> }))
+const holder = vi.hoisted(() => ({
+  current: null as null | Record<string, unknown>,
+  /** The finance modules switched on; the old payment path is reached by switching 'receivables' off. */
+  modules: new Set(['accountsRegistry', 'receivables']),
+}))
 
 vi.mock('@/lib/prisma', () => ({
   prisma: new Proxy({}, {
@@ -28,7 +32,7 @@ vi.mock('@/server/services/algoliaService', () => ({ updateInvoice: vi.fn(), ind
 vi.mock('@/server/services/notificationFeedService', () => ({ pushToFeed: vi.fn() }))
 vi.mock('@/server/services/settingsService', async () => {
   const { SETTING_KEYS } = await import('@shared/types/settings')
-  const on = new Set(['accountsRegistry', 'receivables'])
+  const on = holder.modules
   const values: Record<string, unknown> = {
     [SETTING_KEYS.FINANCE_REVENUE_RECOGNITION_MODE]: 'TERM_START',
     [SETTING_KEYS.CURRENT_ACADEMIC_YEAR]: '2026/2027',
@@ -55,6 +59,7 @@ import { statementData } from '../services/studentStatementService'
 import { generateInvoiceV2 } from '../services/invoiceAccrualService'
 import { addInvoiceLineV2 } from '../services/invoiceAdjustmentService'
 import { recordPaymentV2 } from '../services/paymentV2Service'
+import { recordPayment } from '../services/feeService'
 import { applyCreditManually } from '../services/studentCreditService'
 import {
   approveInvoiceAdjustment, approvePaymentReversal, requestCreditNote, requestInvoiceVoid, requestPaymentReversal,
@@ -69,7 +74,7 @@ const onDay = (ymd: string) => vi.setSystemTime(new Date(`${ymd}T12:00:00+02:00`
 
 describe.skipIf(!integrationEnabled())('as-at statement against the ledger (HC-4.1)', () => {
   let db: TestDb
-  const ids = { student: '', voided: '' }
+  const ids = { student: '', voided: '', oldWay: '' }
   /** What the ledger says each student owed at the end of each of these days. */
   const DAYS = [
     '2026-09-01', '2026-09-09', '2026-09-10', '2026-09-20', '2026-10-01', '2026-10-05', '2026-10-31', '2026-11-02',
@@ -105,6 +110,7 @@ describe.skipIf(!integrationEnabled())('as-at statement against the ledger (HC-4
 
     ids.student = await newStudent(1)
     ids.voided = await newStudent(2)
+    ids.oldWay = await newStudent(3)
     const ledger = await db.prisma.chartOfAccount.create({
       data: { code: '1009', name: 'Fees cash', type: 'ASSET', category: 'Current Assets' } as never,
     })
@@ -126,9 +132,17 @@ describe.skipIf(!integrationEnabled())('as-at statement against the ledger (HC-4
 
     const invoice = await bill(ids.student, 1, [tuition])
     const other = await bill(ids.voided, 1, [tuition])
+    const old = await bill(ids.oldWay, 1, [tuition])
 
     onDay('2026-09-10')
     const first = await pay(invoice.id, 400)
+    // Before the new receivables rules: 200 over, the credit naming its payment only in sourcePaymentId.
+    const oldLine = await db.prisma.invoiceLineItem.findFirstOrThrow({ where: { invoiceId: old.id } })
+    holder.modules.delete('receivables')
+    await recordPayment(
+      { invoiceId: old.id, amount: 1200, method: 'CASH', confirmOverpayment: true, allocations: [{ lineItemId: oldLine.id, amount: 1200 }] } as never,
+      FINANCE.uid, FINANCE.role)
+    holder.modules.add('receivables')
 
     onDay('2026-09-20')
     await addInvoiceLineV2({ invoiceId: invoice.id, feeStructureId: transport }, FINANCE.uid, FINANCE.role)
@@ -193,6 +207,13 @@ describe.skipIf(!integrationEnabled())('as-at statement against the ledger (HC-4
       expect(asAt.closing).toBe(now.closing)
       expect(asAt.broughtForward).toBe(now.broughtForward)
     }
+  })
+
+  it('takes off only what went to the invoice when an overpayment was recorded the old way', async () => {
+    const credit = await db.prisma.studentCredit.findFirstOrThrow({ where: { studentId: ids.oldWay } })
+    expect(credit.paymentId).toBeNull()
+    expect((await statementDataAsAt(ids.oldWay, YEAR, 1, '2026-09-09')).closing).toBe(1000)
+    expect((await statementDataAsAt(ids.oldWay, YEAR, 1, '2026-09-10')).closing).toBe(0)
   })
 
   it('has nothing for a term before it was billed', async () => {
