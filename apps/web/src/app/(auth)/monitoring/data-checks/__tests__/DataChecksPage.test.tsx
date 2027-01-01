@@ -6,10 +6,8 @@ import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { render, screen, fireEvent } from '@testing-library/react'
 
 const report = vi.fn()
-const reconcile = { mutate: vi.fn(), isPending: false, data: undefined as { opened: number } | undefined }
 vi.mock('@/hooks/useStudents', () => ({
   useStudentIntegrityReport: () => report(),
-  useReconcilePlacements:    () => reconcile,
 }))
 vi.mock('@/components/shared/RoleGuard', () => ({ RoleGuard: ({ children }: { children: React.ReactNode }) => children }))
 
@@ -34,18 +32,6 @@ const data = {
 describe('Data checks page', () => {
   beforeEach(() => {
     report.mockReset()
-    reconcile.mutate.mockReset()
-    reconcile.data = undefined
-  })
-
-  it('opens the missing placements on request and says how many', () => {
-    report.mockReturnValue({ data, isLoading: false, isError: false, isFetching: false, refetch: vi.fn() })
-    const { rerender } = render(<DataChecksPage />)
-    fireEvent.click(screen.getByRole('button', { name: 'Fix missing placements' }))
-    expect(reconcile.mutate).toHaveBeenCalled()
-    reconcile.data = { opened: 3 }
-    rerender(<DataChecksPage />)
-    expect(screen.getByText('Opened 3 missing placements.')).toBeTruthy()
   })
 
   it('shows each check with its count and a status word', () => {

@@ -86,7 +86,7 @@ async function leavers() {
     id: s.id,
     status: s.status,
     hasLogin: s.firebaseUid !== null,
-    // A graduate with no placement row (graduated before the class history existed) is dated by the year outcome.
+    // A graduate with no class has no placement row to close, and is dated by the year outcome.
     leftOn: s.status === 'ARCHIVED' ? s.exitDate : (s.enrollments[0]?.endDate ?? s.yearOutcomes[0]?.createdAt ?? null),
   }))
 }

@@ -106,7 +106,7 @@ const studentData = (overrides: Record<string, unknown> = {}) => {
   }
 }
 
-/** A student with the placement row that reconcile or admission would have written. */
+/** A student with the placement row that admission would have written. */
 async function placedStudent(classId: string, overrides: Record<string, unknown> = {}, since = '2026-09-07') {
   const student = await db.prisma.student.create({ data: studentData({ classId, ...overrides }) as never })
   const cls = await db.prisma.class.findUniqueOrThrow({ where: { id: classId } })
@@ -167,26 +167,6 @@ describe.skipIf(!integrationEnabled())('Student 360 SIS-2: placement and lifecyc
     }
   })
 
-  // ── Reconcile (AT-12, parity 6A-23) ─────────────────────
-  it('reconcile opens the missing rows once, and only an admin can run it', async () => {
-    const cls = await newClass('Form 1A', 1)
-    const active = await db.prisma.student.create({ data: studentData({ classId: cls.id }) as never })
-    await db.prisma.student.create({ data: studentData({ classId: cls.id, status: 'ARCHIVED' }) as never })
-    await db.prisma.student.create({ data: studentData() as never })
-    const missing = async () => (await runIntegrityReport()).checks.find((c) => c.code === 'IC-03')!.count
-    expect(await missing()).toBe(1)
-
-    expect((await call('high_rank', '/students/integrity-report/reconcile', { method: 'POST' })).status).toBe(403)
-    const first = await call('admin', '/students/integrity-report/reconcile', { method: 'POST' })
-    expect(first).toEqual({ status: 200, body: { opened: 1 } })
-    const second = await call('admin', '/students/integrity-report/reconcile', { method: 'POST' })
-    expect(second.body).toEqual({ opened: 0 })
-
-    expect(await missing()).toBe(0)
-    expect(await db.prisma.studentEnrollment.count()).toBe(1)
-    expect((await ledger(active.id))[0]).toMatchObject({ classId: cls.id, startReason: 'ADMISSION', endDate: null })
-  })
-
   // ── Class change through the edit route (parity 6A-1, AT-15) ──
   it('a class change closes one row and opens the next; a new form needs a reviewer and a reason', async () => {
     const a = await newClass('Form 1A', 1)
@@ -222,13 +202,13 @@ describe.skipIf(!integrationEnabled())('Student 360 SIS-2: placement and lifecyc
     expect((await row(s.id)).status).toBe('ACTIVE')
   })
 
-  it('a student without a placement row cannot be moved until reconcile has run', async () => {
+  it('a student with a class but no placement row cannot be moved', async () => {
     const a = await newClass('Form 1A', 1)
     const b = await newClass('Form 1B', 1)
     const s = await db.prisma.student.create({ data: studentData({ classId: a.id }) as never })
     const res = await call('admin', `/students/${s.id}`, { method: 'PATCH', body: { classId: b.id } })
     expect(res.status).toBe(409)
-    expect(res.body.error).toContain('Fix missing placements')
+    expect(res.body.error).toContain('no placement record')
     expect((await row(s.id)).classId).toBe(a.id)
   })
 

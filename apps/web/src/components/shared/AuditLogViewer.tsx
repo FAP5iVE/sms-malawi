@@ -256,7 +256,6 @@ const ACTION_LABELS: Record<string, string> = {
   'student.status_changed':        'Status changed',
   'student.auth_sync_failed':      'Student login not updated',
   'student.auth_synced':           'Student login updated',
-  'student.placements_reconciled': 'Class history repaired',
   'case.opened':                   'Case opened',
   'case.updated':                  'Case updated',
   'case.closed':                   'Case closed',

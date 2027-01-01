@@ -105,9 +105,7 @@ const admission = wholeRecord('admission', async ({ db, studentId }) => {
       id: `applications:${a.id}:applied`, at: a.createdAt, chapter: 'admission', type: 'applied',
       title: `Applied for Form ${a.applyingForForm}`,
     })
-    // Admissions recorded before INT-8 wrote their own date over the approval's: that date is not told as an approval.
-    const overwritten = !!a.reviewedAt && !!student && Math.abs(a.reviewedAt.getTime() - student.createdAt.getTime()) < 60_000
-    if (a.reviewedAt && !overwritten && a.status !== 'PENDING' && a.status !== 'DENIED') {
+    if (a.reviewedAt && a.status !== 'PENDING' && a.status !== 'DENIED') {
       events.push({
         id: `applications:${a.id}:approved`, at: a.reviewedAt, chapter: 'admission', type: 'approved',
         title: 'Application approved', actorUid: a.reviewedByUid,

@@ -10,7 +10,7 @@ A student should have **one continuous story** in the system: applied → admitt
 ## Reading order
 1. `01-verification-and-decisions.md` — what the code really does, corrections to the audit (C-xx), findings the audit missed (X-xx), debates and decisions (D-xx), open questions (OQ-xx), re-verification checklist (V-xx).
 2. `02-audit-coverage-matrix.md` — every audit point → verified? → included / modified / deferred / dropped, with the task.
-3. `03-data-model-and-lifecycle-spec.md` — new tables, constraints, the status matrix, reconcile (no backfill), invariants.
+3. `03-data-model-and-lifecycle-spec.md` — new tables, constraints, the status matrix, no backfill, invariants.
 4. `04-workflow-and-service-spec.md` — services, transactions, conversion, promotion, publication, timeline, 360 sections, API catalogue.
 5. `05-permissions-and-ui-spec.md` — masking, role visibility, screens and dialogs, parity matrix.
 6. `06-roadmap-migration-and-testing.md` — phases SIS-0…SIS-7, migrations, integrity checks, tests, risks, definition of done.

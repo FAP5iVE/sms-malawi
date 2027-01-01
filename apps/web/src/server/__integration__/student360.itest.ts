@@ -265,18 +265,6 @@ describe.skipIf(!integrationEnabled)('Student 360 story and sections over a real
     expect(refused.body.events).toEqual([])
   })
 
-  it('tells no approval date where an older admission wrote its own over it', async () => {
-    const application = await db.prisma.application.findFirstOrThrow({ where: { convertedStudentId: id } })
-    await db.prisma.application.update({ where: { id: application.id }, data: { reviewedAt: at('2025-09-01') } })
-    try {
-      const titles = ((await story('admin')).body.events as Body[]).map((e) => e.title)
-      expect(titles).toContain('Admitted')
-      expect(titles).not.toContain('Application approved')
-    } finally {
-      await db.prisma.application.update({ where: { id: application.id }, data: { reviewedAt: application.reviewedAt } })
-    }
-  })
-
   it('refuses a cursor that is not a date, and an unknown student', async () => {
     expect((await story('admin', 'before=yesterday')).status).toBe(400)
     expect((await get('admin', '/students/nobody/timeline')).status).toBe(404)

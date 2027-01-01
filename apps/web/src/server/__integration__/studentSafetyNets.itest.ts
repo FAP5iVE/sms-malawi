@@ -71,7 +71,6 @@ import { runIntegrityReport } from '../services/studentIntegrityService'
 const YEAR = '2026/2027'
 const NEXT = '2027/2028'
 const ACTOR = 'uid-admin'
-const ADMIN = { uid: ACTOR, role: 'admin' as const }
 
 let db: TestDb
 let seq = 0
@@ -97,6 +96,10 @@ const newClass = (name: string, form: number, academicYear = YEAR, extra: Record
 
 const newStudent = (overrides: Record<string, unknown> = {}) =>
   db.prisma.student.create({ data: studentData(overrides) as never })
+
+/** The open placement row admission writes. */
+const place = (studentId: string, classId: string) =>
+  db.prisma.$transaction((tx) => enrollmentService.openPlacement(tx, { studentId, classId, reason: 'ADMISSION', actorUid: ACTOR }))
 
 function applicationData(overrides: Record<string, unknown> = {}) {
   seq += 1
@@ -155,11 +158,11 @@ describe.skipIf(!integrationEnabled())('Student 360 safety nets (SIS-0)', () => 
 
     it('is clear on an empty database and on well-formed records', async () => {
       const form1 = await newClass('Form 1A', 1)
-      await newStudent({
+      const placed = await newStudent({
         classId: form1.id,
         guardians: { create: { fullName: 'G', relation: 'Parent', phone: '0990000000', isPrimary: true } },
       })
-      await enrollmentService.reconcile(ADMIN)
+      await place(placed.id, form1.id)
       const report = await runIntegrityReport()
       expect(report.academicYear).toBe(YEAR)
       expect(report.checks.map((c) => c.code)).toEqual(
@@ -261,7 +264,7 @@ describe.skipIf(!integrationEnabled())('Student 360 safety nets (SIS-0)', () => 
     it('graduation records a GRADUATED year outcome', async () => {
       const form4 = await newClass('Form 4A', 4)
       const s = await newStudent({ classId: form4.id })
-      await enrollmentService.reconcile(ADMIN)
+      await place(s.id, form4.id)
       await studentService.changeStatus(s.id, 'GRADUATED', ACTOR, 'admin')
       const outcomes = await db.prisma.studentYearOutcome.findMany({ where: { studentId: s.id } })
       expect(outcomes.map((o) => [o.academicYear, o.outcome])).toEqual([[YEAR, 'GRADUATED']])

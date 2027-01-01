@@ -156,7 +156,7 @@ unmerged branch, `finance-hardening/p8-reporting-close-control`, held session lo
 |---|---|
 | 2.1, 2.1b | `student_enrollments` with one open row per student and date/reason CHECKs; one primary guardian per student. A second writer of a primary guardian gets a 409. |
 | 2.2 | `enrollmentService`. A missing open row is an error, never repaired on the side. |
-| 2.3 | `reconcile` (admin), "Fix missing placements" on Data checks, IC-03/04/05. |
+| 2.3 | IC-03/04/05 on Data checks. |
 | 2.4 | `lifecycleService`: status, ledger, graduation outcome and audit in one transaction. |
 | 2.5 | Class and status writes funnelled; the edit route refuses a status change; `softDelete` delegates. |
 | 2.6 | `studentLifecycle.itest.ts`, including concurrency and injected failure. |
@@ -208,8 +208,6 @@ author re-read the services and every student write path, which found the promot
 ### Before and after release
 1. Apply the migrations and run the integration suite once on a Neon branch.
 2. Check for two primary guardians first (query in the guardian migration's header); the migration fails if any exist.
-3. After deploying, an admin must press **Fix missing placements** once. Until then, class moves, status changes
-   and promotion commit refuse students who have no placement row.
 
 ## SIS-3: Admissions (2026-12-26)
 
@@ -482,7 +480,6 @@ details and keeps each type.
 - The privacy notice still says "[School's full legal name]".
 - `main` moved to `f508f01` (finance P9-06) and was not merged in. Merging it conflicts in `prisma/schema.prisma` and
   the endpoint inventory; the steps are in `../historical-continuity/MERGE-NOTES-student-360.md`.
-- Before release: press "Fix missing placements"; press Release End-of-Term for terms released before versions.
 
 ### After merging HC-3 (`faf2537`)
 HC-3 was pushed to the branch while this was being finished. It was merged in and everything was run again: typecheck

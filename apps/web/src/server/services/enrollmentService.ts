@@ -8,7 +8,7 @@
  *   caller's transaction, so a class, a status and the ledger can never change separately.
  *
  *   Strict: nothing here repairs a missing row on the side. A student who should have an open placement and has
- *   none is an error, fixed once by reconcile() from the Data checks page.
+ *   none is an error: the write is refused, and IC-03 on the Data checks page lists the student.
  */
 import 'server-only'
 
@@ -17,7 +17,7 @@ import { prisma } from '@/lib/prisma'
 import * as auditService from '@/server/services/auditService'
 import * as settingsService from '@/server/services/settingsService'
 import { ACADEMIC_TERMS, parseAcademicYear } from '@shared/constants/malawi'
-import { schoolDayOf, todayInSchool } from '@shared/utils/assignment'
+import { todayInSchool } from '@shared/utils/assignment'
 import { SETTING_KEYS } from '@shared/types/settings'
 import type { UserRole } from '@shared/types/roles'
 import type { ApiStudentPlacement } from '@shared/types/api'
@@ -40,7 +40,7 @@ const conflict = (message: string) => Object.assign(new Error(message), { status
 export const RECORD_CHANGED = 'This record changed while you were working. Reload and try again.'
 
 export const missingPlacement = () =>
-  conflict('This student has no placement record. Run "Fix missing placements" on the Data checks page, then try again.')
+  conflict('This student has a class but no placement record, so this cannot be done. Tell your system administrator.')
 
 /** Who may place a student in a different form, with a reason. */
 const MAY_OVERRIDE_FORM: readonly UserRole[] = ['admin', 'high_rank']
@@ -248,8 +248,8 @@ export async function assertOpenPlacements(studentIds: string[]): Promise<void> 
   const missing = studentIds.length - open
   if (missing > 0) {
     throw conflict(
-      `${missing} ${missing === 1 ? 'student has' : 'students have'} no placement record. ` +
-      'Run "Fix missing placements" on the Data checks page, then commit again.',
+      `${missing} ${missing === 1 ? 'student has' : 'students have'} no placement record, so the promotion cannot ` +
+      'be committed. Tell your system administrator.',
     )
   }
 }
@@ -414,7 +414,7 @@ export async function currentPlacement(studentId: string): Promise<ApiStudentPla
 }
 
 // ─────────────────────────────────────────────────────────
-//  RECONCILE (SIS-2.3)
+//  MISSING PLACEMENTS (IC-03)
 // ─────────────────────────────────────────────────────────
 
 /** Students who should have an open placement and have none (IC-03). */
@@ -422,41 +422,4 @@ export const missingPlacementWhere: Prisma.StudentWhereInput = {
   status:      { in: ['ACTIVE', 'AWAITING_MANEB_RESULTS'] },
   classId:     { not: null },
   enrollments: { none: { endDate: null } },
-}
-
-/**
- * Opens a row for every student who has a class and no open placement, dated from the day the record was made.
- * Safe to run again: a second run finds nothing.
- */
-export async function reconcile(actor: Actor): Promise<{ opened: number }> {
-  const students = await prisma.student.findMany({
-    where:  missingPlacementWhere,
-    select: { id: true, createdAt: true, class: { select: { id: true, form: true, academicYear: true } } },
-  })
-  const data = students.flatMap((s) =>
-    s.class
-      ? [{
-          studentId:    s.id,
-          classId:      s.class.id,
-          academicYear: s.class.academicYear,
-          form:         s.class.form,
-          startDate:    dateOnly(schoolDayOf(s.createdAt)),
-          startReason:  'ADMISSION' as const,
-          createdByUid: actor.uid,
-        }]
-      : [],
-  )
-  if (data.length === 0) return { opened: 0 }
-
-  // skipDuplicates: someone else opening the same row in the meantime is not an error.
-  const { count } = await prisma.studentEnrollment.createMany({ data, skipDuplicates: true })
-  await auditService.log({
-    action:     'student.placements_reconciled',
-    entityType: 'StudentEnrollment',
-    entityId:   'reconcile',
-    actorUid:   actor.uid,
-    actorRole:  actor.role,
-    metadata:   { context: { opened: count } },
-  })
-  return { opened: count }
 }

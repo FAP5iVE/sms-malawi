@@ -92,7 +92,7 @@ Attendance 409: "The class list changed. Reload to continue." and a roster refet
 - Welfare-domain cases appear only to `viewWelfare` holders and never print.
 
 ### 4.9 Data checks (new page under the existing monitoring area; SIS-0.1)
-Table of integrity checks (code, description, severity, count), expandable sample ids linking to profiles. Buttons: **Run logins check** (IC-11, on demand) and **Fix missing placements** (`reconcile`). Admin only.
+Table of integrity checks (code, description, severity, count), expandable sample ids linking to profiles. Button: **Run logins check** (IC-11, on demand). Admin only.
 
 ### 4.10 Retention review (same area; SIS-7.1)
 Table per rule from D-22: records past their period, counts, sample ids. Read-only until the anonymise action exists. Admin only.
@@ -135,7 +135,7 @@ Rule (D-23): a task is done only when its rows below are real. Status: **E** exi
 | 20 | `GET /students/:id/360/{academics,accounts,care}` | Academics, Accounts, Care tabs | N | 6.2–6.5 |
 | 21 | Cases endpoints | Open-case dialog, Cases card, case drawer, `/cases` page | N | 5.2, 5.3 |
 | 22 | Open-case state read by risk | Risk badge, at-risk list label | C | 5.4 |
-| 23 | Integrity report, `reconcile`, logins check | Data checks page | N | 0.1, 2.3 |
+| 23 | Integrity report, logins check | Data checks page | N | 0.1, 2.3 |
 | 24 | Retention report | Retention review page | N | 7.1 |
 | 25 | Audit entries (`student.welfare_viewed`, `case.*`, `student.class_changed`, `student.auth_sync_failed`) | Existing `AuditLogViewer` (labels registered) | C | 5.2, 6.6 |
 | 26 | Guardian one-primary index | `GuardiansCard` maps the error to a clear message | C | 2.1b |
@@ -161,7 +161,7 @@ Rule (D-23): a task is done only when its rows below are real. Status: **E** exi
 | 15 | Open-case dialog, case drawer, note composer, close dialog | Case endpoints (§11 of Part 4) |
 | 16 | `/cases` page filters | `GET /cases` query parameters |
 | 17 | "Case open" label on risk badge | Open-case read in the risk assessment |
-| 18 | Data checks page and its two buttons | Integrity report, logins check, `reconcile` |
+| 18 | Data checks page and its button | Integrity report, logins check |
 | 19 | Retention review page | `GET /students/retention-report` |
 | 20 | "Results not published yet" state | `isTermPublished` result in the results responses |
 | 21 | Removal of the edit-form status select | none (removal); status now only via row 8 |
