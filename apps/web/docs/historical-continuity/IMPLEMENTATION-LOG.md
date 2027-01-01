@@ -597,7 +597,7 @@ Self-review only.
 
 - Unit: 4735 pass, 21 fail. The same 21 fail on the untouched branch.
 - `typecheck` clean; `lint` 2 errors and 4 warnings, unchanged. `hills:contrast` passes. `hills:test` and `hills:ratchets` fail as on the untouched branch. `hills:inventory:check` fails as before, with one more line for `StatementAsAt.tsx`.
-- `next build` passed before the R92 fix.
+- `next build` passes.
 - Local Postgres 16 with a stand-in Prisma client (the engine download is blocked here): `studentStatementAsAt.itest.ts` passes 5 tests; the statement owes what ledger account 1100 owed on ten days. It also passed 4 tests on a trial merge with `main` `5e4cc22`, before R92.
 - All integration tests on the same setup, before R92: 336 pass, 26 fail, 112 skipped. The untouched branch: 333, 25, 112. The one extra failure (`accountTransfers`, two transfers started at once) also fails on the untouched branch when run alone.
 - Not run: the screens inside the running app, the Neon adapter, Prisma's own query engine.
@@ -605,4 +605,6 @@ Self-review only.
 
 **After the merge with `0e76c6e`**
 
+- Unit: 4736 pass, the same 21 fail; `typecheck` clean; `lint` and `hills` unchanged; `next build` passes.
+- `studentStatementAsAt`, `studentStory` and `historyDataChecks` integration tests: 19 pass.
 - The picker the entry above skips for INT-4 is built here, so INT-1 to INT-8 have nothing left.
