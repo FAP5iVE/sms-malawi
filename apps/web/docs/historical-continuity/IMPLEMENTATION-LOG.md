@@ -557,3 +557,54 @@ Skipped, waiting for HC-4: the as-at date picker in the Accounts statement block
 Checks: typecheck and lint of the changed tests clean; unit 4,691 pass with the same 21 failures as before; on a local
 Postgres stand-in, the same 26 finance and library failures as before. Nothing was run on Neon or in a browser.
 Self-review only.
+
+
+## 2027-01-01: HC-4.1, the as-at statement
+
+**Built**
+
+- `services/history/statementAsAt.ts`: a term statement as it stood at the end of a chosen day, rebuilt from the dated rows (fee lines, payments and reversals, credit used, cancellations) and drawn by the same row builder as today's statement.
+- `GET /finances/statements/:studentId?asAt=YYYY-MM-DD`. Without `asAt` the route answers as before.
+- The PDF names the day and, when it is known, the class of that term.
+- A date picker in the Fees block of the student's Accounts tab. This was the last open part of INT-4.
+- No migration, no new permission, nothing is written.
+
+**Rulings**
+
+| # | Ruling | Why | Cost if wrong |
+|---|---|---|---|
+| R81 | Figures come from the dated finance rows, not `FinancialTransaction` rows as spec 03 §11 words it | Records made before the register have no register row. Checked against the journal instead | A balance change with a register row but no dated finance row would be missed |
+| R82 | What the dated rows do not explain (a discount at billing, old credit, an invoice with no fee lines) applies from the day the invoice was raised | Nothing says when it happened | A later correction with no date also shows on earlier days |
+| R83 | The part of a payment that came off the invoice is the amount less the larger of `creditAmount` and the credit the payment created | Old payments record no `creditAmount` | Earlier days would overstate by the overpaid part |
+| R84 | `buildStatementRows` is unchanged; the as-at logic is in a new HC file | One builder for both statements | None seen |
+| R85 | The class is printed, not the enrolment status | The placement port does not answer status | The status is missing until the port gives it |
+| R86 | Unused credit and refunds are left off an as-at statement | Only today's values are stored | A family sees them only on the current statement |
+| R87 | Small edits to `studentStatementService.ts` and `finances.ts`, although Part 5 says no finance file in the diff | Spec 03 §11 needs the route parameter and the wording | A merge conflict with `main` |
+| R88 | The picker is on the staff Accounts tab only, not the student portal's statement page | Part 7 places it there | A family asks the bursar |
+| R89 | The picker shows with `balance.view` and the new receivables rules, not `student.viewFeeStatus` as Part 6 row A20 says | Same access as the statement route | A role with `viewFeeStatus` alone sees no picker |
+| R90 | No `HC-SEAM` marker on `AccountsTab.tsx` or `finances.ts` | No seam is named for them | A rewrite could drop the mount; `SectionTabs.test.tsx` would fail |
+| R91 | The class comes from `placementReader` (INT-5) | `feat/student-360` gained it during this work | None |
+| R92 | A credit belongs to a payment by `paymentId`, else by `sourcePaymentId` | The old payment path fills only `sourcePaymentId`; found in self-review, where earlier days overstated by the overpaid part | None |
+
+**Deferred**
+
+- On both statements, a fee or credit note added after billing is dated at the billing day (older behaviour).
+- A late-penalty line added later by the penalty repair understates the days between the penalty and the repair.
+- The printed name is the student's current name.
+- A cancelled invoice with no cancellation date is treated as always cancelled.
+
+**Verification (with `feat/student-360` `6b6747f`)**
+
+- Unit: 4735 pass, 21 fail. The same 21 fail on the untouched branch.
+- `typecheck` clean; `lint` 2 errors and 4 warnings, unchanged. `hills:contrast` passes. `hills:test` and `hills:ratchets` fail as on the untouched branch. `hills:inventory:check` fails as before, with one more line for `StatementAsAt.tsx`.
+- `next build` passes.
+- Local Postgres 16 with a stand-in Prisma client (the engine download is blocked here): `studentStatementAsAt.itest.ts` passes 5 tests; the statement owes what ledger account 1100 owed on ten days. It also passed 4 tests on a trial merge with `main` `5e4cc22`, before R92.
+- All integration tests on the same setup, before R92: 336 pass, 26 fail, 112 skipped. The untouched branch: 333, 25, 112. The one extra failure (`accountTransfers`, two transfers started at once) also fails on the untouched branch when run alone.
+- Not run: the screens inside the running app, the Neon adapter, Prisma's own query engine.
+- Review was a self-review.
+
+**After the merge with `0e76c6e`**
+
+- Unit: 4736 pass, the same 21 fail; `typecheck` clean; `lint` and `hills` unchanged; `next build` passes.
+- `studentStatementAsAt`, `studentStory` and `historyDataChecks` integration tests: 19 pass.
+- The picker the entry above skips for INT-4 is built here, so INT-1 to INT-8 have nothing left.

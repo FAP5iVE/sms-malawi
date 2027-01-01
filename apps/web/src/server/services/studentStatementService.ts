@@ -140,6 +140,10 @@ export interface StatementData {
   closing: number
   credit: number
   refunds: Array<{ refundNumber: string; amount: number; status: string; date: Date }>
+  /** [HC-4.1] "YYYY-MM-DD" when the figures are those of an earlier day; absent on the statement as it is now. */
+  asAt?: string
+  /** [HC-4.1] The class of that term, on an as-at statement when it is known. */
+  classLine?: string | null
 }
 
 const REFUND_WORD: Record<string, string> = {
@@ -221,13 +225,15 @@ function tableHead(doc: Doc, y: number): number {
 export function buildStatementPdf(b: PdfBranding, d: StatementData): Buffer {
   const doc = createPdfDoc()
   const tz = b.timezone
+  const asAtText = d.asAt ? fmtDate(`${d.asAt}T12:00:00Z`, 'short', tz) : '' // [HC-4.1]
   let y = drawLetterhead(doc, b, { x: M_X, y: 14, w: CW })
-  y = drawDocumentTitle(doc, PAGE_W / 2, y + 7, 'Statement of Account', `${d.academicYear} · Term ${d.term}`) + 3
+  y = drawDocumentTitle(doc, PAGE_W / 2, y + 7, 'Statement of Account', `${d.academicYear} · Term ${d.term}${asAtText ? ` · As at ${asAtText}` : ''}`) + 3
 
   setFace(doc, 'bodyBold', 9.6, C.ink)
   put(doc, d.studentName, M_X, y + 4)
   setFace(doc, 'body', 8, C.muted)
-  put(doc, `Reg. no. ${d.registrationNo}  ·  Invoice ${d.invoiceNumber}  ·  Due ${fmtDate(d.dueDate, 'short', tz)}`, M_X, y + 9)
+  const classText = d.classLine ? `  ·  Class: ${d.classLine}` : '' // [HC-4.1]
+  put(doc, `Reg. no. ${d.registrationNo}${classText}  ·  Invoice ${d.invoiceNumber}  ·  Due ${fmtDate(d.dueDate, 'short', tz)}`, M_X, y + 9)
   y += 13
 
   y = tableHead(doc, y)
@@ -257,12 +263,12 @@ export function buildStatementPdf(b: PdfBranding, d: StatementData): Buffer {
 
   if (y + 40 > PAGE_BOTTOM) { doc.addPage(); y = 18 }
   y += 6
-  sectionLabel(doc, 'Amount owing', M_X, y + 3, d.closing > 0 ? C.danger : C.teal)
+  sectionLabel(doc, asAtText ? `Amount owing on ${asAtText}` : 'Amount owing', M_X, y + 3, d.closing > 0 ? C.danger : C.teal)
   setFace(doc, 'headingBold', 22, d.closing > 0 ? C.danger : C.teal)
   put(doc, d.closing > 0 ? money(d.closing) : 'Nothing owing', M_X, y + 13)
   if (d.closing < 0) {
     setFace(doc, 'body', 7.6, C.muted)
-    put(doc, `The school owes this family ${money(-d.closing)}.`, M_X, y + 18)
+    put(doc, `The school ${asAtText ? 'owed' : 'owes'} this family ${money(-d.closing)}.`, M_X, y + 18)
   }
   y += 22
 

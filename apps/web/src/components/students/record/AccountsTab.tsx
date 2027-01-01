@@ -8,6 +8,7 @@
  */
 'use client'
 
+import { StatementAsAt } from '@/components/history/StatementAsAt' // [HC-4.1]
 import { AwardAndCreditLinks, ModuleLink } from '@/components/students/ClearanceItems'
 import { placementDay } from '@/components/students/ClassHistoryCard'
 import { FactList } from '@/components/students/FactList'
@@ -19,7 +20,7 @@ import type { ApiStudent360Accounts } from '@shared/types/api'
 
 const money = (text: string) => formatMWK(Number(text))
 
-function Fees({ fees }: { fees: NonNullable<ApiStudent360Accounts['fees']> }) {
+function Fees({ studentId, fees }: { studentId: string; fees: NonNullable<ApiStudent360Accounts['fees']> }) {
   const { can } = usePermissions()
   return (
     <>
@@ -32,6 +33,7 @@ function Fees({ fees }: { fees: NonNullable<ApiStudent360Accounts['fees']> }) {
             ['Owed by sponsors', money(fees.sponsorBalances)],
           ]}
         />
+        <StatementAsAt studentId={studentId} />
       </section>
 
       <section>
@@ -112,7 +114,7 @@ export function AccountsTab({ studentId }: { studentId: string }) {
 
   return (
     <div className="space-y-6 [&>*+*]:border-t [&>*+*]:border-base [&>*+*]:pt-6">
-      {data.fees && <Fees fees={data.fees} />}
+      {data.fees && <Fees studentId={studentId} fees={data.fees} />}
       {data.library && <LibraryBlock library={data.library} />}
       {!data.fees && !data.library && <p className="text-sm text-muted">Nothing here that you can see.</p>}
     </div>

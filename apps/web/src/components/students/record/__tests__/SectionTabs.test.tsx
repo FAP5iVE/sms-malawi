@@ -20,6 +20,7 @@ vi.mock('@/hooks/usePermissions', () => ({
 vi.mock('@/hooks/useViewingPeriod', () => ({ useEffectiveViewingPeriod: () => ({ academicYear: '2025/2026', term: 1 }) }))
 vi.mock('@/store/authStore', () => ({ useAuthStore: (select: (s: unknown) => unknown) => select({ role: 'finance' }) }))
 vi.mock('@/components/students/ClassHistoryCard', () => ({ ClassHistoryCard: () => null, placementDay: (d: string) => d }))
+vi.mock('@/components/history/StatementAsAt', () => ({ StatementAsAt: ({ studentId }: { studentId: string }) => <p>as-at statement for {studentId}</p> }))
 vi.mock('@/components/students/WelfareCard', () => ({ WelfareCard: () => <p>welfare record</p> }))
 vi.mock('@/components/cases/StudentCases', () => ({ CasesCard: () => <p>case list</p> }))
 
@@ -58,6 +59,16 @@ describe('Accounts', () => {
     expect(screen.queryByText('Fee statement')).toBeNull()
     expect(screen.getByText('No books on loan.')).toBeTruthy()
     expect(screen.queryByRole('link')).toBeNull()
+  })
+
+  it('offers the as-at statement only with the fees', () => {
+    h.accounts = loaded({ library: { activeLoans: [], unpaidFines: 0, unpaidFineAmount: '0.00' } })
+    const { unmount } = render(<AccountsTab studentId="s1" />)
+    expect(screen.queryByText('as-at statement for s1')).toBeNull()
+    unmount()
+    h.accounts = loaded({ fees: { outstanding: '0.00', unappliedCredit: '0.00', sponsorBalances: '0.00', openInvoices: [], scholarships: [] } })
+    render(<AccountsTab studentId="s1" />)
+    expect(screen.getByText('as-at statement for s1')).toBeTruthy()
   })
 
   it('links each block to the page that owns it', () => {
