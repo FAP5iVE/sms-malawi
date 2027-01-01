@@ -150,6 +150,7 @@ export interface ItemFields {
   amount?: number | null
   details?: ApprovalDetail[]
   payload?: Record<string, unknown> | null
+  attachments?: AdapterItem['attachments']
   createdAt: Date
   decidedAt?: Date | null
   decidedBy?: ApprovalPerson | null
@@ -174,6 +175,7 @@ export function makeItem(source: ApprovalSource, f: ItemFields): AdapterItem {
     amount: f.amount ?? null,
     details: f.details ?? [],
     payload: f.payload ?? null,
+    ...(f.attachments?.length ? { attachments: f.attachments } : {}),
     createdAt: f.createdAt.toISOString(),
     decidedAt: f.decidedAt ? f.decidedAt.toISOString() : null,
     decidedBy: f.decidedBy ?? null,

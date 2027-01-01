@@ -45,6 +45,8 @@ import { Modal, MODAL_BTN_PRIMARY, MODAL_BTN_SECONDARY } from '@/components/shar
 import { StatusText } from '@/components/shared/StatusText'
 import { ExpensePaymentDialog, outstandingOf } from '@/components/finances/ExpensePaymentDialog'
 import { ExpensePaymentsPanel } from '@/components/finances/ExpensePaymentsPanel'
+import { BudgetLineChoiceDialog, type BudgetLineChoice, type BudgetShare } from '@/components/finances/BudgetLineChoiceDialog'
+import { EvidenceDialog } from '@/components/finances/EvidenceDialog'
 import { useRequestReversal } from '@/hooks/useCorrections' // [P9-07]
 import { useReasonDialog } from '@/components/shared/ReasonDialog'
 import type { ApiExpense } from '@shared/types/api'
@@ -61,6 +63,22 @@ const CATEGORY_OPTIONS: ExpenseCategoryType[] = [
   'TRANSPORT',
   'MISCELLANEOUS',
 ]
+
+/** An approval on its way: what is sent again once the approver has answered a question about it. */
+interface Approval {
+  expense: ApiExpense
+  paidImmediately: boolean
+  /** "Approve and pay": open the payment form as soon as the approval goes through. */
+  thenPay: boolean
+  allocations?: BudgetShare[]
+}
+
+/** The budget lines the server could not choose between. */
+const ambiguousLines = (error: unknown): BudgetLineChoice[] => {
+  if (!(error instanceof ApiError)) return []
+  const body = error.details as { code?: unknown; details?: { budgets?: BudgetLineChoice[] } } | undefined
+  return body?.code === 'AMBIGUOUS_BUDGET' ? body.details?.budgets ?? [] : []
+}
 
 /** The refusals High Rank may override with a reason: no budget covers the expense, or the budget line is too low [P4-01]. */
 const budgetRefusal = (error: unknown): 'NO_BUDGET' | 'INSUFFICIENT_BUDGET' | null => {
@@ -80,6 +98,8 @@ export function ExpensesTab({ academicYear, term }: { academicYear: string; term
   const canRecordPayment = finance.offers('expensePayment.record', can('finance.recordExpensePayment'))
   const canApprovePayment = finance.offers('expensePayment.approve', can('finance.approveExpensePayment'))
   const canReverse = finance.offers('correction.reverse', can('finance.reversePayment'))
+  const canViewFiles = finance.offers('expenseReceipt.view', can('finance.viewExpenses'))
+  const [filesFor, setFilesFor] = useState<ApiExpense | null>(null)
   const [payTarget, setPayTarget] = useState<ApiExpense | null>(null)
   // [P9-07] An approved expense or a booked payment is undone by a reversal that another person approves.
   const reversal = useRequestReversal()
@@ -96,27 +116,45 @@ export function ExpensesTab({ academicYear, term }: { academicYear: string; term
   const { role, superUser } = useAuthStore()
   // Under finance.v2.permissions the super user counts as its own role (plan V-13).
   const mayOverrideBudget = role === 'high_rank' || (!finance.permissionsV2 && superUser)
-  const [override, setOverride] = useState<{ expenseId: string; paidImmediately: boolean; refusal: string; code: 'NO_BUDGET' | 'INSUFFICIENT_BUDGET' } | null>(null)
+  const [override, setOverride] = useState<(Approval & { refusal: string; code: 'NO_BUDGET' | 'INSUFFICIENT_BUDGET' }) | null>(null)
   const [overrideReason, setOverrideReason] = useState('')
+  const [lineChoice, setLineChoice] = useState<{ approval: Approval; lines: BudgetLineChoice[] } | null>(null)
 
-  function approve(expenseId: string, paidImmediately: boolean) {
-    approveExpense({ expenseId, paidImmediately }, {
-      onError: (err) => {
-        const code = budgetRefusal(err)
-        if (!mayOverrideBudget || !code) return
-        setOverrideReason('')
-        setOverride({ expenseId, paidImmediately, refusal: err.message, code })
+  function approve(approval: Approval, budgetOverrideReason?: string) {
+    const { expense, paidImmediately, thenPay, allocations } = approval
+    approveExpense(
+      {
+        expenseId: expense.id, paidImmediately,
+        ...(budgetOverrideReason ? { budgetOverrideReason } : {}),
+        ...(allocations ? { allocations } : {}),
       },
-    })
+      {
+        onSuccess: (updated) => {
+          setOverride(null)
+          setLineChoice(null)
+          if (thenPay) setPayTarget({ ...expense, ...updated, status: 'APPROVED' })
+        },
+        onError: (err) => {
+          // Several budget lines cover it: the approver says which one pays.
+          const lines = ambiguousLines(err)
+          if (lines.length > 0) {
+            setLineChoice({ approval, lines })
+            return
+          }
+          const code = budgetRefusal(err)
+          if (!mayOverrideBudget || !code) return
+          setLineChoice(null)
+          setOverrideReason('')
+          setOverride({ ...approval, refusal: err.message, code })
+        },
+      },
+    )
   }
 
   function submitOverride() {
-    const budgetOverrideReason = overrideReason.trim()
-    if (!override || !budgetOverrideReason) return
-    approveExpense(
-      { expenseId: override.expenseId, paidImmediately: override.paidImmediately, budgetOverrideReason },
-      { onSuccess: () => setOverride(null) },
-    )
+    const reason = overrideReason.trim()
+    if (!override || !reason) return
+    approve(override, reason)
   }
 
   const [showCreate, setShowCreate] = useState(false)
@@ -272,15 +310,27 @@ export function ExpensesTab({ academicYear, term }: { academicYear: string; term
                   </td>
                   <td className="px-4 py-3">
                     {e.receiptKey ? (
-                      <button
-                        onClick={() => viewReceipt(e.id)}
-                        disabled={isFetchingUrl}
-                        className="flex items-center gap-1 text-xs text-tone-teal app-action font-medium min-h-[44px]"
-                        type="button"
-                        aria-label={`View receipt for ${e.description}`}
-                      >
-                        <FileText className="w-3.5 h-3.5" /> View
-                      </button>
+                      <div className="flex items-center gap-3">
+                        <button
+                          onClick={() => viewReceipt(e.id)}
+                          disabled={isFetchingUrl}
+                          className="flex items-center gap-1 text-xs text-tone-teal app-action font-medium min-h-[44px]"
+                          type="button"
+                          aria-label={`View receipt for ${e.description}`}
+                        >
+                          <FileText className="w-3.5 h-3.5" /> View
+                        </button>
+                        {canViewFiles && (
+                          <button
+                            type="button"
+                            onClick={() => setFilesFor(e)}
+                            className="text-xs text-muted hover:text-tone-teal font-medium min-h-[44px]"
+                            aria-label={`All files for ${e.description}`}
+                          >
+                            History
+                          </button>
+                        )}
+                      </div>
                     ) : canCreate ? (
                       <button
                         onClick={() => handleUploadPick(e.id)}
@@ -334,7 +384,7 @@ export function ExpensesTab({ academicYear, term }: { academicYear: string; term
                       <div className="flex items-center gap-2 justify-end">
                         {canApprove && finance.expensesV2 && (
                           <button
-                            onClick={() => approve(e.id, false)}
+                            onClick={() => approve({ expense: e, paidImmediately: false, thenPay: false })}
                             disabled={isApproving}
                             className="flex items-center gap-1 text-xs text-emerald-700 app-action font-medium min-h-[44px]"
                             type="button"
@@ -344,10 +394,22 @@ export function ExpensesTab({ academicYear, term }: { academicYear: string; term
                             <Check className="w-3.5 h-3.5" /> Approve
                           </button>
                         )}
+                        {canApprove && finance.expensesV2 && canRecordPayment && (
+                          <button
+                            onClick={() => approve({ expense: e, paidImmediately: false, thenPay: true })}
+                            disabled={isApproving}
+                            className="flex items-center gap-1 text-xs text-tone-amber app-action font-medium min-h-[44px]"
+                            type="button"
+                            aria-label={`Approve and pay expense ${e.description}`}
+                            title="Approve, then record the payment. Another person approves the payment."
+                          >
+                            Approve and pay
+                          </button>
+                        )}
                         {canApprove && !finance.expensesV2 && (
                           <>
                             <button
-                              onClick={() => approve(e.id, true)}
+                              onClick={() => approve({ expense: e, paidImmediately: true, thenPay: false })}
                               disabled={isApproving}
                               className="flex items-center gap-1 text-xs text-emerald-700 app-action font-medium min-h-[44px]"
                               type="button"
@@ -357,7 +419,7 @@ export function ExpensesTab({ academicYear, term }: { academicYear: string; term
                               <Check className="w-3.5 h-3.5" /> Approve (paid)
                             </button>
                             <button
-                              onClick={() => approve(e.id, false)}
+                              onClick={() => approve({ expense: e, paidImmediately: false, thenPay: false })}
                               disabled={isApproving}
                               className="flex items-center gap-1 text-xs text-tone-amber app-action font-medium min-h-[44px]"
                               type="button"
@@ -392,6 +454,26 @@ export function ExpensesTab({ academicYear, term }: { academicYear: string; term
 
       {payTarget && <ExpensePaymentDialog expense={payTarget} onClose={() => setPayTarget(null)} />}
       {dialog}
+
+      {filesFor && (
+        <EvidenceDialog
+          title={`Files: ${filesFor.description}`}
+          listPath={`/finances/expenses/${filesFor.id}/evidence`}
+          filePath={(id) => `/finances/expenses/${filesFor.id}/receipt?evidenceId=${id}`}
+          onAdd={canCreate ? () => handleUploadPick(filesFor.id) : undefined}
+          onClose={() => setFilesFor(null)}
+        />
+      )}
+
+      {lineChoice && (
+        <BudgetLineChoiceDialog
+          amount={Number(lineChoice.approval.expense.amount)}
+          lines={lineChoice.lines.map((line) => ({ ...line, available: budgetLines.find((b) => b.id === line.id)?.available }))}
+          busy={isApproving}
+          onClose={() => setLineChoice(null)}
+          onChoose={(allocations) => approve({ ...lineChoice.approval, allocations })}
+        />
+      )}
 
       {override && (
         <Modal

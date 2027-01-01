@@ -1790,6 +1790,7 @@ export const FINANCE_GATES = {
   'credit.view':           { permissions: ['finance.viewPayments'], ownRecordRoles: ['student'], before: roles('admin', 'high_rank', 'finance', 'student') },
   'payment.record':        { permissions: ['finance.recordPayment'], before: roles('admin', 'finance') },
   'receipt.view':          { permissions: ['finance.viewPayments'], ownRecordRoles: ['student'], before: roles('admin', 'high_rank', 'finance', 'student') },
+  'paymentEvidence.view':  { permissions: ['finance.viewPayments'], before: roles('admin', 'high_rank', 'finance') },
   'installment.manage':    { permissions: ['finance.manageInstallmentPlans'], before: roles('admin', 'finance') },
   'installment.view':      { permissions: ['finance.viewInstallmentPlans'], ownRecordRoles: ['student'], before: roles('admin', 'finance', 'student') },
   'scholarship.view':      { permissions: ['finance.viewScholarships'], before: roles('admin', 'high_rank', 'finance') },

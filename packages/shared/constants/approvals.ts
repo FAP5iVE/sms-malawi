@@ -628,6 +628,8 @@ export interface ApprovalItem {
   details: ApprovalDetail[]
   /** Raw requested change for generic pending actions; otherwise null. */
   payload: Record<string, unknown> | null
+  /** Files to look at before deciding. `path` is an API path that answers with `{ url }`. */
+  attachments?: Array<{ label: string; path: string }>
   createdAt: string
   decidedAt: string | null
   decidedBy: ApprovalPerson | null

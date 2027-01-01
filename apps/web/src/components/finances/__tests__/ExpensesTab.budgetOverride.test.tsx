@@ -103,3 +103,20 @@ describe('approving an expense that no budget covers', () => {
     expect(dialog()).toBeNull()
   })
 })
+
+describe('approving an expense that several budget lines cover', () => {
+  it('asks which line pays and sends the approval again with that choice', () => {
+    render(<ExpensesTab academicYear="2026/2027" term={1} />)
+    fireEvent.click(screen.getByRole('button', { name: 'Approve expense Water as paid' }))
+    const error = new ApiError('2 budget lines cover it.', 422, {
+      code: 'AMBIGUOUS_BUDGET',
+      details: { budgets: [{ id: 'b1', department: 'Admin', term: 1 }, { id: 'b2', department: 'Boarding', term: null }] },
+    })
+    act(() => (h.approve.mock.calls[0]![1] as Options).onError!(error))
+    fireEvent.click(screen.getByRole('button', { name: 'Charge all to Admin (Term 1)' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Approve' }))
+    expect(h.approve.mock.calls[1]![0]).toEqual({
+      expenseId: 'e1', paidImmediately: true, allocations: [{ budgetId: 'b1', amount: 250 }],
+    })
+  })
+})

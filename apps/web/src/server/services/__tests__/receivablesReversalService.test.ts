@@ -12,7 +12,7 @@ import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { Decimal } from '@prisma/client/runtime/library'
 
 const h = vi.hoisted(() => ({
-  recordAndPost: vi.fn(), reverseAndPost: vi.fn(), audit: vi.fn(), runTx: vi.fn(), openRefund: vi.fn(), refundAccount: vi.fn(),
+  recordAndPost: vi.fn(), reverseAndPost: vi.fn(), audit: vi.fn(), runTx: vi.fn(), openRefund: vi.fn(), refundAccount: vi.fn(), evidence: vi.fn(),
 }))
 
 vi.mock('server-only', () => ({}))
@@ -25,6 +25,12 @@ vi.mock('@/server/services/refundService', async () => {
   const actual = await vi.importActual<typeof import('../refundService')>('../refundService')
   return { ...actual, openRefundForReversal: h.openRefund, assertRefundAccount: h.refundAccount }
 })
+// Reading the uploaded file is financeEvidenceService's job; here only that the request keeps what it returns.
+vi.mock('@/server/services/financeEvidenceService', () => ({
+  REVERSAL_EVIDENCE_OWNER: 'PAYMENT_REVERSAL_REQUEST',
+  prepareEvidence: async (items?: Array<{ fileId: string; kind: string }>) => (items ?? []).map((i) => (
+    { ...i, fileName: 'slip.pdf', mimeType: 'application/pdf', sizeBytes: 10, sha256: 'abc' })),
+}))
 vi.mock('@/server/services/algoliaService', () => ({ updateInvoice: vi.fn() }))
 vi.mock('@/server/services/financialPeriodService', () => ({ assertDateOpen: vi.fn() }))
 vi.mock('@/server/services/invoiceNumberService', () => ({ nextNumber: vi.fn(), nextInvoiceNumber: vi.fn() }))
@@ -129,6 +135,7 @@ function makeTx(w: World) {
   return {
     $queryRaw: vi.fn(async () => []),
     $executeRaw: vi.fn(async () => w.creditClaim),
+    financialEvidence: { create: h.evidence },
     paymentReversalRequest: reqRepo(w.payReq),
     invoiceAdjustmentRequest: reqRepo(w.adjReq),
     payment: {
@@ -276,6 +283,18 @@ describe('requesting a payment reversal', () => {
     financialAccountId: 'fa-1', allocations: [{ lineItemId: 'l1', appliedAmount: dec(400) }], studentCredits: [], ...over,
   })
   const run = (w: World) => h.runTx.mockImplementation(async (fn: (tx: unknown) => unknown) => fn(makeTx(w)))
+
+  it('keeps the files sent with the request against the request', async () => {
+    const w = world({ payments: [pay()] }); run(w)
+    const r = await requestPaymentReversal(
+      { paymentId: 'p1', reason: 'Bounced cheque', evidence: [{ fileId: 'finance-evidence_1', kind: 'BANK_SLIP' }] }, 'fin-1', 'finance',
+    )
+    expect(h.evidence).toHaveBeenCalledWith({
+      data: expect.objectContaining({
+        ownerType: 'PAYMENT_REVERSAL_REQUEST', ownerId: r.id, kind: 'BANK_SLIP', fileKey: 'finance-evidence_1', uploadedByUid: 'fin-1',
+      }),
+    })
+  })
 
   it('records the request and the audit row', async () => {
     const w = world({ payments: [pay()] }); run(w)

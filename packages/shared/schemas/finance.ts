@@ -720,6 +720,11 @@ export const ReversalRequestSchema = z.object({
 })
 export type ReversalRequestInput = z.infer<typeof ReversalRequestSchema>
 
+/** A payment reversal request may carry the files that back it (uploaded to the finance evidence area first). */
+export const PaymentReversalRequestSchema = ReversalRequestSchema.extend({
+  evidence: z.array(z.object({ fileId: z.string().min(1), kind: z.enum(['RECEIPT', 'BANK_SLIP', 'MOBILE_MONEY_SMS', 'OTHER']) })).max(5).optional(),
+})
+
 /** Reduce one fee on an invoice. `amount` is a positive number; the credit note itself is stored negative. */
 export const CreditNoteRequestSchema = z.object({
   lineItemId: z.string().min(1),

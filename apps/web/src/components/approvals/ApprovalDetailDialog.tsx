@@ -10,6 +10,7 @@
 
 import Link from 'next/link'
 import { Ban, Check, CircleDot, ExternalLink, Info, Undo2, X } from 'lucide-react'
+import { useOpenFile } from '@/hooks/useEvidence'
 import {
   Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle,
 } from '@/components/ui/dialog'
@@ -33,6 +34,7 @@ interface Props {
 const BTN = 'inline-flex min-h-[44px] items-center justify-center gap-1.5 rounded-xl px-3.5 py-2 text-sm font-semibold transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-teal/40'
 
 export function ApprovalDetailDialog({ item, onClose, onAction }: Props) {
+  const openFile = useOpenFile()
   const meta = item ? APPROVAL_SOURCE_META[item.source] : null
   const caps = item?.capabilities
 
@@ -65,6 +67,28 @@ export function ApprovalDetailDialog({ item, onClose, onAction }: Props) {
                   </div>
                 ))}
               </dl>
+            ) : null}
+
+            {item.attachments && item.attachments.length > 0 ? (
+              <section aria-label="Files">
+                <h4 className="mb-2 font-heading text-sm font-semibold text-body">Files</h4>
+                <ul className="divide-y divide-base">
+                  {item.attachments.map((file) => (
+                    <li key={file.path} className="flex items-center justify-between gap-3 py-2">
+                      <span className="min-w-0 break-words text-sm text-body">{file.label}</span>
+                      <button
+                        type="button"
+                        className={`${BTN} border border-base`}
+                        disabled={openFile.isPending}
+                        onClick={() => openFile.mutate(file.path)}
+                        aria-label={`Open ${file.label}`}
+                      >
+                        Open
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+              </section>
             ) : null}
 
             <section aria-label="Timeline">

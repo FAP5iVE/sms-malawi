@@ -37,6 +37,7 @@ import { assertRefundAccount, openRefundForReversal, REFUND_METHODS, type Refund
 import { voidChargeForInvoice } from '@/server/services/sponsorService'
 import * as auditService from '@/server/services/auditService'
 import * as algolia from '@/server/services/algoliaService'
+import { prepareEvidence, REVERSAL_EVIDENCE_OWNER } from '@/server/services/financeEvidenceService'
 import { schoolDayOf } from '@shared/utils/assignment'
 import type { PostingPlan } from '@/server/services/financialRegisterService'
 
@@ -159,11 +160,16 @@ export function creditNoteLine(
 
 export async function requestPaymentReversal(
   // [P3-F1, I-140] `refund`: also pay the money back to the payer, by this method from this account, once the reversal is approved.
-  data: { paymentId: string; reason: string; refund?: { method: string; financialAccountId: string } | null },
+  data: {
+    paymentId: string; reason: string; refund?: { method: string; financialAccountId: string } | null
+    /** Files already uploaded to the finance evidence area. */
+    evidence?: ReadonlyArray<{ fileId: string; kind: string }>
+  },
   actorUid: string,
   actorRole: string,
 ) {
   const reason = cleanReason(data.reason)
+  const evidence = await prepareEvidence(data.evidence)
   const request = await runFinancialTransaction({ actorUid }, async (tx) => {
     const payment = await tx.payment.findUnique({
       where: { id: data.paymentId },
@@ -200,6 +206,14 @@ export async function requestPaymentReversal(
         throw new FinancialError('STATE_CONFLICT', 409, `A reversal of payment ${payment.paymentNumber} is already waiting for approval.`)
       }
       throw err
+    }
+    for (const file of evidence) {
+      await tx.financialEvidence.create({
+        data: {
+          ownerType: REVERSAL_EVIDENCE_OWNER, ownerId: created.id, kind: file.kind, fileKey: file.fileId,
+          fileName: file.fileName, mimeType: file.mimeType, sizeBytes: file.sizeBytes, sha256: file.sha256, uploadedByUid: actorUid,
+        },
+      })
     }
     await auditService.recordFinancial(tx, {
       action: 'finance.payment_reversal_requested', entityType: 'Payment', entityId: payment.id, actorUid, actorRole,

@@ -12,6 +12,7 @@
  */
 
 import 'server-only'
+import { PAYMENT_EVIDENCE_OWNER, REVERSAL_EVIDENCE_OWNER } from '@/server/services/financeEvidenceService'
 import type { AdjustmentRequestStatus } from '@prisma/client'
 import { prisma } from '@/lib/prisma'
 import type { ApprovalStatus } from '@shared/constants/approvals'
@@ -52,7 +53,30 @@ function loadReversals(where: Record<string, unknown>, take?: number, order: 'as
   })
 }
 
-function reversalItem(r: ReversalRow, names: Map<string, string>, students: Map<string, string>): AdapterItem {
+/** The files of each payment and of the request to reverse it, by payment id and by request id. */
+async function reversalFiles(rows: ReversalRow[]): Promise<Map<string, NonNullable<AdapterItem['attachments']>>> {
+  const out = new Map<string, NonNullable<AdapterItem['attachments']>>()
+  if (rows.length === 0) return out
+  const files = await prisma.financialEvidence.findMany({
+    where: {
+      OR: [
+        { ownerType: PAYMENT_EVIDENCE_OWNER, ownerId: { in: rows.map((r) => r.paymentId) } },
+        { ownerType: REVERSAL_EVIDENCE_OWNER, ownerId: { in: rows.map((r) => r.id) } },
+      ],
+      supersededById: null,
+    },
+    select: { id: true, ownerType: true, ownerId: true, fileName: true },
+  })
+  for (const f of files) {
+    const about = f.ownerType === REVERSAL_EVIDENCE_OWNER ? 'Request' : 'Payment'
+    out.set(f.ownerId, [...(out.get(f.ownerId) ?? []), { label: `${about}: ${f.fileName}`, path: `/finances/payment-evidence/${f.id}` }])
+  }
+  return out
+}
+
+function reversalItem(
+  r: ReversalRow, names: Map<string, string>, students: Map<string, string>, files: Map<string, NonNullable<AdapterItem['attachments']>>,
+): AdapterItem {
   const p = r.payment
   const who = students.get(p.invoice.studentId) ?? ''
   return makeItem('payment_reversal', {
@@ -75,6 +99,7 @@ function reversalItem(r: ReversalRow, names: Map<string, string>, students: Map<
       ['Money goes back to the payer', r.refundMethod ? `Yes, by ${humanize(r.refundMethod)} (someone else pays it after you approve)` : 'No'],
       ['Reason', r.reason],
     ]),
+    attachments: [...(files.get(r.id) ?? []), ...(files.get(r.paymentId) ?? [])],
     createdAt: r.requestedAt,
     decidedAt: r.decidedAt,
     decidedBy: r.decidedByUid ? person(r.decidedByUid, names.get(r.decidedByUid) ?? '') : null,
@@ -94,11 +119,12 @@ export const paymentReversalAdapter: ApprovalAdapter = {
       ...(q.requesterUid ? { requestedByUid: q.requesterUid } : {}),
       ...(requestedAt ? { requestedAt } : {}),
     }, q.take, q.order)
-    const [names, students] = await Promise.all([
+    const [names, students, files] = await Promise.all([
       lookupNames(rows.flatMap((r) => [r.requestedByUid, r.decidedByUid])),
       studentNames(rows.map((r) => r.payment.invoice.studentId)),
+      reversalFiles(rows),
     ])
-    return rows.map((r) => reversalItem(r, names, students))
+    return rows.map((r) => reversalItem(r, names, students, files))
   },
 
   async counts(requesterUid) {
@@ -111,11 +137,12 @@ export const paymentReversalAdapter: ApprovalAdapter = {
   async get(id) {
     const [r] = await loadReversals({ id }, 1)
     if (!r) return null
-    const [names, students] = await Promise.all([
+    const [names, students, files] = await Promise.all([
       lookupNames([r.requestedByUid, r.decidedByUid]),
       studentNames([r.payment.invoice.studentId]),
+      reversalFiles([r]),
     ])
-    return reversalItem(r, names, students)
+    return reversalItem(r, names, students, files)
   },
 
   async approve(id, actor, input) {

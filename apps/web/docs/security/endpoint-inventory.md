@@ -8,9 +8,9 @@ Every server entry point, extracted from source by `test/security/endpointInvent
 
 | Measure | Count |
 |---|---:|
-| Express endpoints (mounted under `/api`) | 874 |
-| — mutations (non-GET) | 435 |
-| — with a role/permission gate | 784 (404 mutations) |
+| Express endpoints (mounted under `/api`) | 880 |
+| — mutations (non-GET) | 439 |
+| — with a role/permission gate | 790 (408 mutations) |
 | — signed-in only, with a declared policy | 65 |
 | — public (no identity) | 25 |
 | — declared `cron-or-admin` | 1 |
@@ -180,6 +180,7 @@ A student token passes `verifyAuth`; any mutation that is reachable without a ga
 | `openingBalance.prepare` | admin, finance | finance | `finance.prepareOpeningBalance` |
 | `openingBalance.view` | admin, high_rank, finance | high_rank, finance | `finance.viewFinancialAccounts` |
 | `payment.record` | admin, finance | finance | `finance.recordPayment` |
+| `paymentEvidence.view` | admin, high_rank, finance | high_rank, finance | `finance.viewPayments` |
 | `paymentReversal.approve` | admin, high_rank | high_rank | `finance.approveReversal` |
 | `paymentReversal.request` | admin, high_rank, finance | high_rank, finance | `finance.reversePayment` |
 | `paymentVerification.dispute` | admin, finance | finance | `finance.reconcile` |
@@ -690,7 +691,10 @@ Columns: **Client IDs** = path params plus `body` / `query` when the handler rea
 | ● | POST | `/api/finances/budget-windows/:id/close` | `requireFinancePermission(budgetWindow.manage)` |  | :id |
 | ● | POST | `/api/finances/budget-windows/:id/open` | `requireFinancePermission(budgetWindow.manage)` |  | :id |
 | ● | POST | `/api/finances/budget-windows/:id/status` | `requireFinancePermission(budgetWindow.manage)` |  | :id, body |
+| ● | PATCH | `/api/finances/budget/:id` | `requireFinancePermission(budget.manage)` |  | :id, body |
 | ● | POST | `/api/finances/budget/:id/approve` | `requireFinancePermission(budget.approve)` |  | :id |
+| ● | POST | `/api/finances/budget/:id/change/approve` | `requireFinancePermission(budget.approve)` |  | :id |
+| ● | POST | `/api/finances/budget/:id/change/reject` | `requireFinancePermission(budget.approve)` |  | :id, body |
 |  | GET | `/api/finances/budget/:id/detail` | `requireFinancePermission(budget.view)` |  | :id |
 | ● | POST | `/api/finances/budget/:id/reject` | `requireFinancePermission(budget.approve)` |  | :id, body |
 | ● | POST | `/api/finances/budget/:id/submit` | `requireFinancePermission(budget.submit)` |  | :id |
@@ -747,7 +751,10 @@ Columns: **Client IDs** = path params plus `body` / `query` when the handler rea
 | ● | POST | `/api/finances/library-fines/payments/:id/reversal-requests/reject` | `requireFinancePermission(libraryFine.decideReversal)` |  | :id, body |
 |  | GET | `/api/finances/library-fines/reports` | `requireFinancePermission(libraryFine.fineReports)` |  | query |
 |  | GET | `/api/finances/library-fines/staff-clearance/:staffId` | `requireFinancePermission(libraryFine.staffClearance)` |  | :staffId |
+| ● | POST | `/api/finances/payment-evidence` | `requireFinancePermission(payment.record)` |  | — |
+|  | GET | `/api/finances/payment-evidence/:id` | `requireFinancePermission(paymentEvidence.view)` |  | :id |
 | ● | POST | `/api/finances/payments` | `requireFinancePermission(payment.record)` |  | body |
+|  | GET | `/api/finances/payments/:id/evidence` | `requireFinancePermission(paymentEvidence.view)` |  | :id |
 |  | GET | `/api/finances/payments/:id/receipt` | `requireFinancePermission(receipt.view)` |  | :id |
 | ● | POST | `/api/finances/payments/:id/reversal-requests` | `requireFinancePermission(paymentReversal.request)` |  | :id, body |
 |  | GET | `/api/finances/refunds` | `requireFinancePermission(refund.view)` |  | query |

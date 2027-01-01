@@ -72,6 +72,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useSearchParams, useRouter } from 'next/navigation'
 import { useAuthStore } from '@/store/authStore'
+import { toast } from 'sonner'
 import { usePermissions, useFinanceAccess } from '@/hooks/usePermissions'
 import { InstallmentPanel } from '@/components/finances/InstallmentPanel' // [P3-09]
 import { useReceivablesV2 } from '@/hooks/useReceivables'
@@ -115,6 +116,9 @@ import {
 import { Modal, MODAL_BTN_SECONDARY } from '@/components/shared/Modal'
 import { StatusText } from '@/components/shared/StatusText'
 import { PaymentVerificationControls } from '@/components/finances/PaymentVerification' // [P7-05]
+import { EvidenceDialog } from '@/components/finances/EvidenceDialog'
+import { EvidencePicker, NO_EVIDENCE, type PickedEvidence } from '@/components/finances/EvidencePicker'
+import { useUploadPaymentEvidence } from '@/hooks/useEvidence'
 import { statusTone, statusWord } from '@/lib/hills/statusWord'
 import { derivedInvoiceStatus } from '@/lib/invoiceStatus'
 import { studentClassLabel } from '@/lib/hills/studentClass'
@@ -489,6 +493,9 @@ function InvoiceEntryAllocation({ academicYear, term }: { academicYear: string; 
   const [chosenAccountId, setPaymentAccountId] = useState('')
   const [paidOn, setPaidOn] = useState('')
   const [payerName, setPayerName] = useState('')
+  const [proof, setProof] = useState<PickedEvidence>(NO_EVIDENCE)
+  const [isUploadingProof, setUploadingProof] = useState(false)
+  const uploadEvidence = useUploadPaymentEvidence()
   const [duplicatePrompt, setDuplicatePrompt] = useState<string | null>(null)
   const [duplicateConfirmed, setDuplicateConfirmed] = useState(false)
   const receivingAccounts = useSelectableAccounts(receivablesV2 ? 'RECEIVE_STUDENT_PAYMENTS' : null, paymentMethod)
@@ -547,7 +554,7 @@ function InvoiceEntryAllocation({ academicYear, term }: { academicYear: string; 
   const recordPayment = useRecordPayment()
   const addLineItem = useAddInvoiceLineItem()
   const isNewInvoice = !existingInvoice
-  const isBusy = generateInvoice.isPending || recordPayment.isPending || addLineItem.isPending
+  const isBusy = generateInvoice.isPending || recordPayment.isPending || addLineItem.isPending || isUploadingProof
 
   // ── Ledger identity ──
   // [FIXED 2026-10-22] The ledger used to be keyed on `studentId:invoiceId`
@@ -889,7 +896,17 @@ function InvoiceEntryAllocation({ academicYear, term }: { academicYear: string; 
           if (referenceRequired && !paymentReference.trim()) {
             throw new Error('Enter the reference of this payment (slip number or transaction ID).')
           }
+          let evidence: Array<{ fileId: string; kind: PickedEvidence['kind'] }> | undefined
+          if (proof.file) {
+            setUploadingProof(true)
+            try {
+              evidence = [{ fileId: await uploadEvidence(proof.file), kind: proof.kind }]
+            } finally {
+              setUploadingProof(false)
+            }
+          }
           await recordPayment.mutateAsync({
+            evidence,
             invoiceId,
             amount,
             method: paymentMethod,
@@ -934,6 +951,7 @@ function InvoiceEntryAllocation({ academicYear, term }: { academicYear: string; 
       setPaymentNotes('')
       setPaidOn('')
       setPayerName('')
+      setProof(NO_EVIDENCE)
       setAdditionalDiscount('')
       setRows((prev) => prev.map((r) => ({ ...r, allocation: '' })))
       setSuccessMessage(
@@ -1266,6 +1284,7 @@ function InvoiceEntryAllocation({ academicYear, term }: { academicYear: string; 
                   </div>
                 </div>
               )}
+              {receivablesV2 && <EvidencePicker value={proof} onChange={setProof} />}
               {duplicatePrompt && (
                 <div
                   role="alert"
@@ -1677,13 +1696,15 @@ function ApplyCreditRow({
 /** [P3-06] A small inline form for asking to reverse, void or reduce something. The decision is made in Approvals. */
 /** [P3-F1, I-140] A payment reversal, with the choice to pay the money back to the payer once it is approved. */
 function ReversalRequestForm({
-  title, isPending, onSubmit, onCancel,
+  title, isPending, onSubmit, onCancel, canAttach,
 }: {
   title: string
   isPending: boolean
-  onSubmit: (reason: string, refund: { method: string; financialAccountId: string } | null) => void
+  onSubmit: (reason: string, refund: { method: string; financialAccountId: string } | null, proof: PickedEvidence) => void
   onCancel: () => void
+  canAttach: boolean
 }) {
+  const [proof, setProof] = useState<PickedEvidence>(NO_EVIDENCE)
   const [payBack, setPayBack] = useState(false)
   const [method, setMethod] = useState('BANK_TRANSFER')
   const [accountId, setAccountId] = useState('')
@@ -1697,8 +1718,9 @@ function ReversalRequestForm({
       isPending={isPending}
       onCancel={onCancel}
       extraValid={!payBack || !!chosen}
-      onSubmit={(reason) => onSubmit(reason, payBack && chosen ? { method, financialAccountId: chosen } : null)}
+      onSubmit={(reason) => onSubmit(reason, payBack && chosen ? { method, financialAccountId: chosen } : null, proof)}
     >
+      {canAttach && <EvidencePicker value={proof} onChange={setProof} label="Supporting file (optional)" />}
       <label className="flex items-center gap-2">
         <input type="checkbox" checked={payBack} onChange={(e) => setPayBack(e.target.checked)} />
         <span className="text-body">Also pay the money back to the payer</span>
@@ -1803,6 +1825,29 @@ function StudentPaymentHistory({ studentId }: { studentId: string }) {
   const canRequestReversal = receivablesV2 && finance.offers('paymentReversal.request', can('finance.reversePayment'))
   const canRequestAdjustment = receivablesV2 && finance.offers('invoiceAdjustment.request', can('finance.voidInvoice'))
   const requestReversal = useRequestPaymentReversal()
+  const uploadEvidence = useUploadPaymentEvidence()
+  const [isUploadingProof, setUploadingProof] = useState(false)
+  const canViewFiles = receivablesV2 && finance.offers('paymentEvidence.view', can('finance.viewPayments'))
+  const canAttachProof = finance.offers('payment.record', can('finance.recordPayment'))
+  const [filesFor, setFilesFor] = useState<{ id: string; label: string } | null>(null)
+
+  async function requestPaymentReversal(
+    paymentId: string, reason: string, refund: { method: string; financialAccountId: string } | null, proof: PickedEvidence,
+  ) {
+    let evidence: Array<{ fileId: string; kind: string }> | undefined
+    if (proof.file) {
+      setUploadingProof(true)
+      try {
+        evidence = [{ fileId: await uploadEvidence(proof.file), kind: proof.kind }]
+      } catch (err) {
+        toast.error(err instanceof ApiError ? err.message : 'Could not upload the file.')
+        return
+      } finally {
+        setUploadingProof(false)
+      }
+    }
+    requestReversal.mutate({ paymentId, reason, refund, evidence }, { onSuccess: () => setOpen(null) })
+  }
   const requestVoid = useRequestInvoiceVoid()
   const requestCreditNote = useRequestCreditNote()
   const [open, setOpen] = useState<{ kind: 'reversal' | 'void' | 'credit'; id: string } | null>(null)
@@ -1953,13 +1998,21 @@ function StudentPaymentHistory({ studentId }: { studentId: string }) {
                           <div className="text-left">
                             <ReversalRequestForm
                               title={`Reverse payment ${p.paymentNumber ?? ''} (${formatMWK(Number(p.amount))})`}
-                              isPending={requestReversal.isPending}
+                              isPending={requestReversal.isPending || isUploadingProof}
+                              canAttach={canAttachProof}
                               onCancel={() => setOpen(null)}
-                              onSubmit={(reason, refund) =>
-                                requestReversal.mutate({ paymentId: p.id, reason, refund }, { onSuccess: () => setOpen(null) })
-                              }
+                              onSubmit={(reason, refund, proof) => { void requestPaymentReversal(p.id, reason, refund, proof) }}
                             />
                           </div>
+                        )}
+                        {canViewFiles && (
+                          <button
+                            type="button"
+                            onClick={() => setFilesFor({ id: p.id, label: p.paymentNumber ?? p.invoiceNumber })}
+                            className="block ml-auto mb-1 text-xs font-medium text-tone-teal app-action whitespace-nowrap"
+                          >
+                            Files
+                          </button>
                         )}
                         {canViewReceipt && (
                           <button
@@ -1977,6 +2030,15 @@ function StudentPaymentHistory({ studentId }: { studentId: string }) {
                 </tbody>
               </table>
             </div>
+          )}
+
+          {filesFor && (
+            <EvidenceDialog
+              title={`Files for ${filesFor.label}`}
+              listPath={`/finances/payments/${filesFor.id}/evidence`}
+              filePath={(id) => `/finances/payment-evidence/${id}`}
+              onClose={() => setFilesFor(null)}
+            />
           )}
 
           <div className="px-4 pb-4">

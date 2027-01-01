@@ -101,7 +101,7 @@ import {
   CreateScholarshipSchema,
   CreateInstallmentPlanSchema,
   CreateLibraryFineSchema,
-  CreateBudgetSchema, UpdateBudgetSchema,
+  CreateBudgetSchema, UpdateBudgetSchema, PaymentReversalRequestSchema,
   AddInvoiceLineItemSchema,
   BulkGenerateInvoicesSchema,
   CreateStudentFeeCommitmentSchema,
@@ -130,6 +130,7 @@ import { logger } from '@/lib/logger'
 import * as auditService from '@/server/services/auditService'
 import * as budgetService from '@/server/services/budgetService'
 import * as expenseService from '@/server/services/expenseService'
+import * as financeEvidenceService from '@/server/services/financeEvidenceService'
 import * as expensePaymentService from '@/server/services/expensePaymentService'
 import * as expenseApprovalService from '@/server/services/expenseApprovalService'
 import * as postingRecoveryService from '@/server/services/postingRecoveryService'
@@ -152,7 +153,7 @@ import * as accountingService from '@/server/services/accountingService'
 import * as forecastService from '@/server/services/forecastService'
 import { generateFinancialReport, type ReportType as ExportReportType } from '@/server/services/reportExportService'
 import { STATEMENT_REPORT_TYPES } from '@shared/types/finance-statements'
-import { getSignedViewUrl, uploadFile } from '@/lib/storage'
+import { getSignedViewUrl } from '@/lib/storage'
 import { prisma } from '@/lib/prisma'
 import { bulkGenerateInvoices } from '@/server/services/bulkInvoiceService'
 import * as budgetWindowService from '@/server/services/budgetWindowService'
@@ -562,12 +563,13 @@ financesRouter.post(
   verifyAuth,
   requireFinancePermission('paymentReversal.request'),
   async (req, res) => {
-    const parsed = ReversalRequestSchema.safeParse(req.body ?? {})
+    const parsed = PaymentReversalRequestSchema.safeParse(req.body ?? {})
     if (!parsed.success) return res.status(400).json({ errors: parsed.error.flatten() })
     try {
       await requireReceivablesV2('Reversing a payment')
       const request = await reversals.requestPaymentReversal(
-        { paymentId: String(req.params.id), reason: parsed.data.reason, refund: parsed.data.refund ?? null }, req.user!.uid, req.user!.role,
+        { paymentId: String(req.params.id), reason: parsed.data.reason, refund: parsed.data.refund ?? null, evidence: parsed.data.evidence },
+        req.user!.uid, req.user!.role,
       )
       return res.status(201).json(serializeDecimals(request))
     } catch (err: unknown) {
@@ -966,6 +968,27 @@ financesRouter.post(
     }
   }
 )
+
+// ── PAYMENT EVIDENCE ──
+// Upload first, then name the file id in the payment or the reversal request.
+financesRouter.post('/payment-evidence', verifyAuth, requireFinancePermission('payment.record'), rateLimit('upload-ticket'), upload.single('file'), async (req, res) => {
+  if (!req.file) return res.status(400).json({ error: 'Attach a file.' })
+  try {
+    return res.status(201).json(await financeEvidenceService.uploadEvidenceFile(req.file))
+  } catch (err: unknown) {
+    return sendError(res, err, { tags: { module: 'finances', route: 'payment-evidence-upload' } })
+  }
+})
+
+financesRouter.get('/payments/:id/evidence', verifyAuth, requireFinancePermission('paymentEvidence.view'), async (req, res) => {
+  res.json(await financeEvidenceService.listPaymentEvidence(String(req.params.id)))
+})
+
+financesRouter.get('/payment-evidence/:id', verifyAuth, requireFinancePermission('paymentEvidence.view'), async (req, res) => {
+  const url = await financeEvidenceService.paymentEvidenceUrl(String(req.params.id))
+  if (!url) return res.status(404).json({ error: 'That file does not exist.' })
+  return res.json({ url })
+})
 
 // ── RECEIPT DOWNLOAD
 financesRouter.get(

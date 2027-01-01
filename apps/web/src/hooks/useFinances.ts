@@ -708,10 +708,14 @@ function useAdjustmentRequest<V>(opts: {
 }
 
 export const useRequestPaymentReversal = () =>
-  useAdjustmentRequest<{ paymentId: string; reason: string; refund?: { method: string; financialAccountId: string } | null }>({
+  useAdjustmentRequest<{
+    paymentId: string; reason: string; refund?: { method: string; financialAccountId: string } | null
+    /** Files already uploaded with useUploadPaymentEvidence. */
+    evidence?: Array<{ fileId: string; kind: string }>
+  }>({
     key: (v) => `payment-reversal:${v.paymentId}`,
     path: (v) => `/finances/payments/${v.paymentId}/reversal-requests`,
-    body: (v) => ({ reason: v.reason, ...(v.refund ? { refund: v.refund } : {}) }),
+    body: (v) => ({ reason: v.reason, ...(v.refund ? { refund: v.refund } : {}), ...(v.evidence ? { evidence: v.evidence } : {}) }),
     success: 'Reversal sent for approval',
     failure: 'Could not request the reversal',
   })

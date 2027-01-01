@@ -22,8 +22,7 @@
  */
 
 import 'server-only'
-import crypto from 'node:crypto'
-import type { FinancialEvidenceKind, PaymentMethod } from '@prisma/client'
+import type { PaymentMethod } from '@prisma/client'
 import { logger } from '@/lib/logger'
 import {
   add, eq, gt, lte, min, money, nonNegative, round2, sub, sum, toNumber, ZERO, type MoneyLike,
@@ -38,7 +37,7 @@ import { journalLinesFrom } from '@/server/services/invoiceAccrualService'
 import { allocateToInstallments } from '@/server/services/installmentReconciliationService' // [P3-09]
 import * as settingsService from '@/server/services/settingsService'
 import * as auditService from '@/server/services/auditService'
-import * as storage from '@/lib/storage'
+import { prepareEvidence } from '@/server/services/financeEvidenceService'
 import * as algolia from '@/server/services/algoliaService'
 import { assertChequeAccount, chequeNeedsClearing } from '@/server/lib/chequeClearing' // [P7-01]
 import { SETTING_KEYS } from '@shared/types/settings'
@@ -220,35 +219,6 @@ export function paymentPlan(input: {
 // ─────────────────────────────────────────────────────────────────────────────
 // RECORD
 // ─────────────────────────────────────────────────────────────────────────────
-
-interface PreparedEvidence { fileId: string; kind: FinancialEvidenceKind; fileName: string; mimeType: string; sizeBytes: number; sha256: string }
-
-/** Read the uploaded files once, before the transaction: the checksum needs the bytes, and the transaction must stay short. */
-async function prepareEvidence(items: RecordPaymentV2Input['evidence']): Promise<PreparedEvidence[]> {
-  const out: PreparedEvidence[] = []
-  for (const item of items ?? []) {
-    if (!item.fileId.startsWith(`${storage.FILE_PREFIX.FINANCE_EVIDENCE}_`)) {
-      throw new FinancialError('VALIDATION_ERROR', 422, 'Evidence must be a file uploaded to the finance evidence area.')
-    }
-    let meta: storage.FileMetadata
-    let bytes: ArrayBuffer
-    try {
-      meta = await storage.getFileMetadata(item.fileId)
-      bytes = (await storage.streamFile(item.fileId)).buffer
-    } catch {
-      throw new FinancialError('VALIDATION_ERROR', 422, 'An evidence file could not be found. Upload it again.')
-    }
-    out.push({
-      fileId: item.fileId,
-      kind: item.kind as FinancialEvidenceKind,
-      fileName: meta.name,
-      mimeType: meta.mimeType,
-      sizeBytes: meta.sizeBytes,
-      sha256: crypto.createHash('sha256').update(Buffer.from(bytes)).digest('hex'),
-    })
-  }
-  return out
-}
 
 function duplicateReference(existing: { id: string; paymentNumber: string | null } | null): FinancialError {
   return new FinancialError(
