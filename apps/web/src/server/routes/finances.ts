@@ -101,7 +101,7 @@ import {
   CreateScholarshipSchema,
   CreateInstallmentPlanSchema,
   CreateLibraryFineSchema,
-  CreateBudgetSchema,
+  CreateBudgetSchema, UpdateBudgetSchema,
   AddInvoiceLineItemSchema,
   BulkGenerateInvoicesSchema,
   CreateStudentFeeCommitmentSchema,
@@ -1503,6 +1503,45 @@ financesRouter.post('/budget', verifyAuth, requireFinancePermission('budget.mana
     res.status(201).json(budget)
   } catch (err: unknown) {
     return sendError(res, err, { tags: { module: 'finances', route: 'budget-create' } })
+  }
+})
+
+// Change a line. A new amount for an approved line waits for High Rank (`/budget/:id/change/...`).
+financesRouter.patch('/budget/:id', verifyAuth, requireFinancePermission('budget.manage'), idempotent(), async (req, res) => {
+  const parsed = UpdateBudgetSchema.safeParse(req.body ?? {})
+  if (!parsed.success) return res.status(400).json({ errors: parsed.error.flatten() })
+  try {
+    const idempotency = await financialIdempotency(req, 'budget.change')
+    const budget = await budgetService.changeBudget(String(req.params.id), parsed.data, req.user!.uid, req.user!.role, { idempotency })
+    return res.status(replayAwareStatus(res, idempotency)).json(budget)
+  } catch (err: unknown) {
+    return sendError(res, err, { tags: { module: 'finances', route: 'budget-change' } })
+  }
+})
+
+financesRouter.post('/budget/:id/change/approve', verifyAuth, requireFinancePermission('budget.approve'), idempotent(), async (req, res) => {
+  try {
+    const idempotency = await financialIdempotency(req, 'budget.change.approve')
+    const budget = await budgetService.decideBudgetChange(
+      String(req.params.id), 'APPROVE', req.user!.uid, req.user!.role, undefined, { idempotency },
+    )
+    return res.status(replayAwareStatus(res, idempotency)).json(budget)
+  } catch (err: unknown) {
+    return sendError(res, err, { tags: { module: 'finances', route: 'budget-change-approve' } })
+  }
+})
+
+financesRouter.post('/budget/:id/change/reject', verifyAuth, requireFinancePermission('budget.approve'), idempotent(), async (req, res) => {
+  const parsed = RejectBudgetSchema.safeParse(req.body ?? {})
+  if (!parsed.success) return res.status(400).json({ errors: parsed.error.flatten() })
+  try {
+    const idempotency = await financialIdempotency(req, 'budget.change.reject')
+    const budget = await budgetService.decideBudgetChange(
+      String(req.params.id), 'REJECT', req.user!.uid, req.user!.role, parsed.data.reason, { idempotency },
+    )
+    return res.status(replayAwareStatus(res, idempotency)).json(budget)
+  } catch (err: unknown) {
+    return sendError(res, err, { tags: { module: 'finances', route: 'budget-change-reject' } })
   }
 })
 

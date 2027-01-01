@@ -1,7 +1,11 @@
 'use client'
 
 import { useState } from 'react'
-import { useApproveBudget, useBudgetVsActual, useCreateBudget, useRejectBudget, useSubmitBudget } from '@/hooks/useFinances'
+import {
+  useApproveBudget, useBudgetVsActual, useChangeBudget, useCreateBudget, useDecideBudgetChange, useRejectBudget,
+  useSubmitBudget, type BudgetLine,
+} from '@/hooks/useFinances'
+import { Modal, MODAL_BTN_PRIMARY, MODAL_BTN_SECONDARY } from '@/components/shared/Modal'
 import { useBudgetWindows } from '@/hooks/useProcurement'
 import { useFinanceAccess, usePermissions } from '@/hooks/usePermissions'
 import { useDepartmentTitles } from '@/hooks/useSettings'
@@ -36,6 +40,9 @@ export function BudgetTab({ academicYear, term: viewingTerm }: { academicYear: s
   const submitStep = useSubmitBudget()
   const approveStep = useApproveBudget()
   const rejectStep = useRejectBudget()
+  const decideChange = useDecideBudgetChange()
+  const [editing, setEditing] = useState<BudgetLine | null>(null)
+  const showActions = canManageBudget || canSubmitBudget || canApproveBudget
   // [PRODUCTION FIX 2026-07-28] Budget.department was free-text with no
   // create UI at all (confirmed: CreateBudgetSchema/createBudget had zero
   // callers). Now that a create form exists, department is a real select
@@ -290,7 +297,7 @@ export function BudgetTab({ academicYear, term: viewingTerm }: { academicYear: s
                     ['Department', 'left'], ['Category', 'left'], ['Applies to', 'left'],
                     ['Status', 'left'],
                     ['Allocated', 'right'], ['Committed', 'right'], ['Spent', 'right'], ['Available', 'right'], ['Used', 'left'],
-                    ...(canSubmitBudget || canApproveBudget ? [['Action', 'left']] : []),
+                    ...(showActions ? [['Action', 'left']] : []),
                   ].map(([h, align]) => (
                     <th key={h} className={`${align === 'right' ? 'text-right' : 'text-left'} px-4 py-3 font-heading text-xs text-muted font-semibold`}>
                       {h}
@@ -321,7 +328,14 @@ export function BudgetTab({ academicYear, term: viewingTerm }: { academicYear: s
                           <p className="text-xs text-muted mt-1 max-w-48">{b.decisionReason}</p>
                         )}
                       </td>
-                      <td className="px-4 py-3 text-right tabular">{formatMWK(b.allocated)}</td>
+                      <td className="px-4 py-3 text-right tabular">
+                        {formatMWK(b.allocated)}
+                        {b.pendingAllocated != null && (
+                          <p className="text-xs text-muted mt-1 max-w-48 ml-auto">
+                            Change to {formatMWK(b.pendingAllocated)} awaiting approval{b.pendingReason ? `: ${b.pendingReason}` : ''}
+                          </p>
+                        )}
+                      </td>
                       <td className="px-4 py-3 text-right tabular text-muted">{formatMWK(b.committed)}</td>
                       <td className="px-4 py-3 text-right tabular">{formatMWK(b.spent)}</td>
                       <td
@@ -340,9 +354,41 @@ export function BudgetTab({ academicYear, term: viewingTerm }: { academicYear: s
                           <span className="text-xs text-muted tabular">{pct}%</span>
                         </div>
                       </td>
-                      {(canSubmitBudget || canApproveBudget) && (
+                      {showActions && (
                         <td className="px-4 py-3">
                           <div className="flex flex-wrap gap-2">
+                            {canManageBudget && (b.approvalStatus === 'DRAFT' || b.approvalStatus === 'APPROVED') && b.pendingAllocated == null && (
+                              <button
+                                type="button"
+                                onClick={() => setEditing(b)}
+                                className="rounded-lg border border-base px-3 py-1.5 text-xs font-semibold min-h-11"
+                              >
+                                Edit
+                              </button>
+                            )}
+                            {b.pendingAllocated != null && canApproveBudget && (
+                              <>
+                                <button
+                                  type="button"
+                                  disabled={decideChange.isPending}
+                                  onClick={() => decideChange.mutate({ budgetId: b.id, decision: 'approve' })}
+                                  className="rounded-lg bg-brand-deep text-white px-3 py-1.5 text-xs font-semibold min-h-11 disabled:opacity-60"
+                                >
+                                  Approve change
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={decideChange.isPending}
+                                  onClick={async () => {
+                                    const reason = await ask('Why is this change rejected?')
+                                    if (reason) decideChange.mutate({ budgetId: b.id, decision: 'reject', reason })
+                                  }}
+                                  className="rounded-lg border border-base px-3 py-1.5 text-xs font-semibold min-h-11 disabled:opacity-60"
+                                >
+                                  Reject change
+                                </button>
+                              </>
+                            )}
                             {b.approvalStatus === 'DRAFT' && canSubmitBudget && (
                               <button
                                 type="button"
@@ -387,7 +433,66 @@ export function BudgetTab({ academicYear, term: viewingTerm }: { academicYear: s
           </div>
         </>
       )}
+      {editing && <EditBudgetDialog line={editing} onClose={() => setEditing(null)} />}
       {dialog}
     </div>
+  )
+}
+
+/** Change a line's amount or note. A new amount for an approved line is sent for approval (when approval is on). */
+function EditBudgetDialog({ line, onClose }: { line: BudgetLine; onClose: () => void }) {
+  const change = useChangeBudget()
+  const [amount, setAmount] = useState(String(line.allocated))
+  const [note, setNote] = useState(line.description ?? '')
+  const [reason, setReason] = useState('')
+  const amountChanged = Number(amount) !== line.allocated
+  const needsReason = amountChanged && line.approvalStatus === 'APPROVED'
+  const nothing = !amountChanged && note.trim() === (line.description ?? '')
+  const blocked = nothing || !(Number(amount) > 0) || (needsReason && !reason.trim()) || change.isPending
+  const input = 'w-full border border-base rounded-xl px-3 py-2.5 text-sm bg-page text-body min-h-11'
+
+  return (
+    <Modal
+      title={`Edit ${line.department} · ${line.category.charAt(0) + line.category.slice(1).toLowerCase()}`}
+      description={`Spent ${formatMWK(line.spent)}, committed ${formatMWK(line.committed)}. The amount cannot go below the two together.`}
+      onClose={onClose}
+      size="md"
+      onSubmit={(e) => {
+        e.preventDefault()
+        if (blocked) return
+        change.mutate(
+          {
+            budgetId: line.id,
+            ...(amountChanged ? { allocated: Number(amount) } : {}),
+            description: note,
+            ...(needsReason ? { reason: reason.trim() } : {}),
+          },
+          { onSuccess: onClose },
+        )
+      }}
+      footer={
+        <>
+          <button type="button" className={MODAL_BTN_SECONDARY} onClick={onClose}>Cancel</button>
+          <button type="submit" className={MODAL_BTN_PRIMARY} disabled={blocked}>Save change</button>
+        </>
+      }
+    >
+      <div className="space-y-3">
+        <label className="block text-sm">
+          <span className="block mb-1 text-muted">Allocated (MWK)</span>
+          <input type="number" min="0" step="0.01" className={input} value={amount} onChange={(e) => setAmount(e.target.value)} />
+        </label>
+        <label className="block text-sm">
+          <span className="block mb-1 text-muted">Note</span>
+          <input className={input} maxLength={500} value={note} onChange={(e) => setNote(e.target.value)} />
+        </label>
+        {needsReason && (
+          <label className="block text-sm">
+            <span className="block mb-1 text-muted">Reason for the new amount</span>
+            <textarea className={input} rows={2} maxLength={500} value={reason} onChange={(e) => setReason(e.target.value)} />
+          </label>
+        )}
+      </div>
+    </Modal>
   )
 }

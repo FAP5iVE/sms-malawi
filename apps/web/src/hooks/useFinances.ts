@@ -347,6 +347,9 @@ export function useRejectExpense() {
 }
 
 export interface BudgetLine {
+  /** A new amount waiting for approval, and why. */
+  pendingAllocated?: number | null
+  pendingReason?: string | null
   id: string
   department: string
   category: string
@@ -465,6 +468,28 @@ function useBudgetStep(step: 'submit' | 'approve' | 'reject', success: string, f
       apiAction(`budget-${step}:${vars.budgetId}`, `/finances/budget/${vars.budgetId}/${step}`, {
         method: 'POST',
         ...(step === 'reject' ? { body: JSON.stringify({ reason: vars.reason ?? '' }) } : {}),
+      }),
+    onSettled: () => qc.invalidateQueries({ queryKey: queryKeys.finances.all() }),
+  })
+}
+/** Change a budget line's amount or note. A new amount for an approved line waits for another person. */
+export function useChangeBudget() {
+  const qc = useQueryClient()
+  return useMutation({
+    meta: { successMessage: 'Budget change saved', failureTitle: 'Could not change the budget' },
+    mutationFn: ({ budgetId, ...body }: { budgetId: string; allocated?: number; description?: string; reason?: string }) =>
+      apiAction(`budget-change:${budgetId}`, `/finances/budget/${budgetId}`, { method: 'PATCH', body: JSON.stringify(body) }),
+    onSettled: () => qc.invalidateQueries({ queryKey: queryKeys.finances.all() }),
+  })
+}
+export function useDecideBudgetChange() {
+  const qc = useQueryClient()
+  return useMutation({
+    meta: { failureTitle: 'Could not decide the budget change' },
+    mutationFn: ({ budgetId, decision, reason }: { budgetId: string; decision: 'approve' | 'reject'; reason?: string }) =>
+      apiAction(`budget-change-${decision}:${budgetId}`, `/finances/budget/${budgetId}/change/${decision}`, {
+        method: 'POST',
+        ...(decision === 'reject' ? { body: JSON.stringify({ reason: reason ?? '' }) } : {}),
       }),
     onSettled: () => qc.invalidateQueries({ queryKey: queryKeys.finances.all() }),
   })

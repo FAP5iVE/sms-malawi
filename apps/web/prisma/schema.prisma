@@ -1117,6 +1117,11 @@ model Budget {
   approvedAt      DateTime?
   decisionReason  String?
   version         Int                  @default(0)
+  // A change to the amount of an approved line waits here for another person. The line keeps its old amount until then.
+  pendingAllocated Decimal?            @db.Decimal(12, 2)
+  pendingReason    String?
+  pendingByUid     String?
+  pendingAt        DateTime?
   expenses            Expense[]
   expenseAllocations  ExpenseBudgetAllocation[]
 

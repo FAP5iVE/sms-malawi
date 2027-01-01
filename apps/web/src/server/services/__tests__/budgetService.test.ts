@@ -35,7 +35,7 @@ vi.mock('@/server/services/settingsService', () => ({
 }))
 
 import {
-  approveBudget, budgetPosition, createBudget, rejectBudget, submitBudget, updateBudgetSpent,
+  approveBudget, budgetPosition, changeBudget, createBudget, decideBudgetChange, rejectBudget, submitBudget, updateBudgetSpent,
 } from '../budgetService'
 
 const dec = (v: string | number) => new Decimal(v)
@@ -306,5 +306,71 @@ describe('the single position (X-31)', () => {
     h.prisma.expenseBudgetAllocation.groupBy.mockResolvedValue([])
     const [row] = await budgetPosition('2026/2027')
     expect(row).toMatchObject({ committed: 0, spent: 0, allocationsTotal: 0, available: 500 })
+  })
+})
+
+// ─────────────────────────────────────────────────────────────────────────────
+describe('changing a budget line', () => {
+  const current = (over: Record<string, unknown> = {}) =>
+    line('b1', { pendingAllocated: null, pendingByUid: null, pendingReason: null, ...over })
+  beforeEach(() => {
+    h.prisma.budget.findMany.mockResolvedValue([current({ spent: dec('4000') })])
+    h.prisma.budgetCommitment.groupBy.mockResolvedValue([])
+    h.prisma.expenseBudgetAllocation.groupBy.mockResolvedValue([])
+    h.prisma.budget.findUnique.mockResolvedValue(current())
+    h.prisma.budget.update.mockImplementation(async ({ data }: { data: Record<string, unknown> }) => ({ ...current(), ...data }))
+  })
+  const written = () => h.prisma.budget.update.mock.calls[0]![0].data as Record<string, unknown>
+
+  it('flag off: a new amount applies at once', async () => {
+    await changeBudget('b1', { allocated: 12000 }, 'maker', 'finance')
+    expect(written()).toMatchObject({ allocated: 12000 })
+    expect(written()).not.toHaveProperty('pendingAllocated')
+  })
+
+  it('flag on: a new amount for an approved line waits, and the line keeps its amount', async () => {
+    h.v2.expenses = true
+    await changeBudget('b1', { allocated: 12000, reason: 'More pupils' }, 'maker', 'finance')
+    expect(written()).toMatchObject({ pendingAllocated: 12000, pendingByUid: 'maker', pendingReason: 'More pupils' })
+    expect(written()).not.toHaveProperty('allocated')
+  })
+
+  it('flag on: a draft changes at once, and an approved line needs a reason', async () => {
+    h.v2.expenses = true
+    h.prisma.budget.findUnique.mockResolvedValueOnce(current({ approvalStatus: 'DRAFT' }))
+    await changeBudget('b1', { allocated: 12000 }, 'maker', 'finance')
+    expect(written()).toMatchObject({ allocated: 12000 })
+    await expect(changeBudget('b1', { allocated: 12000 }, 'maker', 'finance')).rejects.toMatchObject({ status: 400 })
+  })
+
+  it('refuses an amount below what is spent and committed', async () => {
+    await expect(changeBudget('b1', { allocated: 3999 }, 'maker', 'finance')).rejects.toMatchObject({ status: 400 })
+    expect(h.prisma.budget.update).not.toHaveBeenCalled()
+  })
+
+  it.each(['SUBMITTED', 'REJECTED'])('refuses a %s line', async (approvalStatus) => {
+    h.prisma.budget.findUnique.mockResolvedValue(current({ approvalStatus }))
+    await expect(changeBudget('b1', { allocated: 12000 }, 'maker', 'finance')).rejects.toMatchObject({ code: 'STATE_CONFLICT' })
+  })
+
+  it('a second change is refused while one waits', async () => {
+    h.prisma.budget.findUnique.mockResolvedValue(current({ pendingAllocated: dec('11000'), pendingByUid: 'maker' }))
+    await expect(changeBudget('b1', { allocated: 12000 }, 'maker', 'finance')).rejects.toMatchObject({ code: 'STATE_CONFLICT' })
+  })
+
+  it('approval moves the waiting amount onto the line; the person who asked cannot give it', async () => {
+    h.prisma.budget.findUnique.mockResolvedValue(current({ pendingAllocated: dec('12000'), pendingByUid: 'maker' }))
+    await expect(decideBudgetChange('b1', 'APPROVE', 'maker', 'high_rank')).rejects.toMatchObject({ code: 'SEGREGATION_VIOLATION' })
+    expect(h.prisma.budget.update).not.toHaveBeenCalled()
+    await decideBudgetChange('b1', 'APPROVE', 'boss', 'high_rank')
+    expect(written()).toMatchObject({ allocated: dec('12000'), pendingAllocated: null, pendingByUid: null })
+  })
+
+  it('rejecting needs a reason and leaves the amount alone', async () => {
+    h.prisma.budget.findUnique.mockResolvedValue(current({ pendingAllocated: dec('12000'), pendingByUid: 'maker' }))
+    await expect(decideBudgetChange('b1', 'REJECT', 'boss', 'high_rank')).rejects.toMatchObject({ status: 400 })
+    await decideBudgetChange('b1', 'REJECT', 'boss', 'high_rank', 'Not this term')
+    expect(written()).not.toHaveProperty('allocated')
+    expect(written()).toMatchObject({ pendingAllocated: null })
   })
 })

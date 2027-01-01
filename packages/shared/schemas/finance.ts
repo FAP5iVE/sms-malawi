@@ -327,6 +327,13 @@ export const CreateBudgetSchema = z.object({
   budgetWindowId: z.string().optional(),
 })
 
+/** A change to an existing budget line. `reason` is needed when the amount of an approved line changes. */
+export const UpdateBudgetSchema = z.object({
+  allocated: z.number().positive().optional(),
+  description: z.string().max(500).optional(),
+  reason: z.string().max(500).optional(),
+})
+
 // ─── LIBRARY FINE ────────────────────────────────────────
 // [R21] studentId is now optional and staffId added alongside it — a
 // manually-assessed fine (damage/loss, "+ Assess Fine" in the Library
@@ -564,6 +571,7 @@ export type CreateStudentFeeCommitmentInput = z.infer<typeof CreateStudentFeeCom
 export type UpdateStudentFeeCommitmentInput = z.infer<typeof UpdateStudentFeeCommitmentSchema>
 export type CreateScholarshipInput = z.infer<typeof CreateScholarshipSchema>
 export type CreateBudgetInput = z.infer<typeof CreateBudgetSchema>
+export type UpdateBudgetInput = z.infer<typeof UpdateBudgetSchema>
 export type CreateInstallmentPlanInput = z.infer<typeof CreateInstallmentPlanSchema>
 export type CreateLibraryFineInput = z.infer<typeof CreateLibraryFineSchema>
 export type CreateChartAccountInput = z.infer<typeof CreateChartAccountSchema>

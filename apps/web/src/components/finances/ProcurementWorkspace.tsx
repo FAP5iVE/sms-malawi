@@ -12,7 +12,7 @@ import {
   useRequisitions, useRFQs, useQuotations, usePurchaseOrders, useGoodsReceipts, useBudgetWindows, useSuppliers,
   useCreateRequisition, useSubmitRequisition, useApproveRequisition, useReturnRequisition, useRejectRequisition, useCancelRequisition,
   useCreateRFQ, useCloseRFQ, useCreateQuotation, useSelectQuotation, useRejectQuotation,
-  useCreatePurchaseOrder, useApprovePurchaseOrder, useSendPurchaseOrder, useCancelPurchaseOrder,
+  useCreatePurchaseOrder, useApprovePurchaseOrder, useSendPurchaseOrder, useCancelPurchaseOrder, useClosePurchaseOrder,
   useCreateGoodsReceipt, useCompleteGoodsReceipt, useCreateSupplier,
   type PurchaseRequisition, type RFQRow, type QuotationRow, type PurchaseOrderRow, type Supplier,
 } from '@/hooks/useProcurement'
@@ -335,8 +335,16 @@ function QuotationForm({ onClose }: { onClose: () => void }) {
 // ── PURCHASE ORDERS ── (rebuilt: the draft imported useCreatePurchaseOrder but never called it)
 
 function PurchaseOrders() {
-  const { data = [], isLoading } = usePurchaseOrders(); const approve = useApprovePurchaseOrder(); const send = useSendPurchaseOrder(); const cancel = useCancelPurchaseOrder(); const [show, setShow] = useState(false)
+  const { data = [], isLoading } = usePurchaseOrders(); const approve = useApprovePurchaseOrder(); const send = useSendPurchaseOrder(); const cancel = useCancelPurchaseOrder(); const close = useClosePurchaseOrder(); const [show, setShow] = useState(false)
+  const { ask, dialog } = useReasonDialog()
+  // An order still part received needs a reason: closing it gives up the rest and releases its budget commitment.
+  async function closeOrder(r: PurchaseOrderRow) {
+    if (r.status !== 'PARTIALLY_RECEIVED') return close.mutate({ id: r.id })
+    const reason = await ask(`Why is ${r.poNumber} being closed before everything arrived?`)
+    if (reason) close.mutate({ id: r.id, data: { reason } })
+  }
   return <section className="space-y-4">
+    {dialog}
     <Header title="Purchase orders" action={<PermissionGuard permission="procurement.managePurchaseOrders"><button type="button" onClick={() => setShow(true)} className="button-primary"><Plus className="w-4 h-4" /> New PO</button></PermissionGuard>} />
     {show && <PurchaseOrderForm onClose={() => setShow(false)} />}
     <DataTable headers={['PO', 'Supplier', 'Status', 'Total', 'Actions']}>
@@ -348,7 +356,8 @@ function PurchaseOrders() {
         <td className="px-4 py-3 text-right">
           {(r.status === 'DRAFT' || r.status === 'PENDING_APPROVAL') && <Action onClick={() => approve.mutate({ id: r.id })} label="Approve">Approve</Action>}
           {r.status === 'APPROVED' && <Action onClick={() => send.mutate({ id: r.id })} label="Send">Send</Action>}
-          {!['FULLY_RECEIVED', 'CLOSED', 'CANCELLED'].includes(r.status) && <Action onClick={() => cancel.mutate({ id: r.id })} label="Cancel">Cancel</Action>}
+          {(r.status === 'FULLY_RECEIVED' || r.status === 'PARTIALLY_RECEIVED') && <PermissionGuard permission="procurement.managePurchaseOrders"><Action onClick={() => { void closeOrder(r) }} label={r.status === 'PARTIALLY_RECEIVED' ? 'Close short' : 'Close order'}>{r.status === 'PARTIALLY_RECEIVED' ? 'Close short' : 'Close'}</Action></PermissionGuard>}
+          {!['FULLY_RECEIVED', 'CLOSED', 'CLOSED_WITH_VARIANCE', 'CANCELLED'].includes(r.status) && <Action onClick={() => cancel.mutate({ id: r.id })} label="Cancel">Cancel</Action>}
         </td>
       </tr>)}
     </DataTable>

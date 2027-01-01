@@ -233,6 +233,11 @@ export function useCancelPurchaseOrder() {
   return useActionMutation('/procurement/purchase-orders', 'cancel', keys.orders())
 }
 
+/** [P4-04] Close a received order and release what its budget commitment still holds. */
+export function useClosePurchaseOrder() {
+  return useActionMutation('/procurement/purchase-orders', 'close', keys.orders())
+}
+
 export function useCreateGoodsReceipt() {
   return useMutationHelper('/procurement/goods-receipts', 'POST', keys.receipts())
 }

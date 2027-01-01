@@ -50,7 +50,7 @@ import {
 import { assertSegregation, resolvePerson } from '@/server/lib/selfReview'
 import { isFinanceV2 } from '@/server/services/settingsService'
 import { add, gt, lt, money, sub, toNumber, ZERO, type MoneyLike } from '@/lib/money'
-import type { CreateBudgetInput } from '@shared/schemas/finance'
+import type { CreateBudgetInput, UpdateBudgetInput } from '@shared/schemas/finance'
 
 /** The database refused a second live line for the same year, term, department and category (UQ-14). */
 function isLineKeyViolation(err: unknown): boolean {
@@ -126,6 +126,111 @@ export async function getBudgets(academicYear: string) {
   return prisma.budget.findMany({
     where: { academicYear },
     orderBy: [{ department: 'asc' }, { category: 'asc' }],
+  })
+}
+
+// ─── CHANGING A LINE ─────────────────────────────────────────────────────────────
+
+/** A line cannot be cut below what is already spent on it and promised against it. */
+async function assertNotBelowUsed(tx: FinancialTx, budget: Budget, allocated: MoneyLike): Promise<void> {
+  const [row] = await budgetPosition(budget.academicYear, { budgetIds: [budget.id] }, tx)
+  const used = add(row?.spent ?? 0, row?.committed ?? 0)
+  if (lt(allocated, used)) {
+    throw new FinancialError(
+      'VALIDATION_ERROR', 400,
+      `This line already has MWK ${toNumber(used).toLocaleString('en-US')} spent or committed, so it cannot be set below that.`,
+      { used: toNumber(used) },
+    )
+  }
+}
+
+/**
+ * Change an existing line. A draft, or any line while finance.v2.expenses is off, changes at once. A new amount for an
+ * APPROVED line waits for another person (decideBudgetChange) and the line keeps working with the old amount until then.
+ */
+export async function changeBudget(
+  id: string, input: UpdateBudgetInput, actorUid: string, actorRole: string, options: BudgetStepOptions = {},
+) {
+  const needsApproval = await isFinanceV2('expenses')
+  return runFinancialTransaction({ actorUid, idempotency: options.idempotency }, async (tx) => {
+    const current = await lockBudget(tx, id)
+    if (current.approvalStatus === 'REJECTED') {
+      throw new FinancialError('STATE_CONFLICT', 409, 'A rejected line is final. Raise a new one.')
+    }
+    if (current.approvalStatus === 'SUBMITTED') {
+      throw new FinancialError('STATE_CONFLICT', 409, 'This line is waiting for approval. Approve or reject it before changing it.')
+    }
+    const newAmount = input.allocated !== undefined && !money(input.allocated).equals(money(current.allocated))
+      ? input.allocated : null
+    const description = input.description === undefined ? undefined : input.description.trim() || null
+    const newDescription = description !== undefined && description !== current.description
+    if (newAmount === null && !newDescription) {
+      throw new FinancialError('VALIDATION_ERROR', 400, 'There is nothing to change.')
+    }
+    const waits = newAmount !== null && needsApproval && current.approvalStatus === 'APPROVED'
+    const reason = input.reason?.trim()
+    if (newAmount !== null) {
+      await assertNotBelowUsed(tx, current, newAmount)
+      if (current.pendingAllocated !== null) {
+        throw new FinancialError('STATE_CONFLICT', 409, 'A change to this line is already waiting for approval.')
+      }
+    }
+    if (waits && !reason) throw new FinancialError('VALIDATION_ERROR', 400, 'Give a reason for changing an approved line.')
+
+    const saved = await tx.budget.update({
+      where: { id },
+      data: {
+        ...(newDescription ? { description } : {}),
+        ...(newAmount !== null
+          ? waits
+            ? { pendingAllocated: newAmount, pendingReason: reason!, pendingByUid: actorUid, pendingAt: new Date() }
+            : { allocated: newAmount }
+          : {}),
+        version: { increment: 1 },
+      },
+    })
+    await auditService.recordFinancial(tx, {
+      action: waits ? 'finance.budget_change_requested' : 'finance.budget_changed',
+      entityType: 'Budget', entityId: id, actorUid, actorRole, ...(reason ? { reason } : {}),
+      before: { allocated: current.allocated, description: current.description },
+      after: { allocated: newAmount ?? current.allocated, description: saved.description },
+    })
+    return saved
+  })
+}
+
+/** Approve or reject a waiting change. Never by the person who asked for it (SoD-01). */
+export async function decideBudgetChange(
+  id: string, decision: 'APPROVE' | 'REJECT', actorUid: string, actorRole: string, reason?: string,
+  options: BudgetStepOptions = {},
+) {
+  const why = reason?.trim()
+  if (decision === 'REJECT' && !why) throw new FinancialError('VALIDATION_ERROR', 400, 'Give a reason for rejecting this change.')
+  return runFinancialTransaction({ actorUid, idempotency: options.idempotency }, async (tx) => {
+    const current = await lockBudget(tx, id)
+    if (current.pendingAllocated === null || current.pendingByUid === null) {
+      throw new FinancialError('STATE_CONFLICT', 409, 'No change is waiting on this budget line.')
+    }
+    assertSegregation(
+      'SoD-01', await resolvePerson(tx, actorUid), await resolvePerson(tx, current.pendingByUid),
+      'You asked for this change, so another approver must decide on it.',
+    )
+    if (decision === 'APPROVE') await assertNotBelowUsed(tx, current, current.pendingAllocated)
+    const saved = await tx.budget.update({
+      where: { id },
+      data: {
+        ...(decision === 'APPROVE' ? { allocated: current.pendingAllocated } : {}),
+        pendingAllocated: null, pendingReason: null, pendingByUid: null, pendingAt: null,
+        version: { increment: 1 },
+      },
+    })
+    await auditService.recordFinancial(tx, {
+      action: decision === 'APPROVE' ? 'finance.budget_change_approved' : 'finance.budget_change_rejected',
+      entityType: 'Budget', entityId: id, actorUid, actorRole, ...(why ? { reason: why } : {}),
+      before: { allocated: current.allocated, requested: current.pendingAllocated },
+      after: { allocated: saved.allocated },
+    })
+    return saved
   })
 }
 
@@ -243,6 +348,9 @@ export interface BudgetPositionRow {
   approvedAt: Date | null
   decisionReason: string | null
   allocated: number
+  /** A new amount waiting for approval; the line works with `allocated` until it is approved. */
+  pendingAllocated: number | null
+  pendingReason: string | null
   /** Money promised to open requisitions and purchase orders and not yet spent. */
   committed: number
   /** The cache on the budget line (`Budget.spent`). */
@@ -318,6 +426,8 @@ export async function budgetPosition(
       approvedAt: b.approvedAt,
       decisionReason: b.decisionReason,
       allocated: toNumber(b.allocated),
+      pendingAllocated: b.pendingAllocated == null ? null : toNumber(b.pendingAllocated),
+      pendingReason: b.pendingReason ?? null,
       committed: toNumber(committed),
       spent: toNumber(b.spent),
       allocationsTotal: toNumber(allocatedById.get(b.id) ?? ZERO),

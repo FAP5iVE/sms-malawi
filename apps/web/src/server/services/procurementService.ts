@@ -979,7 +979,7 @@ export async function sendPurchaseOrder(id: string, actorUid: string, actorRole:
 export async function cancelPurchaseOrder(id: string, actorUid: string, actorRole: UserRole) {
   const po = await prisma.purchaseOrder.findUnique({ where: { id } })
   if (!po) throw Object.assign(new Error('Purchase order not found.'), { status: 404 })
-  if (['FULLY_RECEIVED', 'CLOSED', 'CANCELLED'].includes(po.status))
+  if (['FULLY_RECEIVED', 'CLOSED', 'CLOSED_WITH_VARIANCE', 'CANCELLED'].includes(po.status))
     throw Object.assign(new Error('This purchase order can no longer be cancelled.'), {
       status: 409,
     })
