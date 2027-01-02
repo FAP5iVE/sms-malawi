@@ -5,6 +5,7 @@ import {
   useApproveBudget, useBudgetVsActual, useChangeBudget, useCreateBudget, useDecideBudgetChange, useRejectBudget,
   useSubmitBudget, type BudgetLine,
 } from '@/hooks/useFinances'
+import { BudgetLineDetailDialog } from '@/components/finances/BudgetLineDetail'
 import { Modal, MODAL_BTN_PRIMARY, MODAL_BTN_SECONDARY } from '@/components/shared/Modal'
 import { useBudgetWindows } from '@/hooks/useProcurement'
 import { useFinanceAccess, usePermissions } from '@/hooks/usePermissions'
@@ -42,6 +43,7 @@ export function BudgetTab({ academicYear, term: viewingTerm }: { academicYear: s
   const rejectStep = useRejectBudget()
   const decideChange = useDecideBudgetChange()
   const [editing, setEditing] = useState<BudgetLine | null>(null)
+  const [detailOf, setDetailOf] = useState<BudgetLine | null>(null)
   const showActions = canManageBudget || canSubmitBudget || canApproveBudget
   // [PRODUCTION FIX 2026-07-28] Budget.department was free-text with no
   // create UI at all (confirmed: CreateBudgetSchema/createBudget had zero
@@ -310,7 +312,12 @@ export function BudgetTab({ academicYear, term: viewingTerm }: { academicYear: s
                   const pct = b.allocated > 0 ? Math.round(((b.spent + b.committed) / b.allocated) * 100) : 0
                   return (
                     <tr key={b.id} className="border-b border-base hover:bg-page">
-                      <td className="px-4 py-3 font-medium">{b.department}</td>
+                      <td className="px-4 py-3 font-medium">
+                        <button type="button" onClick={() => setDetailOf(b)} className="min-h-11 text-left font-medium text-tone-teal app-action"
+                          aria-label={`What is charged to ${b.department} ${b.category.toLowerCase()}`}>
+                          {b.department}
+                        </button>
+                      </td>
                       <td className="px-4 py-3">{b.category.charAt(0) + b.category.slice(1).toLowerCase()}</td>
                       <td className="px-4 py-3 text-muted">{b.term ? `Term ${b.term}` : 'Full year'}</td>
                       <td className="px-4 py-3">
@@ -434,6 +441,7 @@ export function BudgetTab({ academicYear, term: viewingTerm }: { academicYear: s
         </>
       )}
       {editing && <EditBudgetDialog line={editing} onClose={() => setEditing(null)} />}
+      {detailOf && <BudgetLineDetailDialog budgetId={detailOf.id} title={detailOf.department} onClose={() => setDetailOf(null)} />}
       {dialog}
     </div>
   )

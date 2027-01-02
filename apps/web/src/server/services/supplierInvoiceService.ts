@@ -24,6 +24,7 @@
 import 'server-only'
 import crypto from 'node:crypto'
 import type { Prisma, SupplierInvoice, SupplierPaymentDetail } from '@prisma/client'
+import { lookupNames } from '@/server/services/approvals/helpers'
 import { prisma } from '@/lib/prisma'
 import { FILE_PREFIX, assertUploadAllowed, uploadFile } from '@/lib/storage'
 import { FinancialError } from '@/server/lib/financialUnitOfWork'
@@ -562,4 +563,15 @@ export async function retirePaymentDetail(id: string, actorUid: string, actorRol
 export async function listPaymentDetails(supplierId: string) {
   const rows = await prisma.supplierPaymentDetail.findMany({ where: { supplierId }, orderBy: { createdAt: 'desc' } })
   return rows.map(viewOf)
+}
+
+/** Payment details still in use or waiting, across suppliers. The ones waiting for approval come first. */
+export async function listAllPaymentDetails() {
+  const rows = await prisma.supplierPaymentDetail.findMany({
+    where: { status: { not: 'RETIRED' } },
+    include: { supplier: { select: { name: true } } },
+    orderBy: [{ status: 'asc' }, { createdAt: 'desc' }],
+  })
+  const names = await lookupNames(rows.map((r) => r.createdByUid))
+  return rows.map((row) => ({ ...viewOf(row), supplierName: row.supplier.name, createdByName: names.get(row.createdByUid) ?? null }))
 }

@@ -20,7 +20,7 @@
  */
 import { Router } from 'express'
 import { verifyAuth } from '@/lib/verifyAuth'
-import { requirePermission } from '@/server/middleware/verifyPermission'
+import { requireAnyPermission, requirePermission } from '@/server/middleware/verifyPermission'
 import {
   CreatePurchaseRequisitionSchema, ReviewRequisitionSchema, RejectRequisitionSchema,
   CreateSupplierSchema, CreateRFQSchema, RecordQuotationSchema,
@@ -213,9 +213,10 @@ procurementRouter.post('/purchase-orders/:id/cancel', verifyAuth, requirePermiss
   })
 
 // ── SUPPLIER INVOICES AND THE THREE-WAY MATCH [P4-06]
+// Finance records invoices and payment details; High Rank approves them, so both must be able to read them.
 const invoiceUpload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 10 * 1024 * 1024 } })
 
-procurementRouter.get('/supplier-invoices', verifyAuth, requirePermission('finance.manageSupplierInvoices'), async (req, res) => {
+procurementRouter.get('/supplier-invoices', verifyAuth, requireAnyPermission(['finance.manageSupplierInvoices', 'finance.approveSupplierInvoices']), async (req, res) => {
   const status = typeof req.query.status === 'string' ? req.query.status : undefined
   if (status && !['RECEIVED', 'MATCHED', 'DISPUTED', 'APPROVED', 'PAID', 'VOID'].includes(status)) {
     return res.status(400).json({ error: 'Unknown status.' })
@@ -226,15 +227,15 @@ procurementRouter.get('/supplier-invoices', verifyAuth, requirePermission('finan
   }))
 })
 
-procurementRouter.get('/supplier-invoices/awaiting', verifyAuth, requirePermission('finance.manageSupplierInvoices'), async (_req, res) => {
+procurementRouter.get('/supplier-invoices/awaiting', verifyAuth, requireAnyPermission(['finance.manageSupplierInvoices', 'finance.approveSupplierInvoices']), async (_req, res) => {
   res.json(await supplierInvoiceService.listOrdersAwaitingInvoice())
 })
 
-procurementRouter.get('/supplier-invoices/ageing', verifyAuth, requirePermission('finance.manageSupplierInvoices'), async (_req, res) => {
+procurementRouter.get('/supplier-invoices/ageing', verifyAuth, requireAnyPermission(['finance.manageSupplierInvoices', 'finance.approveSupplierInvoices']), async (_req, res) => {
   res.json(await supplierInvoiceService.supplierAgeing())
 })
 
-procurementRouter.get('/supplier-invoices/:id', verifyAuth, requirePermission('finance.manageSupplierInvoices'), async (req, res) => {
+procurementRouter.get('/supplier-invoices/:id', verifyAuth, requireAnyPermission(['finance.manageSupplierInvoices', 'finance.approveSupplierInvoices']), async (req, res) => {
   try {
     return res.json(await supplierInvoiceService.getSupplierInvoice(param(req.params.id) ?? ''))
   } catch (err: unknown) {
@@ -304,7 +305,7 @@ procurementRouter.post('/supplier-invoices/:id/approve', verifyAuth, requirePerm
 })
 
 // ── SUPPLIER PAYMENT DETAILS [P4-06] (X-46): the number is stored encrypted; screens see only its last four digits.
-procurementRouter.get('/suppliers/:id/payment-details', verifyAuth, requirePermission('finance.manageSupplierInvoices'), async (req, res) => {
+procurementRouter.get('/suppliers/:id/payment-details', verifyAuth, requireAnyPermission(['finance.manageSupplierInvoices', 'finance.approveSupplierInvoices']), async (req, res) => {
   res.json(await supplierInvoiceService.listPaymentDetails(param(req.params.id) ?? ''))
 })
 
@@ -316,6 +317,15 @@ procurementRouter.post('/suppliers/:id/payment-details', verifyAuth, requirePerm
     return res.status(201).json(await supplierInvoiceService.addPaymentDetail(param(req.params.id) ?? '', parsed.data, req.user.uid, req.user.role))
   } catch (err: unknown) {
     return sendError(res, err, { tags: { module: 'procurement', route: 'supplier-payment-detail-add' } })
+  }
+})
+
+// Every supplier's payment details in one list: what an approver works through.
+procurementRouter.get('/supplier-payment-details', verifyAuth, requireAnyPermission(['finance.manageSupplierInvoices', 'finance.approveSupplierInvoices']), async (_req, res) => {
+  try {
+    return res.json(await supplierInvoiceService.listAllPaymentDetails())
+  } catch (err: unknown) {
+    return sendError(res, err, { tags: { module: 'procurement', route: 'supplier-payment-details-list' } })
   }
 })
 

@@ -453,7 +453,15 @@ export async function getBudgetDetail(budgetId: string) {
       orderBy: { createdAt: 'desc' },
       include: { expense: { select: { id: true, description: true, category: true, incurredAt: true, status: true } } },
     }),
-    prisma.budgetCommitment.findMany({ where: { budgetId }, orderBy: { createdAt: 'desc' } }),
+    prisma.budgetCommitment.findMany({
+      where: { budgetId },
+      orderBy: { createdAt: 'desc' },
+      include: {
+        purchaseRequisition: { select: { requisitionNumber: true } },
+        purchaseOrder: { select: { poNumber: true } },
+        expense: { select: { description: true } },
+      },
+    }),
   ])
   return {
     budget: position[0] ?? null,
@@ -463,6 +471,8 @@ export async function getBudgetDetail(budgetId: string) {
     commitments: commitments.map((c) => ({
       id: c.id, status: c.status, amount: toNumber(c.amount),
       purchaseRequisitionId: c.purchaseRequisitionId, purchaseOrderId: c.purchaseOrderId, expenseId: c.expenseId,
+      // What the money is promised to, in the words people use: the order if there is one, else the requisition or expense.
+      what: c.purchaseOrder?.poNumber ?? c.purchaseRequisition?.requisitionNumber ?? c.expense?.description ?? null,
       createdAt: c.createdAt,
     })),
   }

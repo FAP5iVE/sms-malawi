@@ -8,9 +8,9 @@ Every server entry point, extracted from source by `test/security/endpointInvent
 
 | Measure | Count |
 |---|---:|
-| Express endpoints (mounted under `/api`) | 912 |
+| Express endpoints (mounted under `/api`) | 913 |
 | — mutations (non-GET) | 444 |
-| — with a role/permission gate | 822 (413 mutations) |
+| — with a role/permission gate | 823 (413 mutations) |
 | — signed-in only, with a declared policy | 65 |
 | — public (no identity) | 25 |
 | — declared `cron-or-admin` | 1 |
@@ -229,7 +229,7 @@ A student token passes `verifyAuth`; any mutation that is reachable without a ga
 | `stockValue.manage` | finance | finance | `finance.manageInventoryValuation` |
 | `stockValue.view` | admin, high_rank, finance | admin, high_rank, finance | `finance.viewInventoryValuation` |
 | `summary.view` | admin, high_rank, finance | admin, high_rank, finance | `finance.viewSummary` |
-| `supplierInvoice.view` | admin, high_rank, finance | finance | `finance.manageSupplierInvoices` |
+| `supplierInvoice.view` | admin, high_rank, finance | high_rank, finance | `finance.manageSupplierInvoices`, `finance.approveSupplierInvoices` |
 | `transfer.approve` | admin, high_rank | high_rank | `finance.approveTransfers` |
 | `transfer.manage` | admin, finance | finance | `finance.manageTransfers` |
 | `transfer.view` | admin, high_rank, finance | high_rank, finance | `finance.manageTransfers`, `finance.approveTransfers` |
@@ -1153,20 +1153,21 @@ Columns: **Client IDs** = path params plus `body` / `query` when the handler rea
 |  | GET | `/api/procurement/rfqs` | `requirePermission(procurement.manageRFQ)` |  | query |
 | ● | POST | `/api/procurement/rfqs` | `requirePermission(procurement.manageRFQ)` |  | body |
 | ● | POST | `/api/procurement/rfqs/:id/close` | `requirePermission(procurement.manageRFQ)` |  | :id |
-|  | GET | `/api/procurement/supplier-invoices` | `requirePermission(finance.manageSupplierInvoices)` |  | query |
+|  | GET | `/api/procurement/supplier-invoices` | `requireAnyPermission([finance.manageSupplierInvoices, finance.approveSupplierInvoices])` |  | query |
 | ● | POST | `/api/procurement/supplier-invoices` | `requirePermission(finance.manageSupplierInvoices)` |  | body |
-|  | GET | `/api/procurement/supplier-invoices/:id` | `requirePermission(finance.manageSupplierInvoices)` |  | :id |
+|  | GET | `/api/procurement/supplier-invoices/:id` | `requireAnyPermission([finance.manageSupplierInvoices, finance.approveSupplierInvoices])` |  | :id |
 | ● | POST | `/api/procurement/supplier-invoices/:id/approve` | `requirePermission(finance.approveSupplierInvoices)` |  | :id, body |
 | ● | POST | `/api/procurement/supplier-invoices/:id/dispute` | `requirePermission(finance.manageSupplierInvoices)` |  | :id, body |
 | ● | POST | `/api/procurement/supplier-invoices/:id/match` | `requirePermission(finance.manageSupplierInvoices)` |  | :id |
 | ● | POST | `/api/procurement/supplier-invoices/:id/void` | `requirePermission(finance.manageSupplierInvoices)` |  | :id, body |
-|  | GET | `/api/procurement/supplier-invoices/ageing` | `requirePermission(finance.manageSupplierInvoices)` |  | — |
-|  | GET | `/api/procurement/supplier-invoices/awaiting` | `requirePermission(finance.manageSupplierInvoices)` |  | — |
+|  | GET | `/api/procurement/supplier-invoices/ageing` | `requireAnyPermission([finance.manageSupplierInvoices, finance.approveSupplierInvoices])` |  | — |
+|  | GET | `/api/procurement/supplier-invoices/awaiting` | `requireAnyPermission([finance.manageSupplierInvoices, finance.approveSupplierInvoices])` |  | — |
+|  | GET | `/api/procurement/supplier-payment-details` | `requireAnyPermission([finance.manageSupplierInvoices, finance.approveSupplierInvoices])` |  | — |
 | ● | POST | `/api/procurement/supplier-payment-details/:id/approve` | `requirePermission(finance.approveSupplierInvoices)` |  | :id |
 | ● | POST | `/api/procurement/supplier-payment-details/:id/retire` | `requirePermission(finance.manageSupplierInvoices)` |  | :id |
 |  | GET | `/api/procurement/suppliers` | `requirePermission(procurement.manageSuppliers)` |  | — |
 | ● | POST | `/api/procurement/suppliers` | `requirePermission(procurement.manageSuppliers)` |  | body |
-|  | GET | `/api/procurement/suppliers/:id/payment-details` | `requirePermission(finance.manageSupplierInvoices)` |  | :id |
+|  | GET | `/api/procurement/suppliers/:id/payment-details` | `requireAnyPermission([finance.manageSupplierInvoices, finance.approveSupplierInvoices])` |  | :id |
 | ● | POST | `/api/procurement/suppliers/:id/payment-details` | `requirePermission(finance.manageSupplierInvoices)` |  | :id, body |
 
 ### promotion

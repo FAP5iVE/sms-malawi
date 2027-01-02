@@ -2,6 +2,7 @@
 
 import { useState } from 'react'
 import type { ReactNode } from 'react'
+import { SupplierPaymentDetailsDialog } from '@/components/finances/SupplierPaymentDetails'
 import { PermissionGuard } from '@/components/shared/PermissionGuard'
 import { formatMWK } from '@shared/constants/malawi'
 import { useViewingPeriod } from '@/hooks/useViewingPeriod'
@@ -471,6 +472,9 @@ function Suppliers() {
   const { data = [], isLoading } = useSuppliers()
   const create = useCreateSupplier()
   const [show, setShow] = useState(false)
+  const [showDetails, setShowDetails] = useState(false)
+  const { can } = usePermissions()
+  const seesDetails = can('finance.manageSupplierInvoices') || can('finance.approveSupplierInvoices')
   const [supplierCode, setSupplierCode] = useState(''); const [name, setName] = useState(''); const [contactPerson, setContactPerson] = useState('')
   const [phone, setPhone] = useState(''); const [email, setEmail] = useState('')
   function submit() {
@@ -480,7 +484,11 @@ function Suppliers() {
   }
   return <section className="space-y-4">
     <Header title="Suppliers"
-      action={<PermissionGuard permission="procurement.manageSuppliers"><button type="button" onClick={() => setShow(v => !v)} className="button-primary"><Plus className="w-4 h-4" /> New supplier</button></PermissionGuard>} />
+      action={<div className="flex flex-wrap gap-2">
+        {seesDetails && <button type="button" onClick={() => setShowDetails(true)} className="min-h-11 px-3 rounded-lg border border-base text-sm font-medium">Payment details</button>}
+        <PermissionGuard permission="procurement.manageSuppliers"><button type="button" onClick={() => setShow(v => !v)} className="button-primary"><Plus className="w-4 h-4" /> New supplier</button></PermissionGuard>
+      </div>} />
+    {showDetails && <SupplierPaymentDetailsDialog onClose={() => setShowDetails(false)} />}
     {show && <div className="grid sm:grid-cols-2 gap-3">
       <Field label="Supplier code"><input value={supplierCode} onChange={e => setSupplierCode(e.target.value)} className="input" placeholder="SUP-001" /></Field>
       <Field label="Name"><input value={name} onChange={e => setName(e.target.value)} className="input" /></Field>

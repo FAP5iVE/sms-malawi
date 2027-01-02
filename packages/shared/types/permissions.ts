@@ -1933,7 +1933,7 @@ export const FINANCE_GATES = {
   'expensePayment.view':   { permissions: ['finance.viewExpenses'], before: roles('admin', 'high_rank', 'finance') },
   'expensePayment.record': { permissions: ['finance.recordExpensePayment'], before: roles('admin', 'finance') },
   'expensePayment.approve': { permissions: ['finance.approveExpensePayment'], before: roles('admin', 'high_rank') },
-  'supplierInvoice.view':  { permissions: ['finance.manageSupplierInvoices'], before: roles('admin', 'high_rank', 'finance') },
+  'supplierInvoice.view':  { permissions: ['finance.manageSupplierInvoices', 'finance.approveSupplierInvoices'], before: roles('admin', 'high_rank', 'finance') },
   // Itemised closing of an advance: Finance records what was spent or returned; High Rank writes off (the service checks which).
   'advance.reconcileItems': { permissions: ['assets.manageAdvances', 'finance.approveAdvanceWriteOff'], before: anyOf('assets.manageAdvances') },
 

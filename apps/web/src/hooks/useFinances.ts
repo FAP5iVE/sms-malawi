@@ -459,6 +459,20 @@ function usePaymentDecision(step: 'approve' | 'reject', success: string, failure
 export const useApproveExpensePayment = () => usePaymentDecision('approve', 'Payment approved and booked', 'Could not approve the payment')
 export const useRejectExpensePayment = () => usePaymentDecision('reject', 'Payment rejected', 'Could not reject the payment')
 
+export interface BudgetLineDetail {
+  budget: { allocated: number; committed: number; spent: number; available: number } | null
+  allocations: Array<{ id: string; amount: number; expense: { description: string; incurredAt: string } }>
+  /** `amount` is what was promised at first; `what` names the order, requisition or expense. */
+  commitments: Array<{ id: string; status: string; amount: number; what: string | null; createdAt: string }>
+}
+
+export function useBudgetDetail(budgetId: string) {
+  return useQuery({
+    queryKey: [...queryKeys.finances.all(), 'budget-detail', budgetId],
+    queryFn: () => apiFetch<BudgetLineDetail>(`/finances/budget/${budgetId}/detail`),
+  })
+}
+
 /** [P4-01] Budget approval (SM-22). Finance submits a draft line; High Rank, not its creator, approves or rejects it. */
 function useBudgetStep(step: 'submit' | 'approve' | 'reject', success: string, failure: string) {
   const qc = useQueryClient()

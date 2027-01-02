@@ -17,7 +17,8 @@ import {
   useInvoiceStep, useOrdersAwaitingInvoice, useRecordSupplierInvoice, useSupplierInvoices,
   type AwaitingOrder, type SupplierInvoiceRow,
 } from '@/hooks/useSupplierInvoices'
-import { useFinanceAccess, usePermissions } from '@/hooks/usePermissions'
+import { SupplierPaymentDetailsDialog } from '@/components/finances/SupplierPaymentDetails'
+import { usePermissions } from '@/hooks/usePermissions'
 import { formatMWK } from '@shared/constants/malawi'
 import { useReasonDialog } from '@/components/shared/ReasonDialog' // [I-207]
 
@@ -111,7 +112,7 @@ function RecordInvoiceDialog({ order, onClose }: { order: AwaitingOrder; onClose
         </tbody>
       </table>
       <div>
-        <label className="block text-sm font-medium mb-1.5">The supplier's invoice (PDF or photo)</label>
+        <label className="block text-sm font-medium mb-1.5">The supplier&apos;s invoice (PDF or photo)</label>
         <input type="file" accept="application/pdf,image/*" aria-label="Supplier invoice file" onChange={(e) => setFile(e.target.files?.[0] ?? null)} className="input w-full" />
       </div>
     </Modal>
@@ -121,9 +122,8 @@ function RecordInvoiceDialog({ order, onClose }: { order: AwaitingOrder; onClose
 export function SupplierInvoicesTab() {
   const { data: invoices = [] } = useSupplierInvoices()
   const { data: awaiting = [] } = useOrdersAwaitingInvoice()
-  const finance = useFinanceAccess()
   const { can } = usePermissions()
-  const canManage = finance.offers('supplierInvoice.view', can('finance.manageSupplierInvoices'))
+  const canManage = can('finance.manageSupplierInvoices')
   const canApprove = can('finance.approveSupplierInvoices')
   const match = useInvoiceStep('match')
   const dispute = useInvoiceStep('dispute')
@@ -132,9 +132,16 @@ export function SupplierInvoicesTab() {
   const [recording, setRecording] = useState<AwaitingOrder | null>(null)
 
   const { ask, dialog } = useReasonDialog()
+  const [showDetails, setShowDetails] = useState(false)
 
   return (
     <div className="space-y-6">
+      <div className="flex justify-end">
+        <button type="button" onClick={() => setShowDetails(true)} className="rounded-lg border border-base px-3 text-sm font-medium min-h-11">
+          Supplier payment details
+        </button>
+      </div>
+      {showDetails && <SupplierPaymentDetailsDialog onClose={() => setShowDetails(false)} />}
       <section className="surface-card p-4 space-y-3" aria-label="Orders awaiting an invoice">
         <h3 className="font-heading font-semibold text-sm">Awaiting invoice</h3>
         {awaiting.length === 0 ? (
