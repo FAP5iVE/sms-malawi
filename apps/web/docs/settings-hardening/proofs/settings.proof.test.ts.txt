@@ -1,0 +1,89 @@
+import { describe, it, expect, vi, beforeEach } from 'vitest'
+const h = vi.hoisted(() => {
+  const db = new Map<string, any>(); const cache = new Map<string, any>()
+  const row = (key: string) => (db.has(key) ? { key, value: db.get(key), updatedAt: new Date() } : null)
+  const systemSettings = {
+    findMany: async ({ where }: any = {}) => (where?.key?.in ?? [...db.keys()]).map(row).filter(Boolean),
+    findUnique: async ({ where }: any) => row(where.key),
+    upsert: async ({ where, create, update }: any) => { db.set(where.key, db.has(where.key) ? update.value : create.value); return row(where.key) },
+  }
+  const prisma: any = { systemSettings, $transaction: async (a: any) => typeof a === 'function' ? a(prisma) : Promise.all(a) }
+  const redis = { get: async (k: string) => cache.has(k) ? cache.get(k) : null, set: async (k: string, v: any) => { cache.set(k, v) },
+    setex: async (k: string, _t: number, v: any) => { cache.set(k, v) }, del: async (...k: string[]) => k.forEach(x => cache.delete(x)) }
+  return { db, cache, prisma, redis }
+})
+vi.mock('server-only', () => ({}))
+vi.mock('@/lib/prisma', () => ({ prisma: h.prisma }))
+vi.mock('@/lib/redis', () => ({ getRedis: () => h.redis }))
+vi.mock('@/lib/logger', () => ({ logger: { info() {}, warn() {}, error() {}, debug() {} } }))
+vi.mock('@/lib/ratelimit', () => ({ rateLimit: () => (_q: any, _s: any, n: any) => n() }))
+vi.mock('@/lib/verifyAuth', () => ({ requireRole: (roles: string[]) => (q: any, s: any, n: any) => roles.includes(q.user.role) ? n() : s.status(403).json({ error: 'forbidden' }) }))
+vi.mock('@/server/middleware/verifyPermission', () => ({ requireFinancePermission: () => (_q: any, _s: any, n: any) => n() }))
+vi.mock('@/server/services/hrService', () => ({ refreshLeaveBalances: async () => {} }))
+vi.mock('@/server/services/auditService', () => ({ log: async () => {}, logFinance: async () => {} }))
+vi.mock('@/lib/storage', () => ({ createDirectUploadTicket: async () => ({}), FILE_PREFIX: {}, getPublicViewUrl: () => '' }))
+
+import express from 'express'
+import { settingsRouter } from '@/server/routes/settings'
+import * as svc from '@/server/services/settingsService'
+import { SETTING_KEYS as K } from '@shared/types/settings'
+
+async function call(method: string, path: string, body?: unknown, role = 'admin') {
+  const app = express(); app.use(express.json())
+  app.use((q: any, _s, n) => { q.user = { uid: 'u1', role }; n() }); app.use('/settings', settingsRouter)
+  const srv = app.listen(0); const { port } = srv.address() as any
+  const r = await fetch(`http://127.0.0.1:${port}/settings${path}`, { method, headers: { 'content-type': 'application/json' }, body: body ? JSON.stringify(body) : undefined })
+  const out = { status: r.status, body: await r.json().catch(() => null) }; srv.close(); return out
+}
+const show = (id: string, v: unknown) => process.stdout.write(`PROOF ${id}: ${JSON.stringify(v)}\n`)
+beforeEach(() => { h.db.clear(); h.cache.clear() })
+
+describe('proofs', () => {
+  it('P1 current term saved as string', async () => {
+    const r = await call('PATCH', '/academic-policy', { current_term: '3' })
+    show('P1', { status: r.status, stored: h.db.get('current_term'), effective: (await svc.getCurrentPeriod()).term })
+  })
+  it('P2 session timeout endpoint', async () => {
+    show('P2', await call('GET', '/session-timeout'))
+  })
+  it('P3 identity cache after rename', async () => {
+    await call('PATCH', '/school', { school_name: 'Old Name' }); h.cache.clear()
+    const a = (await svc.getIdentitySettings()) as any; const a1 = await svc.get(K.SCHOOL_NAME)
+    await call('PATCH', '/school', { school_name: 'New Name' })
+    const b = (await svc.getIdentitySettings()) as any
+    show('P3', { db: h.db.get('school_name'), identityBefore: a[K.SCHOOL_NAME] ?? a, identityAfter: b[K.SCHOOL_NAME] ?? b, singleGetAfter: await svc.get(K.SCHOOL_NAME), a1 })
+  })
+  it('P4 typed set leaves derived caches', async () => {
+    await svc.getTermDates(); await svc.set(K.TERM1_START, '2030-01-05' as never, 'u1')
+    show('P4', { direct: await svc.get(K.TERM1_START), derived: await svc.getTermDates() })
+  })
+  it('P5 library partial write', async () => {
+    const r = await call('PATCH', '/library', { max_borrow_days_student: '99', fine_per_day_mwk: '-1' }, 'library')
+    await new Promise(r => setTimeout(r, 20))
+    show('P5', { status: r.status, stored: h.db.get('max_borrow_days_student'), policyKeyUsedByRegistry: await svc.get(K.LIBRARY_LOAN_PERIOD_STUDENT) })
+  })
+  it('P6 hr partial write', async () => {
+    const r = await call('PATCH', '/hr', { retirementAge: 61, leave: { annualDays: 9999 } }, 'hr')
+    show('P6', { status: r.status, error: r.body?.error, ageStored: h.db.get(K.HR_RETIREMENT_AGE) })
+  })
+  it('P7 system + school accept anything', async () => {
+    const a = await call('PATCH', '/system', { session_timeout_hr: { junk: true } })
+    const b = await call('PATCH', '/school', { social_facebook_url: 'javascript:alert(1)', school_email: 'nope' }, 'hr')
+    show('P7', { system: a.status, stored: h.db.get('session_timeout_hr'), school: b.status, url: h.db.get('social_facebook_url'), email: h.db.get('school_email') })
+  })
+  it('P8 notification toggle storage', async () => {
+    await call('PATCH', '/notifications', { notif_announcements_email: false }, 'student')
+    show('P8', { keysWritten: [...h.db.keys()] })
+  })
+  it('P9 attendance + report card raw strings', async () => {
+    await call('PATCH', '/academic-policy', { min_attendance_pct: '150', term1_start: 'banana' })
+    show('P9', { min: h.db.get('min_attendance_pct'), term1: h.db.get('term1_start') })
+  })
+  it('P10 exam officer read, admin-only unknown key', async () => {
+    show('P10', { examGet: (await call('GET', '/exam', undefined, 'exam_officer')).status, examPatch: (await call('PATCH', '/exam', {}, 'exam_officer')).status })
+  })
+  it('P11 payroll window is silently dropped', async () => {
+    const r = await call('PATCH', '/finance', { payroll_run_window_days: '12' }, 'finance')
+    show('P11', { status: r.status, stored: h.db.get('payroll_run_window_days') ?? null })
+  })
+})

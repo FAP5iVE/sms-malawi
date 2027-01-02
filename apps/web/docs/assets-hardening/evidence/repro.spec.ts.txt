@@ -1,0 +1,210 @@
+// Defect reproductions for docs/assets-hardening/01-verification-and-audit.md, baseline 54d48b0.
+// Each test calls the real service and PRINTS what happened; it does not assert. AIH-0.1 turns these
+// into asserting integration tests. Run only against a throwaway database with migrations applied.
+import { beforeAll, describe, expect, it, vi } from 'vitest'
+import { PrismaClient } from '@prisma/client'
+import { PrismaPg } from '@prisma/adapter-pg'
+
+const db = new PrismaClient({ adapter: new PrismaPg({ connectionString: 'postgresql://postgres:pw@127.0.0.1:5433/audit', max: 20 }) })
+vi.mock('@/lib/prisma', () => ({ get prisma() { return db } , withRetry: (f: () => unknown) => f() }))
+vi.mock('@/lib/redis', () => ({ getRedis: () => null }))
+vi.mock('@/server/services/algoliaService', () => new Proxy({}, { get: (_t, p) => p === 'then' ? undefined : vi.fn(async () => ({})), has: () => true }))
+
+const U = 'uid-a', R = 'admin' as never
+const report = (id: string, s: string) => { console.log(`RESULT ${id}: ${s}`) }
+const err = (e: unknown) => String((e as Error)?.message ?? e).replace(/\s+/g, ' ').slice(-220)
+let n = 0
+const k = () => `${Date.now().toString(36)}${n++}`
+
+let inv: typeof import('@/server/services/inventoryService')
+let st: typeof import('@/server/services/stocktakeService')
+let as: typeof import('@/server/services/assetService')
+let pr: typeof import('@/server/services/procurementService')
+
+async function world() {
+  const t = k()
+  const dept = await db.department.create({ data: { code: 'D' + t, name: 'Science ' + t } })
+  const bld = await db.building.create({ data: { code: 'B' + t, name: 'Block ' + t } })
+  const room = await db.room.create({ data: { buildingId: bld.id, code: 'R1', name: 'Store ' + t, roomType: 'STORE', departmentId: dept.id } })
+  const room2 = await db.room.create({ data: { buildingId: bld.id, code: 'R2', name: 'Lab ' + t, roomType: 'LAB' } })
+  return { dept, bld, room, room2 }
+}
+const item = () => db.inventoryItem.create({ data: { itemCode: 'I' + k(), name: 'Paper ' + k(), unitOfMeasure: 'ream' } })
+
+beforeAll(async () => {
+  inv = await import('@/server/services/inventoryService')
+  st = await import('@/server/services/stocktakeService')
+  as = await import('@/server/services/assetService')
+  pr = await import('@/server/services/procurementService')
+})
+
+describe('stock', () => {
+  it('S1 concurrent issues', async () => {
+    const w = await world(); const i = await item()
+    await inv.receiveStock({ inventoryItemId: i.id, quantity: 10, destinationRoomId: w.room.id }, U, R)
+    const res = await Promise.allSettled([1, 2].map(() => inv.issueStock({ inventoryItemId: i.id, quantity: 7, sourceRoomId: w.room.id }, U, R)))
+    const b = await inv.getStockBalance(i.id)
+    report('S1', `issues accepted=${res.filter(r => r.status === 'fulfilled').length}/2 final total=${b.total} rejected=${res.filter(r=>r.status==='rejected').map(r=>err((r as PromiseRejectedResult).reason))}`)
+  })
+  it('S2 concurrent transfers', async () => {
+    const w = await world(); const i = await item()
+    await inv.receiveStock({ inventoryItemId: i.id, quantity: 10, destinationRoomId: w.room.id }, U, R)
+    await Promise.allSettled([1, 2].map(() => inv.transferStock({ inventoryItemId: i.id, quantity: 8, sourceRoomId: w.room.id, destinationRoomId: w.room2.id }, U, R)))
+    const b = await inv.getStockBalance(i.id)
+    report('S2', `source=${b.byRoom[w.room.id]} dest=${b.byRoom[w.room2.id]} total=${b.total}`)
+  })
+  it('S3 issue without source room', async () => {
+    const w = await world(); const i = await item()
+    await inv.receiveStock({ inventoryItemId: i.id, quantity: 100, destinationRoomId: w.room.id }, U, R)
+    await inv.issueStock({ inventoryItemId: i.id, quantity: 20 }, U, R)
+    const b = await inv.getStockBalance(i.id)
+    report('S3', `total=${b.total} sumOfRooms=${Object.values(b.byRoom).reduce((a, c) => a + c, 0)}`)
+  })
+  it('S4 adjust decrease after transfer ignores rooms; inactive item accepts stock', async () => {
+    const w = await world(); const i = await item()
+    await inv.receiveStock({ inventoryItemId: i.id, quantity: 5, destinationRoomId: w.room.id }, U, R)
+    await inv.adjustStock({ inventoryItemId: i.id, quantity: 5, direction: 'DECREASE', reason: 'broken' }, U, R)
+    await inv.updateItem(i.id, { isActive: false }, U, R)
+    const r = await inv.receiveStock({ inventoryItemId: i.id, quantity: 3 }, U, R).then(() => 'accepted', err)
+    const b = await inv.getStockBalance(i.id)
+    report('S4', `roomStillShows=${b.byRoom[w.room.id]} total=${b.total} receiptIntoInactive=${r}`)
+  })
+})
+
+describe('stocktake', () => {
+  it('T1 department scope expects school-wide stock; bulk asset expects 1; disposed counted', async () => {
+    const w = await world(); const i = await item()
+    const other = await world()
+    await inv.receiveStock({ inventoryItemId: i.id, quantity: 30, destinationRoomId: w.room.id }, U, R)
+    await inv.receiveStock({ inventoryItemId: i.id, quantity: 70, destinationRoomId: other.room.id }, U, R)
+    const chairs = await db.asset.create({ data: { name: 'Chairs', category: 'FURNITURE', quantity: 40, departmentId: w.dept.id, createdByUid: U } })
+    const gone = await db.asset.create({ data: { name: 'Old PC', category: 'IT_EQUIPMENT', status: 'DISPOSED', departmentId: w.dept.id, createdByUid: U } })
+    const s = await st.createStocktake({ academicYear: '2026/2027', term: 1, departmentId: w.dept.id }, U, R)
+    await st.startStocktake(s.id, U, R)
+    const full = await st.getStocktake(s.id)
+    const line = full.lines.find(l => l.inventoryItemId === i.id)
+    report('T1a', `department actually holds 30; expected=${line?.expectedQuantity}`)
+    report('T1b', `bulk asset qty 40; expected=${full.lines.find(l => l.assetId === chairs.id)?.expectedQuantity}; disposed asset has a line=${full.lines.some(l => l.assetId === gone.id)}`)
+    await st.completeStocktake(s.id, U, R)
+    const v = await db.inventoryVariance.findMany({ where: { stocktakeId: s.id } })
+    report('T2', `completed with nothing counted -> ${v.length} SHORTAGE variances of ${full.lines.length} lines; status=${(await st.getStocktake(s.id)).status}`)
+  })
+  it('T3 room stocktake without a term', async () => {
+    const w = await world()
+    const r = await st.createStocktake({ academicYear: '2026/2027', roomId: w.room.id }, U, R).then(() => 'created', err)
+    report('T3', r)
+  })
+  it('T4 concurrent start and concurrent write-off', async () => {
+    const w = await world(); const i = await item()
+    await inv.receiveStock({ inventoryItemId: i.id, quantity: 50, destinationRoomId: w.room.id }, U, R)
+    const s = await st.createStocktake({ academicYear: '2026/2027', term: 2, roomId: w.room.id }, U, R)
+    await Promise.allSettled([st.startStocktake(s.id, U, R), st.startStocktake(s.id, U, R)])
+    const lines = await db.stocktakeLine.findMany({ where: { stocktakeId: s.id } })
+    report('T4a', `lines for one item after two Start clicks=${lines.length}`)
+    for (const l of lines) await st.recordLine({ stocktakeId: s.id, lineId: l.id, actualQuantity: 40 }, U, R)
+    await st.completeStocktake(s.id, U, R)
+    const v = (await db.inventoryVariance.findMany({ where: { stocktakeId: s.id } }))[0]!
+    const res = await Promise.allSettled([1, 2].map(() => st.resolveVariance(s.id, v.id, { resolution: 'WRITTEN_OFF' }, U, R)))
+    const loss = await db.inventoryTransaction.findMany({ where: { inventoryItemId: i.id, transactionType: 'LOSS' } })
+    const b = await inv.getStockBalance(i.id)
+    report('T4b', `two write-off clicks: accepted=${res.filter(r => r.status === 'fulfilled').length} lossRows=${loss.length} total=${b.total} (count was 40) roomBalance=${b.byRoom[w.room.id]}`)
+  })
+  it('T5 surplus', async () => {
+    const w = await world(); const i = await item()
+    await inv.receiveStock({ inventoryItemId: i.id, quantity: 10, destinationRoomId: w.room.id }, U, R)
+    const s = await st.createStocktake({ academicYear: '2026/2027', term: 3, roomId: w.room.id }, U, R)
+    await st.startStocktake(s.id, U, R)
+    const l = (await db.stocktakeLine.findMany({ where: { stocktakeId: s.id } }))[0]!
+    await st.recordLine({ stocktakeId: s.id, lineId: l.id, actualQuantity: 15 }, U, R)
+    await st.completeStocktake(s.id, U, R)
+    const v = (await db.inventoryVariance.findMany({ where: { stocktakeId: s.id } }))[0]!
+    await st.resolveVariance(s.id, v.id, { resolution: 'RESOLVED' }, U, R)
+    report('T5', `counted 15, status=${(await st.getStocktake(s.id)).status}, system total=${(await inv.getStockBalance(i.id)).total}`)
+  })
+})
+
+describe('assets', () => {
+  const staff = async () => { const t = k(); return db.staffProfile.create({ data: { uid: 'u' + t, staffNumber: 'S' + t, firstName: 'A', lastName: 'B', email: t + '@x.test', phone: '1', department: 'Sci', jobTitle: 'T', role: 'academic', employmentStartDate: new Date() } as never }) }
+  const mk = (extra: Record<string, unknown> = {}) => db.asset.create({ data: { name: 'Thing ' + k(), category: 'IT_EQUIPMENT', createdByUid: U, ...extra } as never })
+  it('A1 concurrent allocation and over-allocation', async () => {
+    const a = await mk()
+    const res = await Promise.allSettled([1, 2].map((x) => as.allocateAsset(a.id, { assignedToType: 'ROOM', departmentOrRoom: 'Room ' + x, quantity: 1 }, U, R)))
+    const active = await db.assetAssignment.count({ where: { assetId: a.id, status: 'ACTIVE' } })
+    report('A1a', `one laptop, two allocations at once: accepted=${res.filter(r => r.status === 'fulfilled').length} active assignments=${active}`)
+    const b = await mk({ quantity: 5 })
+    const r = await as.allocateAsset(b.id, { assignedToType: 'ROOM', departmentOrRoom: 'X', quantity: 500 }, U, R).then(x => `accepted qty=${x.quantity} of 5`, err)
+    report('A1b', r)
+  })
+  it('A2 lost / under repair / damaged can be allocated; repair has no exit', async () => {
+    for (const status of ['LOST', 'UNDER_REPAIR'] as const) {
+      const a = await mk({ status })
+      report('A2 ' + status, await as.allocateAsset(a.id, { assignedToType: 'ROOM', departmentOrRoom: 'X', quantity: 1 }, U, R).then(() => 'allocation accepted', err))
+    }
+  })
+  it('A3 allocation does not move the asset; dispose bypasses finance', async () => {
+    const w = await world()
+    const a = await mk({ roomId: w.room.id })
+    await as.allocateAsset(a.id, { assignedToType: 'ROOM', departmentOrRoom: w.room2.name, quantity: 1 }, U, R)
+    const after = await db.asset.findUnique({ where: { id: a.id } })
+    report('A3a', `allocated to "${w.room2.name}"; asset.roomId still original=${after?.roomId === w.room.id}`)
+    const c = await mk({ acquisitionCost: 900000 })
+    const policy = await db.fixedAssetPolicy.findFirst()
+    await db.fixedAssetRecord.create({ data: { assetId: c.id, policyId: policy!.id, policyRevision: 1, category: 'IT_EQUIPMENT', method: 'STRAIGHT_LINE', usefulLifeMonths: 48, cost: 900000, capitalisedAt: new Date(), depreciateFrom: new Date(), status: 'ACTIVE', kind: 'OPENING', requestedByUid: U } })
+    const r = await as.disposeAsset(c.id, {}, U, R).then(x => `custody status=${x.status}`, err)
+    const rec = await db.fixedAssetRecord.findUnique({ where: { assetId: c.id } })
+    report('A3b', `${r}; finance register status=${rec?.status}`)
+  })
+})
+
+describe('procurement', () => {
+  async function po(qty: number, cls: 'INVENTORY' | 'FIXED_ASSET' = 'INVENTORY') {
+    const w = await world(); const t = k()
+    const sup = await db.supplier.create({ data: { supplierCode: 'S' + t, name: 'Sup ' + t } })
+    const req = await db.purchaseRequisition.create({ data: { requisitionNumber: 'PR-' + t, departmentId: w.dept.id, requestedByUid: 'x', purpose: 'p', status: 'APPROVED' } })
+    return db.purchaseOrder.create({ data: { poNumber: 'PO-' + t, purchaseRequisitionId: req.id, supplierId: sup.id, status: 'SENT', subtotal: qty, total: qty, createdByUid: 'x', lines: { create: [{ description: 'A4 paper', classification: cls, assetCategory: cls === 'FIXED_ASSET' ? 'IT_EQUIPMENT' : null, quantityOrdered: qty, unitOfMeasure: 'ream', unitPrice: 1, lineTotal: qty }] } }, include: { lines: true } })
+  }
+  const recv = (o: Awaited<ReturnType<typeof po>>, q: number, times = 1) => pr.createGoodsReceipt({ purchaseOrderId: o.id, lines: Array.from({ length: times }, () => ({ purchaseOrderLineId: o.lines[0]!.id, quantityReceived: q, quantityAccepted: q })) }, U, R)
+  it('P1 concurrent receipts', async () => {
+    const o = await po(10)
+    const res = await Promise.allSettled([recv(o, 10), recv(o, 10)])
+    const l = await db.purchaseOrderLine.findUnique({ where: { id: o.lines[0]!.id } })
+    report('P1', `ordered 10; accepted receipts=${res.filter(r => r.status === 'fulfilled').length} quantityReceived=${l?.quantityReceived} ${res.filter(r=>r.status==='rejected').map(r=>err((r as PromiseRejectedResult).reason))}`)
+  })
+  it('P2 duplicate line in one receipt', async () => {
+    const o = await po(10)
+    const r = await recv(o, 10, 3).then(() => 'accepted', err)
+    const l = await db.purchaseOrderLine.findUnique({ where: { id: o.lines[0]!.id } })
+    report('P2', `same line three times: ${r}; ordered 10 received=${l?.quantityReceived}`)
+  })
+  it('P3 duplicate catalogue items; P4 cancel closed order; P5 asset identity', async () => {
+    const a = await po(5), b = await po(5)
+    await recv(a, 5); await recv(b, 5)
+    report('P3', `two orders of "A4 paper" -> catalogue rows named "A4 paper" = ${await db.inventoryItem.count({ where: { name: 'A4 paper', transactions: { some: { goodsReceiptLine: { purchaseOrderLine: { purchaseOrderId: { in: [a.id, b.id] } } } } } } })}`)
+    await db.purchaseOrder.update({ where: { id: a.id }, data: { status: 'CLOSED_WITH_VARIANCE' } })
+    report('P4', await pr.cancelPurchaseOrder(a.id, U, R).then(x => `closed order cancelled -> ${x.status}`, err))
+    const c = await po(2.5 as number, 'FIXED_ASSET'); await recv(c, 2.5)
+    const made = await db.asset.findMany({ where: { purchaseOrderId: c.id } })
+    report('P5', `received 2.5 units -> ${made.length} assets; tag=${made[0]?.assetTag} room=${made[0]?.roomId} department=${made[0]?.departmentId}`)
+  })
+})
+
+describe('extra', () => {
+  const mk = (extra: Record<string, unknown> = {}) => db.asset.create({ data: { name: 'Thing ' + k(), category: 'IT_EQUIPMENT', createdByUid: U, ...extra } as never })
+  it('X1 disposed asset resurrected by a return; editing a disposed asset', async () => {
+    const a = await mk()
+    const al = await as.allocateAsset(a.id, { assignedToType: 'ROOM', departmentOrRoom: 'X', quantity: 1 }, U, R)
+    await db.asset.update({ where: { id: a.id }, data: { status: 'DISPOSED' } })   // state finance decideDisposal leaves behind
+    await as.returnAsset(al.id, {}, U, R)
+    report('X1a', `disposed asset after Return click: status=${(await db.asset.findUnique({ where: { id: a.id } }))?.status}`)
+  })
+  it('X3 one movement query per item on the list', async () => {
+    const items = await db.inventoryItem.count({ where: { isActive: true } })
+    const delegate = db.inventoryTransaction as any
+    const original = delegate.findMany
+    let calls = 0
+    delegate.findMany = (args: unknown) => { calls++; return original.call(delegate, args) }
+    await inv.listItems({})
+    delegate.findMany = original
+    report('X3', `active items=${items} movement queries for one list load=${calls}`)
+  })
+})

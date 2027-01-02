@@ -1,0 +1,196 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+
+const db = vi.hoisted(() => {
+  type Row = Record<string, any>
+  const tables: Record<string, Row[]> = {}
+  const rel: Record<string, [string, string]> = { class: ['class', 'classId'], exam: ['exam', 'examId'] }
+  const match = (row: Row, where: Row = {}): boolean =>
+    Object.entries(where).every(([k, v]) => {
+      if (v === undefined) return true
+      if (k === 'OR') return (v as Row[]).some((w) => match(row, w))
+      if (rel[k] && typeof v === 'object') {
+        const [t, fk] = rel[k]!
+        const parent = (tables[t] ?? []).find((p) => p.id === row[fk])
+        return !!parent && match(parent, v as Row)
+      }
+      if (v && typeof v === 'object' && !(v instanceof Date)) {
+        if ('in' in v) return (v.in as any[]).includes(row[k])
+        if ('not' in v) return row[k] !== v.not
+        return match(row, v as Row) // compound unique key
+      }
+      return row[k] === v
+    })
+  const withRel = (t: string, r: Row) => {
+    const out = { ...r }
+    if (r.classId) out.class = (tables.class ?? []).find((c) => c.id === r.classId)
+    if (t === 'exam') out.marks = (tables.examMark ?? []).filter((m) => m.examId === r.id)
+    if (r.examId) out.exam = (tables.exam ?? []).find((e) => e.id === r.examId)
+    return out
+  }
+  let seq = 0
+  const model = (t: string) => {
+    const rows = () => (tables[t] ??= [])
+    const find = (w?: Row) => rows().filter((r) => match(r, w))
+    return {
+      findMany: async (a: Row = {}) => find(a.where).map((r) => withRel(t, r)),
+      findFirst: async (a: Row = {}) => { const r = find(a.where)[0]; return r ? withRel(t, r) : null },
+      findUnique: async (a: Row) => { const r = find(a.where)[0]; return r ? withRel(t, r) : null },
+      findUniqueOrThrow: async (a: Row) => { const r = find(a.where)[0]; if (!r) throw new Error('nf'); return withRel(t, r) },
+      count: async (a: Row = {}) => find(a.where).length,
+      create: async (a: Row) => { const r = { id: `${t}${++seq}`, ...a.data }; rows().push(r); return r },
+      update: async (a: Row) => { const r = find(a.where)[0]; if (!r) throw new Error('nf ' + t); Object.assign(r, a.data); return r },
+      updateMany: async (a: Row) => { const m = find(a.where); m.forEach((r) => Object.assign(r, a.data)); return { count: m.length } },
+      upsert: async (a: Row) => {
+        const r = find(a.where)[0]
+        if (r) { Object.assign(r, a.update); return r }
+        const n = { id: `${t}${++seq}`, ...(t === 'gradingScale' ? { isActive: true } : {}), ...a.create }; rows().push(n); return n
+      },
+      groupBy: async () => [],
+      aggregate: async () => ({}),
+    }
+  }
+  const cache: Record<string, any> = {}
+  const prisma: any = new Proxy({}, {
+    get: (_t, p: string) => {
+      if (p === '$transaction') return async (x: any) => (typeof x === 'function' ? x(prisma) : Promise.all(x))
+      if (p === 'then') return undefined
+      return (cache[p] ??= model(p))
+    },
+  })
+  return { tables, prisma }
+})
+
+const settings = vi.hoisted(() => ({ values: {} as Record<string, unknown> }))
+
+vi.mock('@/lib/prisma', () => ({ prisma: db.prisma }))
+vi.mock('@prisma/client', () => ({ Prisma: { Decimal: Number, JsonNull: null } }))
+vi.mock('@/server/services/classService', () => ({ isTeacherAssignedToSubject: vi.fn(async () => true), assertSubjectOfferedByClass: vi.fn() }))
+vi.mock('@/lib/logger', () => ({ logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() } }))
+vi.mock('@/server/services/auditService', () => ({ log: vi.fn(), auditService: { log: vi.fn() } }))
+vi.mock('@/server/services/feeService', () => ({ checkBalanceGate: vi.fn(async () => true) }))
+vi.mock('@/server/services/announcementService', () => ({ createAnnouncement: vi.fn(async () => ({ id: 'a' })) }))
+vi.mock('@/server/services/settingsService', () => ({
+  get: vi.fn(async (k: string) => settings.values[k]),
+  getMany: vi.fn(async (keys: string[]) => Object.fromEntries(keys.map((k) => [k, settings.values[k]]))),
+  getCurrentPeriod: vi.fn(async () => ({ academicYear: '2025/2026', term: 3 })),
+}))
+
+import * as exams from '@/server/services/examService'
+import * as promotion from '@/server/services/promotionService'
+import { SETTING_KEYS } from '@shared/types/settings'
+
+const actor = { uid: 'officer', role: 'exam_officer' } as any
+const SUBJECTS = ['English', 'Mathematics', 'Biology', 'Chemistry', 'Physics', 'History']
+
+function reset() {
+  for (const k of Object.keys(db.tables)) delete db.tables[k]
+  Object.assign(settings.values, {
+    [SETTING_KEYS.CURRENT_TERM]: 3,
+    [SETTING_KEYS.CURRENT_ACADEMIC_YEAR]: '2025/2026',
+    [SETTING_KEYS.EXAM_CA_AGGREGATE_ENABLED]: false,
+    [SETTING_KEYS.EXAM_CA_COUNT]: 2,
+    [SETTING_KEYS.EXAM_CA_WEIGHTS]: [15, 15],
+    [SETTING_KEYS.PROMOTION_MIN_AVERAGE]: 35,
+    [SETTING_KEYS.PROMOTION_REQUIRED_PASSES]: 5,
+  })
+}
+
+/** One Form 1 class, one student, one released Term 3 paper per subject, results already computed. */
+function seedForm1(mark = 40) {
+  db.tables.class = [
+    { id: 'c1', name: 'Form 1', form: 1, stream: null, academicYear: '2025/2026', status: 'ACTIVE' },
+    { id: 'c2', name: 'Form 2', form: 2, stream: null, academicYear: '2025/2026', status: 'ACTIVE' },
+  ]
+  db.tables.student = [{ id: 's1', classId: 'c1', status: 'ACTIVE', firstName: 'A', lastName: 'B', registrationNo: 'R1' }]
+  db.tables.exam = SUBJECTS.map((subject, i) => ({
+    id: `e${i}`, subject, classId: 'c1', academicYear: '2025/2026', term: 3, type: 'END_TERM',
+    status: 'RESULTS_RELEASED', maxMark: 100,
+  }))
+  db.tables.termResult = [{
+    id: 't1', studentId: 's1', classId: 'c1', academicYear: '2025/2026', term: 3, average: mark, passStatus: true,
+    subjectResults: Object.fromEntries(SUBJECTS.map((s) => [s, { mark, grade: 'D', pass: true, label: 'Average' }])),
+  }]
+}
+
+describe('audit reproductions (current behaviour)', () => {
+  beforeEach(reset)
+
+  it('R1: a committed promotion can be previewed again and committed again', async () => {
+    seedForm1()
+    await promotion.runPromotion('2025/2026', 'officer', false)
+    await promotion.commitPromotion('2025/2026', 'officer')
+    expect(db.tables.promotionRun![0]!.status).toBe('COMMITTED')
+    await promotion.runPromotion('2025/2026', 'officer', false)
+    expect(db.tables.promotionRun![0]!.status).toBe('PREVIEW')
+    await expect(promotion.commitPromotion('2025/2026', 'officer')).resolves.toBeDefined()
+  })
+
+  it('R2: a student averaging 40% is stored with an annual average of 100', async () => {
+    seedForm1(40)
+    await promotion.runPromotion('2025/2026', 'officer', false)
+    await promotion.commitPromotion('2025/2026', 'officer')
+    expect(Number(db.tables.annualResult![0]!.annualAverage)).toBe(100)
+  })
+
+  it('R3: the required-passes and minimum-average settings change nothing', async () => {
+    seedForm1(40)
+    settings.values[SETTING_KEYS.PROMOTION_REQUIRED_PASSES] = 9
+    settings.values[SETTING_KEYS.PROMOTION_MIN_AVERAGE] = 90
+    const p = await promotion.runPromotion('2025/2026', 'officer', false)
+    expect(p.students[0]!.outcome).toBe('PROMOTED')
+  })
+
+  it('R4: a learner who does not take one subject is averaged as if scoring zero in it', async () => {
+    seedForm1()
+    db.tables.student = [
+      { id: 's1', classId: 'c1', status: 'ACTIVE' },
+      { id: 's2', classId: 'c1', status: 'ACTIVE' },
+    ]
+    db.tables.termResult = []
+    db.tables.exam = ['English', 'History'].map((subject, i) => ({
+      id: `e${i}`, subject, classId: 'c1', academicYear: '2025/2026', term: 1, type: 'END_TERM',
+      status: 'RESULTS_RELEASED', maxMark: 100,
+    }))
+    db.tables.examMark = [
+      { examId: 'e0', studentId: 's1', mark: 80, absent: false, isDraft: false },
+      { examId: 'e1', studentId: 's1', mark: null, absent: true, isDraft: false }, // does not take History
+      { examId: 'e0', studentId: 's2', mark: 60, absent: false, isDraft: false },
+      { examId: 'e1', studentId: 's2', mark: 60, absent: false, isDraft: false },
+    ]
+    await exams.computeTermResults('c1', '2025/2026', 1, 'officer')
+    const s1 = db.tables.termResult.find((r) => r.studentId === 's1')!
+    expect(Number(s1.average)).toBe(40)
+  })
+
+  it('R5: a release whose computation fails stays released and cannot be retried by releasing again', async () => {
+    seedForm1()
+    db.tables.termResult = []
+    db.tables.examMark = []
+    db.tables.exam!.forEach((e) => { e.status = 'RESULTS_APPROVED'; e.term = 1 })
+    settings.values[SETTING_KEYS.EXAM_CA_AGGREGATE_ENABLED] = true // no CA assessments exist
+    const first: any = await exams.releaseTermEndResults('2025/2026', 1, actor)
+    expect(db.tables.exam!.every((e) => e.status === 'RESULTS_RELEASED')).toBe(true)
+    expect(db.tables.termResult).toHaveLength(0)
+    settings.values[SETTING_KEYS.EXAM_CA_AGGREGATE_ENABLED] = false // "fixed"
+    await exams.releaseTermEndResults('2025/2026', 1, actor).catch(() => undefined)
+    expect(db.tables.termResult).toHaveLength(0)
+    expect(first).toBeDefined()
+  })
+
+  it('R6: an approved exam keeps its approval after a mark is changed', async () => {
+    seedForm1()
+    db.tables.exam![0]!.status = 'RESULTS_APPROVED'
+    db.tables.examMark = [{ id: 'm1', examId: 'e0', studentId: 's1', mark: 30, absent: false, isDraft: false }]
+    await exams.correctMarksInReview('e0', [{ studentId: 's1', mark: 95, absent: false }] as any, actor)
+    expect(Number(db.tables.examMark[0]!.mark)).toBe(95)
+    expect(db.tables.exam![0]!.status).toBe('RESULTS_APPROVED')
+  })
+
+  it('R7: unlocking a released exam needs no reason and leaves the published term result in place', async () => {
+    seedForm1()
+    db.tables.examMark = [{ id: 'm1', examId: 'e0', studentId: 's1', mark: 40, absent: false, isDraft: false }]
+    await exams.unlockMarks('e0', actor)
+    expect(db.tables.exam![0]!.status).toBe('MARKS_PENDING')
+    await expect(exams.getStudentResults('s1', '2025/2026', 3)).resolves.not.toBeNull()
+  })
+})
