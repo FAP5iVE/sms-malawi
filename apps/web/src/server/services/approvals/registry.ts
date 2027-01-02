@@ -24,6 +24,7 @@ import { paymentReversalAdapter, invoiceAdjustmentAdapter, refundAdapter, schola
 import { payrollRollbackAdapter } from './payrollRollbackAdapter' // [P5-03]
 import { accountTransferAdapter, cashCountAdapter, reconciliationAdapter } from './cashControlAdapters' // [P7-01, P7-03, P7-04]
 import { financeCorrectionAdapter } from './correctionAdapter' // [P9-07]
+import { budgetAdapter, expensePaymentAdapter, supplierInvoiceAdapter } from './spendingAdapters'
 
 export const ADAPTERS: Readonly<Record<ApprovalSource, ApprovalAdapter>> = {
   pending_action: pendingActionAdapter,
@@ -55,4 +56,7 @@ export const ADAPTERS: Readonly<Record<ApprovalSource, ApprovalAdapter>> = {
   reconciliation: reconciliationAdapter, // [P7-03]
   cash_count: cashCountAdapter, // [P7-04]
   finance_correction: financeCorrectionAdapter, // [P9-07]
+  expense_payment: expensePaymentAdapter,
+  budget: budgetAdapter,
+  supplier_invoice: supplierInvoiceAdapter,
 }

@@ -101,6 +101,9 @@ export const APPROVAL_SOURCES = [
   'reconciliation', // [P7-03]
   'cash_count', // [P7-04]
   'finance_correction', // [P9-07]
+  'expense_payment',
+  'budget',
+  'supplier_invoice',
 ] as const
 export type ApprovalSource = (typeof APPROVAL_SOURCES)[number]
 
@@ -584,6 +587,50 @@ export const APPROVAL_SOURCE_META: Record<ApprovalSource, ApprovalSourceMeta> = 
     blockSelfReview: true,
     href: '/finances?tab=corrections',
     approveHint: 'Approving posts to the ledger at once. The person who asked cannot approve it.',
+  },
+  expense_payment: {
+    source: 'expense_payment',
+    module: 'finance',
+    typeLabel: 'Payment voucher',
+    approve: { roles: ['admin', 'high_rank'], financeGate: 'expensePayment.approve' },
+    reject:  { roles: ['admin', 'high_rank'], financeGate: 'expensePayment.approve' },
+    approveLabel: 'Approve and book',
+    rejectLabel: 'Reject',
+    returnLabel: 'Return',
+    reasonRequired: true,
+    requesterCanCancel: false,
+    blockSelfReview: true,
+    href: '/finances',
+    approveHint: 'Check the reference and the evidence. Approving books the money out of the account at once.',
+  },
+  budget: {
+    source: 'budget',
+    module: 'finance',
+    typeLabel: 'Budget line',
+    approve: { roles: ['admin', 'high_rank'], financeGate: 'budget.approve' },
+    reject:  { roles: ['admin', 'high_rank'], financeGate: 'budget.approve' },
+    approveLabel: 'Approve budget',
+    rejectLabel: 'Reject',
+    returnLabel: 'Return',
+    reasonRequired: true,
+    requesterCanCancel: false,
+    blockSelfReview: true,
+    href: '/finances',
+    approveHint: 'Approving lets spending be charged to the line, or puts the new amount in force.',
+  },
+  supplier_invoice: {
+    source: 'supplier_invoice',
+    module: 'finance',
+    typeLabel: 'Supplier invoice',
+    approve: { anyPermission: ['finance.approveSupplierInvoices'] },
+    approveLabel: 'Approve invoice',
+    rejectLabel: 'Reject',
+    returnLabel: 'Return',
+    reasonRequired: true,
+    requesterCanCancel: false,
+    blockSelfReview: true,
+    href: '/finances',
+    approveHint: 'Approving records the expense, which is then approved and paid as usual. An invoice that did not match needs your reason in the notes.',
   },
 }
 
