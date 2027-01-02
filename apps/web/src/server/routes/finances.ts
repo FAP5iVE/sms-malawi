@@ -101,7 +101,7 @@ import {
   CreateScholarshipSchema,
   CreateInstallmentPlanSchema,
   CreateLibraryFineSchema,
-  CreateBudgetSchema, UpdateBudgetSchema, PaymentReversalRequestSchema,
+  CreateBudgetSchema, UpdateBudgetSchema, PaymentReversalRequestSchema, PaymentListQuerySchema, RegisterListQuerySchema,
   AddInvoiceLineItemSchema,
   BulkGenerateInvoicesSchema,
   CreateStudentFeeCommitmentSchema,
@@ -132,6 +132,7 @@ import { logger } from '@/lib/logger'
 import * as auditService from '@/server/services/auditService'
 import * as budgetService from '@/server/services/budgetService'
 import * as expenseService from '@/server/services/expenseService'
+import * as financeListService from '@/server/services/financeListService'
 import * as financeEvidenceService from '@/server/services/financeEvidenceService'
 import * as expensePaymentService from '@/server/services/expensePaymentService'
 import * as expenseApprovalService from '@/server/services/expenseApprovalService'
@@ -996,6 +997,35 @@ financesRouter.get('/payment-evidence/:id', verifyAuth, requireFinancePermission
   const url = await financeEvidenceService.paymentEvidenceUrl(String(req.params.id))
   if (!url) return res.status(404).json({ error: 'That file does not exist.' })
   return res.json({ url })
+})
+
+// ── STAFF LISTS ──────────────────────────────────────────────────────────
+financesRouter.get('/payments', verifyAuth, requireFinancePermission('payment.list'), async (req, res) => {
+  const parsed = PaymentListQuerySchema.safeParse(req.query)
+  if (!parsed.success) return res.status(400).json({ errors: parsed.error.flatten() })
+  try {
+    return res.json(await financeListService.listPayments(parsed.data))
+  } catch (err) {
+    return sendError(res, err, { tags: { module: 'finances', route: 'payment-list' } })
+  }
+})
+
+financesRouter.get('/register', verifyAuth, requireFinancePermission('ledger.view'), async (req, res) => {
+  const parsed = RegisterListQuerySchema.safeParse(req.query)
+  if (!parsed.success) return res.status(400).json({ errors: parsed.error.flatten() })
+  try {
+    return res.json(await financeListService.listRegister(parsed.data))
+  } catch (err) {
+    return sendError(res, err, { tags: { module: 'finances', route: 'register-list' } })
+  }
+})
+
+financesRouter.get('/accounts-overview', verifyAuth, requireFinancePermission('financialAccount.view'), async (_req, res) => {
+  try {
+    return res.json(await financeListService.accountsOverview())
+  } catch (err) {
+    return sendError(res, err, { tags: { module: 'finances', route: 'accounts-overview' } })
+  }
 })
 
 // ── RECEIPT DOWNLOAD

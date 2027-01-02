@@ -2706,3 +2706,73 @@ export interface ApiStudent360Care {
   /** Of the cases this viewer may see. */
   cases: { open: number; closed: number }
 }
+
+// ── STAFF LISTS (GET /finances/payments, /finances/register, /finances/accounts-overview) ──
+
+export interface ApiPaymentRow {
+  id: string
+  paidAt: string
+  /** The receipt number, or the payment number where no receipt was numbered. */
+  number: string | null
+  studentName: string | null
+  registrationNo: string | null
+  invoiceNumber: string
+  amount: number
+  method: string
+  accountName: string | null
+  reference: string | null
+  status: 'RECORDED' | 'REVERSED'
+  verificationStatus: 'UNVERIFIED' | 'MATCHED' | 'DISPUTED'
+  recordedByName: string | null
+}
+
+export interface ApiPaymentList {
+  rows: ApiPaymentRow[]
+  total: number
+  page: number
+  pageSize: number
+  /** Money received in the whole filtered list, reversed payments left out. */
+  received: number
+}
+
+export interface ApiRegisterRow {
+  id: string
+  transactionNumber: string
+  occurredAt: string
+  type: string
+  direction: 'IN' | 'OUT' | 'INTERNAL' | 'NONE'
+  amount: number
+  status: 'PENDING_POSTING' | 'POSTED' | 'POSTING_FAILED' | 'REVERSED'
+  accountName: string | null
+  journalReference: string | null
+  description: string | null
+  actorName: string | null
+  reverses: string | null
+  reversedBy: string | null
+  lastError: string | null
+}
+
+export interface ApiRegisterList {
+  rows: ApiRegisterRow[]
+  total: number
+  page: number
+  pageSize: number
+}
+
+export interface ApiAccountOverview {
+  id: string
+  accountCode: string
+  displayName: string
+  category: string
+  providerName: string | null
+  accountNumberMasked: string | null
+  status: string
+  requiresReconciliation: boolean
+  bookBalance: number
+  /** The last day a signed-off statement covers, or null when none is. */
+  reconciledThrough: string | null
+  /** That statement's closing balance. */
+  statementBalance: number | null
+  /** How much the books have moved since that sign-off. */
+  movedSince: number | null
+}

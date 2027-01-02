@@ -8,9 +8,9 @@ Every server entry point, extracted from source by `test/security/endpointInvent
 
 | Measure | Count |
 |---|---:|
-| Express endpoints (mounted under `/api`) | 909 |
+| Express endpoints (mounted under `/api`) | 912 |
 | — mutations (non-GET) | 444 |
-| — with a role/permission gate | 819 (413 mutations) |
+| — with a role/permission gate | 822 (413 mutations) |
 | — signed-in only, with a declared policy | 65 |
 | — public (no identity) | 25 |
 | — declared `cron-or-admin` | 1 |
@@ -179,6 +179,7 @@ A student token passes `verifyAuth`; any mutation that is reachable without a ga
 | `openingBalance.approve` | admin, high_rank | high_rank | `finance.approveOpeningBalance` |
 | `openingBalance.prepare` | admin, finance | finance | `finance.prepareOpeningBalance` |
 | `openingBalance.view` | admin, high_rank, finance | high_rank, finance | `finance.viewFinancialAccounts` |
+| `payment.list` | admin, high_rank, finance | high_rank, finance | `finance.viewPayments` |
 | `payment.record` | admin, finance | finance | `finance.recordPayment` |
 | `paymentEvidence.view` | admin, high_rank, finance | high_rank, finance | `finance.viewPayments` |
 | `paymentReversal.approve` | admin, high_rank | high_rank | `finance.approveReversal` |
@@ -693,6 +694,7 @@ Columns: **Client IDs** = path params plus `body` / `query` when the handler rea
 |  | GET | `/api/finances/accounting/income-statement` | `requireFinancePermission(ledger.view)` |  | query |
 |  | GET | `/api/finances/accounting/ledger/:code` | `requireFinancePermission(ledger.view)` |  | :code, query |
 |  | GET | `/api/finances/accounting/trial-balance` | `requireFinancePermission(ledger.view)` |  | — |
+|  | GET | `/api/finances/accounts-overview` | `requireFinancePermission(financialAccount.view)` |  | — |
 |  | GET | `/api/finances/balance/:studentId` | `requireFinancePermission(balance.view)` |  | :studentId, query |
 |  | GET | `/api/finances/billing-standing` | `requireFinancePermission(invoice.list)` |  | query |
 |  | GET | `/api/finances/budget` | `requireFinancePermission(budget.view)` |  | query |
@@ -764,6 +766,7 @@ Columns: **Client IDs** = path params plus `body` / `query` when the handler rea
 |  | GET | `/api/finances/library-fines/staff-clearance/:staffId` | `requireFinancePermission(libraryFine.staffClearance)` |  | :staffId |
 | ● | POST | `/api/finances/payment-evidence` | `requireFinancePermission(payment.record)` |  | — |
 |  | GET | `/api/finances/payment-evidence/:id` | `requireFinancePermission(paymentEvidence.view)` |  | :id |
+|  | GET | `/api/finances/payments` | `requireFinancePermission(payment.list)` |  | query |
 | ● | POST | `/api/finances/payments` | `requireFinancePermission(payment.record)` |  | body |
 |  | GET | `/api/finances/payments/:id/evidence` | `requireFinancePermission(paymentEvidence.view)` |  | :id |
 |  | GET | `/api/finances/payments/:id/receipt` | `requireFinancePermission(receipt.view)` |  | :id |
@@ -775,6 +778,7 @@ Columns: **Client IDs** = path params plus `body` / `query` when the handler rea
 | ● | POST | `/api/finances/refunds/:id/pay` | `requireFinancePermission(refund.pay)` |  | :id, body |
 | ● | POST | `/api/finances/refunds/:id/reject` | `requireFinancePermission(refund.approve)` |  | :id, body |
 |  | GET | `/api/finances/refunds/:id/voucher` | `requireFinancePermission(refund.view)` |  | :id |
+|  | GET | `/api/finances/register` | `requireFinancePermission(ledger.view)` |  | query |
 |  | GET | `/api/finances/reports/data` | `requireFinancePermission(financeReport.view)` |  | query |
 | ● | POST | `/api/finances/reports/export` | `requireFinancePermission(financeReport.view)` |  | body |
 |  | GET | `/api/finances/scholarships` | `requireFinancePermission(scholarship.view)` |  | — |

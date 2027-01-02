@@ -1356,3 +1356,34 @@ export const CorrectionDecisionSchema = z.object({
   /** High Rank's reason for posting into a month that is being closed. */
   periodOverrideReason: z.string().trim().max(500).optional(),
 }).strict()
+
+// ── STAFF LISTS: every payment, every money transaction ──────────────────────
+
+const ListDaySchema = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Use a date like 2026-11-30.')
+
+const listRange = {
+  from: ListDaySchema.optional(),
+  to: ListDaySchema.optional(),
+  q: z.string().trim().max(100).optional(),
+  accountId: z.string().min(1).optional(),
+  page: z.coerce.number().int().min(1).default(1),
+  pageSize: z.coerce.number().int().min(1).max(100).default(25),
+}
+
+export const PaymentListQuerySchema = z.object({
+  ...listRange,
+  method: PaymentMethodSchema.optional(),
+  status: z.enum(['RECORDED', 'REVERSED']).optional(),
+})
+export type PaymentListQuery = z.infer<typeof PaymentListQuerySchema>
+
+export const REGISTER_STATUSES = ['PENDING_POSTING', 'POSTED', 'POSTING_FAILED', 'REVERSED'] as const
+export const REGISTER_DIRECTIONS = ['IN', 'OUT', 'INTERNAL', 'NONE'] as const
+
+export const RegisterListQuerySchema = z.object({
+  ...listRange,
+  type: z.string().regex(/^[A-Z_]{1,60}$/).optional(),
+  status: z.enum(REGISTER_STATUSES).optional(),
+  direction: z.enum(REGISTER_DIRECTIONS).optional(),
+})
+export type RegisterListQuery = z.infer<typeof RegisterListQuerySchema>

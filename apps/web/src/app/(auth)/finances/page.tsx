@@ -49,6 +49,9 @@ import { useFinanceAccess }      from '@/hooks/usePermissions'
 import type { FinanceGate }      from '@shared/types/permissions'
 import { useViewingPeriod }      from '@/hooks/useViewingPeriod'
 import { InvoicesTab }           from '@/components/finances/InvoicesTab'
+import { PaymentsListTab }       from '@/components/finances/PaymentsListTab'
+import { TransactionRegisterTab } from '@/components/finances/TransactionRegisterTab'
+import { AccountsOverviewTab }   from '@/components/finances/AccountsOverviewTab'
 import { ExpensesTab }           from '@/components/finances/ExpensesTab'
 import { PayrollTab }            from '@/components/finances/PayrollTab'
 import { BudgetTab }             from '@/components/finances/BudgetTab'
@@ -94,6 +97,10 @@ type Tab =
   | 'forecast'
   | 'ledger'
   | 'debts'
+  // Read-only lists: all payments, the transaction register, account balances.
+  | 'payments'
+  | 'register'
+  | 'accounts'
   // R22 — the new Assets/Inventory/Procurement redesign's requisition-through-
   // goods-receipt workflow. A distinct tab from 'budget' (which stays the
   // existing Budget/Expense screen, untouched) since this is new territory.
@@ -128,6 +135,7 @@ const TAB_IDS: readonly Tab[] = [
   'fixedAssets', // [P8-05]
   'stockValue', // [P8-06]
   'corrections', // [P9-07]
+  'payments', 'register', 'accounts',
 ]
 
 type GroupId =
@@ -234,6 +242,7 @@ function FinancesContent() {
     {
       id: 'billing', label: isStudent ? 'My Fees' : 'Billing', leaves: [
         { id: 'invoices',             label: 'Invoices',        show: isStudent || shows('invoice.list', !isHRPayrollViewer) },
+        { id: 'payments',             label: 'Payments',        show: !isStudent && shows('payment.list', wasFinanceOrHighRank) },
         { id: 'bulkInvoiceGenerator', label: 'Bulk generator',  show: shows('invoice.bulkGenerate', wasFinance) },
         { id: 'scholarships',         label: 'Scholarships',    show: shows('scholarship.view', wasFinance) },
         { id: 'fines',                label: 'Library fines',   show: shows('libraryFine.list', wasFinance) },
@@ -279,6 +288,7 @@ function FinancesContent() {
     {
       // [P7] Shown only while cash control is switched on.
       id: 'cashBanks', label: 'Cash & banks', leaves: [
+        { id: 'accounts', label: 'Accounts', show: !isStudent && shows('financialAccount.view', wasFinanceOrHighRank) },
         { id: 'transfers', label: 'Transfers', show: !isStudent && access.cashControlOn && access.can('transfer.view') },
         { id: 'reconciliation', label: 'Reconciliation', show: !isStudent && access.cashControlOn && access.can('statement.view') },
         { id: 'cashbook', label: 'Cashbook', show: !isStudent && access.cashControlOn && (access.can('cashbook.view') || access.can('cashCount.view')) },
@@ -287,6 +297,7 @@ function FinancesContent() {
     {
       id: 'accounting', label: 'Accounting', leaves: [
         { id: 'ledger',  label: 'Ledger',  show: shows('ledger.view', wasFinance) },
+        { id: 'register', label: 'Transaction register', show: shows('ledger.view', wasFinance) },
         { id: 'corrections', label: 'Corrections', show: shows('correction.view', wasFinanceOrHighRank) }, // [P9-07]
         { id: 'reports', label: 'Reports', show: shows('financeReport.view', wasFinance) },
         { id: 'control', label: 'Control centre', show: shows('controlCentre.view', wasFinanceOrHighRank) }, // [P8-04]
@@ -445,6 +456,9 @@ function FinancesContent() {
 
       {/* Tab content */}
       {currentLeaf === 'invoices'     && <InvoicesTab      academicYear={YEAR} term={TERM} />}
+      {currentLeaf === 'payments'     && <PaymentsListTab />}
+      {currentLeaf === 'register'     && <TransactionRegisterTab />}
+      {currentLeaf === 'accounts'     && <AccountsOverviewTab />}
       {currentLeaf === 'expenses'     && <ExpensesTab      academicYear={YEAR} term={TERM} />}
       {currentLeaf === 'supplierInvoices' && <SupplierInvoicesTab />}
       {currentLeaf === 'transfers'    && <TransfersTab />} {/* [P7-01] */}
