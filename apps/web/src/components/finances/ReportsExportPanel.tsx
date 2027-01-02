@@ -36,6 +36,8 @@ const REPORTS: ReportDef[] = [
   },
   { type: 'expense_breakdown', label: 'Expense breakdown', desc: 'All expenses by category' },
   { type: 'payroll_summary', label: 'Payroll summary', desc: 'Monthly payroll runs for the year' },
+  { type: 'budget_vs_actual', label: 'Budget against actual', desc: 'Each approved budget line: promised, spent and left' },
+  { type: 'statutory_remittances', label: 'Tax and pension', desc: 'What was due to the tax and pension bodies, and what was paid' },
   // [P8-02] The ledger statements for the term's days.
   { type: 'trial_balance', label: 'Trial balance', desc: 'Every account at the end of the term, from the ledger', downloadOnly: true },
   { type: 'income_statement', label: 'Income statement', desc: 'Revenue and expenses for the term, payroll included', downloadOnly: true },
@@ -50,7 +52,7 @@ function ReportTable({ rows }: { rows: ReportRow[] }) {
     return <p className="text-sm text-muted py-6 text-center">No data for this period.</p>
   }
   const columns = Object.keys(rows[0]!)
-  const isMoney = (col: string) => /amount|balance|total|paid|gross|net/i.test(col)
+  const isMoney = (col: string) => /amount|balance|total|paid|gross|net|allocated|committed|spent|available/i.test(col)
   const isDate = (col: string) => /date/i.test(col)
 
   return (

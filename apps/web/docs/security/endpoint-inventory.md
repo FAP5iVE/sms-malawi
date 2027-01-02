@@ -8,9 +8,9 @@ Every server entry point, extracted from source by `test/security/endpointInvent
 
 | Measure | Count |
 |---|---:|
-| Express endpoints (mounted under `/api`) | 916 |
+| Express endpoints (mounted under `/api`) | 917 |
 | — mutations (non-GET) | 444 |
-| — with a role/permission gate | 826 (413 mutations) |
+| — with a role/permission gate | 827 (413 mutations) |
 | — signed-in only, with a declared policy | 65 |
 | — public (no identity) | 25 |
 | — declared `cron-or-admin` | 1 |
@@ -678,6 +678,7 @@ Columns: **Client IDs** = path params plus `body` / `query` when the handler rea
 
 | M | Method | Path | Access | Declared policy | Client IDs |
 |:-:|---|---|---|---|---|
+|  | GET | `/api/finances/reports/:statement/pdf` | `requireFinancePermission(financeReport.view)` |  | :statement, query |
 |  | GET | `/api/finances/reports/balance-sheet` | `requireFinancePermission(financeReport.view)` |  | query |
 |  | GET | `/api/finances/reports/cash-flow` | `requireFinancePermission(financeReport.view)` |  | query |
 |  | GET | `/api/finances/reports/control-accounts` | `requireFinancePermission(financeReport.view)` |  | — |

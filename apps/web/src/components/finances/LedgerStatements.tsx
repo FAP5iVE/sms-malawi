@@ -11,12 +11,13 @@
  *   downloaded as CSV. Where a control account has a sub-ledger, the line says whether the two agree.
  */
 import { useMemo, useState } from 'react'
-import { AlertTriangle, Download } from 'lucide-react'
+import { AlertTriangle, Download, FileText } from 'lucide-react'
 import { StatusText } from '@/components/shared/StatusText'
 import { useFinancialPeriods } from '@/hooks/useFinanceLedger'
 import {
-  useAgeing, useBalanceSheet, useCashFlow, useControlAccounts, useIncomeStatement, useTrialBalance, type StatementRange,
+  rangeQuery, useAgeing, useBalanceSheet, useCashFlow, useControlAccounts, useIncomeStatement, useTrialBalance, type StatementRange,
 } from '@/hooks/useFinanceStatements'
+import { openDocument } from '@/lib/openFinancePdf'
 import { csvFilename, downloadCsv, type CsvColumn } from '@/lib/csv'
 import { formatMWK } from '@shared/constants/malawi'
 import { todayInSchool } from '@shared/utils/assignment'
@@ -80,6 +81,15 @@ const defaultRange = (): StatementRange => {
   return { kind: 'dates', from: `${today.slice(0, 4)}-01-01`, to: today }
 }
 
+function PdfButton({ path }: { path: string }) {
+  return (
+    <button type="button" className="min-h-11 px-4 inline-flex items-center gap-2 rounded-xl border border-base text-sm font-heading font-semibold text-body hover:bg-page"
+      onClick={() => void openDocument(`/finances/reports/${path}`, 'the PDF')}>
+      <FileText className="w-4 h-4" aria-hidden="true" /> PDF
+    </button>
+  )
+}
+
 function DownloadButton<T>({ label, rows, columns }: { label: string; rows: readonly T[]; columns: readonly CsvColumn<T>[] }) {
   return (
     <button type="button" className="min-h-11 px-4 inline-flex items-center gap-2 rounded-xl border border-base text-sm font-heading font-semibold text-body hover:bg-page"
@@ -126,6 +136,7 @@ export function TrialBalancePanel() {
           <input id="tb-asat" type="date" className={FIELD} value={asAt} onChange={(e) => setAsAt(e.target.value)} />
         </div>
         {data && <DownloadButton label={`trial-balance-${asAt}`} rows={data.rows} columns={columns} />}
+        {data && <PdfButton path={`trial-balance/pdf?asAt=${asAt}`} />}
       </div>
       {isLoading && <Loading what="the trial balance" />}
       {isError && <Failed what="trial balance" />}
@@ -177,6 +188,7 @@ export function IncomeStatementPanel() {
     <div className="space-y-5">
       <div className="flex items-end gap-4 flex-wrap">
         <RangePicker value={range} onChange={setRange} />
+        {data && <PdfButton path={`income-statement/pdf?${rangeQuery(range)}`} />}
         {data && (
           <DownloadButton label={`income-statement-${data.basis.from}-${data.basis.to}`} rows={rows}
             columns={[{ label: 'Section', value: (r) => r.section }, { label: 'Code', value: (r) => r.code }, { label: 'Account', value: (r) => r.name }, { label: 'Amount', value: (r) => r.amount }]} />
@@ -242,6 +254,7 @@ export function BalanceSheetPanel() {
           <label htmlFor="bs-asat" className={LABEL}>As at</label>
           <input id="bs-asat" type="date" className={FIELD} value={asAt} onChange={(e) => setAsAt(e.target.value)} />
         </div>
+        {data && <PdfButton path={`balance-sheet/pdf?asAt=${asAt}`} />}
         {data && <DownloadButton label={`balance-sheet-${asAt}`} rows={rows}
           columns={[{ label: 'Section', value: (r) => r.section }, { label: 'Code', value: (r) => r.code }, { label: 'Account', value: (r) => r.name }, { label: 'Amount', value: (r) => r.amount }]} />}
       </div>
@@ -334,6 +347,7 @@ export function CashFlowPanel() {
     <div className="space-y-5">
       <div className="flex items-end gap-4 flex-wrap">
         <RangePicker value={range} onChange={setRange} />
+        {data && <PdfButton path={`cash-flow/pdf?${rangeQuery(range)}`} />}
         {data && <DownloadButton label={`cash-flow-${data.basis.from}-${data.basis.to}`} rows={rows}
           columns={[{ label: 'Direction', value: (r) => r.direction }, { label: 'What for', value: (r) => r.label }, { label: 'Amount', value: (r) => r.amount }]} />}
       </div>

@@ -127,6 +127,7 @@ import { generateStatementAsAt } from '@/server/services/history/statementAsAt' 
 import { StatementAsAtSchema } from '@shared/schemas/history'
 import { ensureReceiptV2 } from '@/server/services/receiptV2Service' // [P3-10]
 import { generateRefundVoucher } from '@/server/services/refundVoucherService'
+import { budgetReportRows, remittanceReportRows } from '@/server/services/statementTables'
 import { generateFinanceDocument } from '@/server/services/financeDocumentService'
 import * as algolia from '@/server/services/algoliaService'
 import { logger } from '@/lib/logger'
@@ -172,9 +173,11 @@ const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 10 
 export const financesRouter = Router()
 
 // Report type alias — replaces the broken Parameters<> utility type
-type ReportType = 'fee_collection' | 'outstanding_balances' | 'expense_breakdown' | 'payroll_summary'
+type ReportType = 'fee_collection' | 'outstanding_balances' | 'expense_breakdown' | 'payroll_summary' | 'budget_vs_actual' | 'statutory_remittances'
 const VALID_REPORT_TYPES: ReportType[] = [
   'fee_collection', 'outstanding_balances', 'expense_breakdown', 'payroll_summary',
+  'budget_vs_actual',
+  'statutory_remittances',
 ]
 // [P8-02] The ledger statements can be exported as workbooks; they are viewed on the Accounting tab, not through /reports/data.
 const EXPORT_REPORT_TYPES: string[] = [...VALID_REPORT_TYPES, ...STATEMENT_REPORT_TYPES]
@@ -2256,6 +2259,8 @@ financesRouter.get(
         date: e.incurredAt, status: e.status,
       })))
     }
+    if (type === 'budget_vs_actual') return res.json(await budgetReportRows(academicYear, term))
+    if (type === 'statutory_remittances') return res.json(await remittanceReportRows(academicYear))
     // payroll_summary — uses calendar year, not academicYear/term
     const runs = await prisma.payrollRun.findMany({
       where: { year: Number(academicYear.slice(0, 4)) },
