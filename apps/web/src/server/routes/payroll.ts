@@ -78,6 +78,7 @@ import * as payrollDisbursementService from '@/server/services/payrollDisburseme
 import * as payrollLockService from '@/server/services/payrollLockService'
 import * as fineDeductionService from '@/server/services/fineDeductionService'
 import { storeEvidence } from '@/server/services/payrollSupport'
+import { generateFinanceDocument } from '@/server/services/financeDocumentService'
 import * as statutoryRemittanceService from '@/server/services/statutoryRemittanceService'
 import * as settingsService from '@/server/services/settingsService'
 import * as auditService from '@/server/services/auditService'
@@ -483,6 +484,18 @@ payrollRouter.get('/remittances', verifyAuth, requireFinancePermission('statutor
     return res.json(await statutoryRemittanceService.list(parsed.data))
   } catch (err: unknown) {
     return sendError(res, err, p5Tags('remittances'))
+  }
+})
+
+// GET /payroll/remittances/:id/advice: what was paid to the tax or pension body.
+payrollRouter.get('/remittances/:id/advice', verifyAuth, requireFinancePermission('statutory.view'), async (req, res) => {
+  try {
+    const { pdf, filename } = await generateFinanceDocument('remittance-advice', String(req.params.id))
+    res.setHeader('Content-Type', 'application/pdf')
+    res.setHeader('Content-Disposition', `inline; filename="${filename}"`)
+    return res.send(pdf)
+  } catch (err: unknown) {
+    return sendError(res, err, { tags: { module: 'payroll', route: 'remittance-advice' } })
   }
 })
 

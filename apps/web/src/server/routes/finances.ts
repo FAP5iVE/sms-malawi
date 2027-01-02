@@ -127,6 +127,7 @@ import { generateStatementAsAt } from '@/server/services/history/statementAsAt' 
 import { StatementAsAtSchema } from '@shared/schemas/history'
 import { ensureReceiptV2 } from '@/server/services/receiptV2Service' // [P3-10]
 import { generateRefundVoucher } from '@/server/services/refundVoucherService'
+import { generateFinanceDocument } from '@/server/services/financeDocumentService'
 import * as algolia from '@/server/services/algoliaService'
 import { logger } from '@/lib/logger'
 import * as auditService from '@/server/services/auditService'
@@ -755,6 +756,30 @@ financesRouter.get(
     }
   }
 )
+
+// GET /finances/expense-payments/:id/voucher: the paper for an approved expense payment.
+financesRouter.get('/expense-payments/:id/voucher', verifyAuth, requireFinancePermission('expensePayment.view'), async (req, res) => {
+  try {
+    const { pdf, filename } = await generateFinanceDocument('payment-voucher', String(req.params.id))
+    res.setHeader('Content-Type', 'application/pdf')
+    res.setHeader('Content-Disposition', `inline; filename="${filename}"`)
+    return res.send(pdf)
+  } catch (err: unknown) {
+    return sendError(res, err, { tags: { module: 'finances', route: 'payment-voucher' } })
+  }
+})
+
+// GET /finances/library-fines/:id/waiver-note: the paper that closes a waived fine.
+financesRouter.get('/library-fines/:id/waiver-note', verifyAuth, requireFinancePermission('libraryFine.list'), async (req, res) => {
+  try {
+    const { pdf, filename } = await generateFinanceDocument('fine-waiver', String(req.params.id))
+    res.setHeader('Content-Type', 'application/pdf')
+    res.setHeader('Content-Disposition', `inline; filename="${filename}"`)
+    return res.send(pdf)
+  } catch (err: unknown) {
+    return sendError(res, err, { tags: { module: 'finances', route: 'fine-waiver' } })
+  }
+})
 
 // ── STUDENT BALANCE
 financesRouter.get(

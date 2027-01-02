@@ -9,6 +9,7 @@
 
 import { getAuth } from 'firebase/auth'
 import { buildApiUrl } from '@/lib/api-client'
+import { notifyError } from '@/lib/feedback'
 
 export async function openFinancePdf(path: string): Promise<void> {
   const tab = window.open('', '_blank')
@@ -31,5 +32,14 @@ export async function openFinancePdf(path: string): Promise<void> {
   } catch (err) {
     tab?.close()
     throw err
+  }
+}
+
+/** openFinancePdf for a button: says so on screen if the document cannot be opened. */
+export async function openDocument(path: string, what: string): Promise<void> {
+  try {
+    await openFinancePdf(path)
+  } catch (err) {
+    notifyError(`Could not open ${what}`, err)
   }
 }

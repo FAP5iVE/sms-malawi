@@ -14,6 +14,7 @@ import { usePermissions } from '@/hooks/usePermissions'
 import { usePayRemittance, useRemittances, type RemittanceRow, type RemittanceStatus } from '@/hooks/usePayrollPayments'
 import { DataTable, type DataColumn } from '@/components/shared/DataTable'
 import { MoneyOutForm } from './MoneyOutForm'
+import { openDocument } from '@/lib/openFinancePdf'
 
 const KIND_LABEL: Record<string, string> = {
   PAYE: 'PAYE tax', PENSION_EMPLOYEE: 'Pension (employee)', PENSION_EMPLOYER: 'Pension (employer)', OTHER: 'Other statutory',
@@ -45,10 +46,18 @@ export function RemittancesTab() {
     { key: 'status', label: 'Status', priority: 'critical', render: (r) => <span className={`font-semibold ${STATUS_TONE[r.status]}`}>{r.status}</span> },
     {
       key: 'id', label: '', priority: 'important',
-      render: (r) => canPay && (r.status === 'DUE' || r.status === 'PARTIAL' || r.status === 'OVERDUE') ? (
-        <button type="button" onClick={() => { setPaying(r); setAmount(left(r).toFixed(2)); setError(null) }}
-          className="text-xs font-heading font-semibold text-brand-navy app-action">Record payment</button>
-      ) : null,
+      render: (r) => (
+        <span className="inline-flex flex-wrap items-center gap-3">
+          {canPay && (r.status === 'DUE' || r.status === 'PARTIAL' || r.status === 'OVERDUE') && (
+            <button type="button" onClick={() => { setPaying(r); setAmount(left(r).toFixed(2)); setError(null) }}
+              className="text-xs font-heading font-semibold text-brand-navy app-action min-h-11">Record payment</button>
+          )}
+          {Number(r.amountPaid) > 0 && (
+            <button type="button" onClick={() => void openDocument(`/payroll/remittances/${r.id}/advice`, 'the advice')}
+              className="text-xs font-heading font-semibold text-brand-navy app-action min-h-11" aria-label={`Remittance advice ${r.remittanceNumber}`}>Advice (PDF)</button>
+          )}
+        </span>
+      ),
     },
   ]
 

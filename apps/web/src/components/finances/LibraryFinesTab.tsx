@@ -62,6 +62,7 @@ import ConfirmDialog from '@/components/shared/ConfirmDialog'
 import { PrintLetterhead } from '@/components/shared/PrintLetterhead'
 import { formatDate } from '@/lib/reportFormat'
 import { useSelectableAccounts, type SelectableFinancialAccount } from '@/hooks/useFinancialAccounts'
+import { openDocument } from '@/lib/openFinancePdf'
 import {
   useFineReports, useFinanceLibraryFines, useFinePaymentOptions, useFinePayments, useFinePaymentReceipt, useReceiveFinePayment,
   useRequestFinePaymentReversal, useDecideFinePaymentReversal, type ApiFinePayment, type FineListFilters,
@@ -699,6 +700,9 @@ export function LibraryFinesTab() {
                       >
                         <XCircle className="w-4 h-4" />
                       </button>
+                    )}
+                    {fine.status === 'WAIVED' && (
+                      <button type="button" className={TEXT_BTN} onClick={() => void openDocument(`/finances/library-fines/${fine.id}/waiver-note`, 'the waiver note')}>Waiver note</button>
                     )}
                     {hasPayments && (
                       <button

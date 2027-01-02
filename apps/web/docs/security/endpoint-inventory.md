@@ -8,9 +8,9 @@ Every server entry point, extracted from source by `test/security/endpointInvent
 
 | Measure | Count |
 |---|---:|
-| Express endpoints (mounted under `/api`) | 913 |
+| Express endpoints (mounted under `/api`) | 916 |
 | — mutations (non-GET) | 444 |
-| — with a role/permission gate | 823 (413 mutations) |
+| — with a role/permission gate | 826 (413 mutations) |
 | — signed-in only, with a declared policy | 65 |
 | — public (no identity) | 25 |
 | — declared `cron-or-admin` | 1 |
@@ -721,6 +721,7 @@ Columns: **Client IDs** = path params plus `body` / `query` when the handler rea
 |  | GET | `/api/finances/expense-payments` | `requireFinancePermission(expensePayment.view)` |  | query |
 | ● | POST | `/api/finances/expense-payments/:id/approve` | `requireFinancePermission(expensePayment.approve)` |  | :id |
 | ● | POST | `/api/finances/expense-payments/:id/reject` | `requireFinancePermission(expensePayment.approve)` |  | :id, body |
+|  | GET | `/api/finances/expense-payments/:id/voucher` | `requireFinancePermission(expensePayment.view)` |  | :id |
 |  | GET | `/api/finances/expenses` | `requireFinancePermission(expense.view)` |  | query |
 | ● | POST | `/api/finances/expenses` | `requireFinancePermission(expense.create)` |  | body |
 | ● | PATCH | `/api/finances/expenses/:id/approve` | `requireFinancePermission(expense.approve)` |  | :id, body |
@@ -757,6 +758,7 @@ Columns: **Client IDs** = path params plus `body` / `query` when the handler rea
 |  | GET | `/api/finances/library-fines/:id/payments` | `requireFinancePermission(libraryFine.list)` |  | :id |
 | ● | POST | `/api/finances/library-fines/:id/payments` | `requireFinancePermission(libraryFine.receivePayment)` |  | :id, body |
 | ● | PATCH | `/api/finances/library-fines/:id/waive` | `requireFinancePermission(libraryFine.waiveClosed)` |  | :id |
+|  | GET | `/api/finances/library-fines/:id/waiver-note` | `requireFinancePermission(libraryFine.list)` |  | :id |
 |  | GET | `/api/finances/library-fines/payment-options` | `requireFinancePermission(libraryFine.list)` |  | — |
 |  | GET | `/api/finances/library-fines/payments/:id/receipt` | `requireFinancePermission(libraryFine.list)` |  | :id |
 | ● | POST | `/api/finances/library-fines/payments/:id/reversal-requests` | `requireFinancePermission(libraryFine.reversePayment)` |  | :id, body |
@@ -1079,6 +1081,7 @@ Columns: **Client IDs** = path params plus `body` / `query` when the handler rea
 | ● | POST | `/api/payroll/payments/:id/return` | `requireFinancePermission(payroll.confirmDisbursement)` |  | :id, body |
 |  | GET | `/api/payroll/payslips/:id/download` | signed-in user | object-checked | :id |
 |  | GET | `/api/payroll/remittances` | `requireFinancePermission(statutory.view)` |  | query |
+|  | GET | `/api/payroll/remittances/:id/advice` | `requireFinancePermission(statutory.view)` |  | :id |
 | ● | POST | `/api/payroll/remittances/:id/pay` | `requireFinancePermission(statutory.pay)` |  | :id, body |
 | ● | POST | `/api/payroll/run` | `requireFinancePermission(payroll.run)` |  | body |
 |  | GET | `/api/payroll/run-window` | `requireFinancePermission(payroll.view)` |  | query |

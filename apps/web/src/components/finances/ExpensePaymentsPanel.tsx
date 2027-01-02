@@ -14,6 +14,7 @@ import { useAuthStore } from '@/store/authStore'
 import { formatMWK } from '@shared/constants/malawi'
 import { useReasonDialog } from '@/components/shared/ReasonDialog' // [I-207]
 import { useRequestReversal } from '@/hooks/useCorrections'
+import { openDocument } from '@/lib/openFinancePdf'
 
 export function ExpensePaymentsPanel({ canApprove, canReverse = false }: { canApprove: boolean; canReverse?: boolean }) {
   const { ask, dialog } = useReasonDialog()
@@ -84,6 +85,10 @@ export function ExpensePaymentsPanel({ canApprove, canReverse = false }: { canAp
                 <div className="text-sm">
                   <span className="font-medium">{p.voucherNumber}</span>, {p.payeeName}, {formatMWK(Number(p.amount))}
                 </div>
+                <button type="button" onClick={() => void openDocument(`/finances/expense-payments/${p.id}/voucher`, 'the voucher')}
+                  className="text-xs text-brand-navy app-action font-medium min-h-[44px] ml-auto" aria-label={`Voucher for payment ${p.voucherNumber}`}>
+                  Voucher
+                </button>
                 <button
                   type="button" disabled={reversal.isPending}
                   onClick={async () => {
