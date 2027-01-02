@@ -57,6 +57,23 @@ describe('Period close panel', () => {
     expect(screen.getByRole('button', { name: 'Start closing' })).toHaveProperty('disabled', false)
   })
 
+  it('links each open item to its screen, and runs the fee income release from the checklist', async () => {
+    rights.gates = new Set(['revenue.release'])
+    mount('OPEN', checklist({
+      items: [
+        { key: 'RECONCILED', label: 'Accounts reconciled', status: 'FAIL', blocking: true, detail: 'Not reconciled.', screen: 'reconciliation' },
+        { key: 'DEFERRED_INCOME', label: 'Deferred income released', status: 'FAIL', blocking: true, detail: '2 fee lines still to recognise.', screen: 'receivables' },
+        { key: 'TRIAL_BALANCE', label: 'Trial balance', status: 'PASS', blocking: true, detail: 'Balanced.', screen: 'ledger' },
+      ],
+    }))
+    expect((await screen.findByRole('link', { name: 'Go to Reconciliation' })).getAttribute('href')).toBe('/finances?tab=reconciliation')
+    expect(screen.getByRole('link', { name: 'Go to Invoices' }).getAttribute('href')).toBe('/finances?tab=invoices')
+    expect(screen.queryByRole('link', { name: 'Go to Ledger' })).toBeNull() // passed
+    fireEvent.click(screen.getByRole('button', { name: 'Recognise due fee income now' }))
+    await waitFor(() => expect(posts()).toHaveLength(1))
+    expect(posts()[0]![0]).toBe('/finance-ledger/periods/release-deferred')
+  })
+
   it('offers no action to someone without the gates', async () => {
     rights.gates = new Set()
     mount('OPEN', checklist())

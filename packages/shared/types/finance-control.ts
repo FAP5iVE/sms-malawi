@@ -22,6 +22,21 @@ export interface ControlCentreSummary {
     /** Months that ended and are not closed yet. */
     overdueToClose: number
   }
+  waiting: ControlCentreWaiting
+}
+
+/** Work that is waiting on somebody. A null part belongs to a rule that is not switched on. */
+export interface ControlCentreWaiting {
+  /** Register rows not yet in the ledger, including failed ones. */
+  postings: number
+  /** Statement lines with no match, and accounts not reconciled up to the last month end. */
+  bank: { unmatchedLines: number; unreconciledAccounts: number; through: string } | null
+  /** Pension, PAYE and other payroll remittances not paid in full. */
+  statutory: { open: number; overdue: number; amount: string }
+  /** Locked payroll runs with salaries not yet paid out. */
+  payroll: { runs: number; amount: string } | null
+  /** Expenses above the evidence threshold with no receipt attached. */
+  missingEvidence: number
 }
 
 export type AuditChainVerdict =

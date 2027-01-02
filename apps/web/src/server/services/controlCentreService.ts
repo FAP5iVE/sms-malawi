@@ -14,6 +14,7 @@ import { verifyFinancialAuditChain } from '@/server/services/auditService'
 import { controlAccountReport } from '@/server/services/controlAccountService'
 import { balanceSheet, trialBalance } from '@/server/services/ledgerStatementService'
 import { listExceptions } from '@/server/services/postingRecoveryService'
+import { waitingWork } from '@/server/services/controlCentreWorkService'
 import type { AuditChainVerdict, AuditTrailOptions, AuditTrailPage, ControlCentreSummary } from '@shared/types/finance-control'
 
 const TRAIL_PAGE = 50
@@ -21,7 +22,7 @@ const TRAIL_PAGE = 50
 export async function controlCentreSummary(now: Date = new Date()): Promise<ControlCentreSummary> {
   const today = todayInSchool(now)
   const day = new Date(`${today}T00:00:00Z`)
-  const [queue, lastRun, tb, bs, controls, current, overdue] = await Promise.all([
+  const [queue, lastRun, tb, bs, controls, current, overdue, waiting] = await Promise.all([
     listExceptions({ limit: 1 }),
     prisma.jobRun.findFirst({ where: { jobName: INTEGRITY_JOB, finishedAt: { not: null } }, orderBy: { finishedAt: 'desc' }, select: { finishedAt: true, summary: true } }),
     trialBalance({ asAt: today }),
@@ -29,6 +30,7 @@ export async function controlCentreSummary(now: Date = new Date()): Promise<Cont
     controlAccountReport(now),
     prisma.financialPeriod.findFirst({ where: { startDate: { lte: day }, endDate: { gte: day } }, select: { id: true, startDate: true, status: true } }),
     prisma.financialPeriod.count({ where: { endDate: { lt: day }, status: { not: 'CLOSED' } } }),
+    waitingWork(now),
   ])
   const result = (lastRun?.summary ?? null) as null | { found?: Record<string, number> }
   return {
@@ -49,6 +51,7 @@ export async function controlCentreSummary(now: Date = new Date()): Promise<Cont
       current: current ? { id: current.id, startDate: current.startDate.toISOString().slice(0, 10), status: current.status } : null,
       overdueToClose: overdue,
     },
+    waiting,
   }
 }
 

@@ -12,6 +12,7 @@
  */
 
 import { useState, type FormEvent } from 'react'
+import Link from 'next/link'
 import { Loader2 } from 'lucide-react'
 import { Modal, MODAL_BTN_PRIMARY, MODAL_BTN_SECONDARY } from '@/components/shared/Modal'
 import { StatusText, type StatusTone } from '@/components/shared/StatusText'
@@ -20,6 +21,7 @@ import {
   useResolveException, useRetryPosting, type AuditTrailFilter, type ExceptionView,
 } from '@/hooks/useFinanceControl'
 import { useFinanceAccess } from '@/hooks/usePermissions'
+import { useApprovalBadge } from '@/hooks/useApprovals'
 import { GoLivePanel } from '@/components/finances/GoLivePanel' // [P9-06]
 import { useAuthStore } from '@/store/authStore'
 import { csvFilename, downloadCsv } from '@/lib/csv'
@@ -54,16 +56,60 @@ const SOURCE_WORD: Record<string, string> = {
   JOURNAL_REFERENCE: 'Ledger reference', EXPENSE: 'Expense', PAYROLL_RUN: 'Payroll run', TRANSFER: 'Transfer',
 }
 
+const day = (date: string) => new Date(`${date}T00:00:00Z`).toLocaleDateString('en-GB', { day: 'numeric', month: 'long', year: 'numeric', timeZone: 'UTC' })
 const when = (iso: string) => new Date(iso).toLocaleString('en-GB', { day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' })
 const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`
 
-function Card({ label, value, tone, note }: { label: string; value: string; tone: StatusTone; note?: string }) {
+function Card({ label, value, tone, note, href, go }: { label: string; value: string; tone: StatusTone; note?: string; href?: string; go?: string }) {
   return (
     <div className="border border-base rounded-2xl p-4 space-y-1.5">
       <p className="text-xs font-heading font-semibold text-muted">{label}</p>
       <p><StatusText tone={tone} size="md">{value}</StatusText></p>
       {note && <p className="text-sm text-muted">{note}</p>}
+      {href && <Link href={href} className="inline-flex items-center min-h-11 text-sm font-semibold text-brand-teal underline">{go}</Link>}
     </div>
+  )
+}
+
+const counted = (n: number, one: string, many: string) => (n === 0 ? 'None' : plural(n, one, many))
+
+/** What is waiting on somebody, each with a way to the screen that deals with it. */
+function Waiting({ data }: { data: ControlCentreSummary['waiting'] }) {
+  const approvals = useApprovalBadge().data?.awaitingMyReview
+  const { postings, bank, statutory, payroll, missingEvidence } = data
+  const tone = (n: number): StatusTone => (n === 0 ? 'success' : 'warning')
+  return (
+    <section aria-labelledby="control-waiting" className="space-y-3">
+      <h2 id="control-waiting" className="font-heading font-semibold text-base text-brand-navy">Waiting</h2>
+      <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+        {approvals !== undefined && (
+          <Card label="Waiting for your approval" value={counted(approvals, 'request', 'requests')} tone={tone(approvals)}
+            href="/approvals" go="Open approvals" />
+        )}
+        <Card label="Postings waiting" value={counted(postings, 'entry', 'entries')} tone={tone(postings)}
+          href="/finances?tab=register" go="Open the register" {...(postings > 0 ? { note: 'Not in the ledger yet.' } : {})} />
+        {bank && (
+          <>
+            <Card label="Unmatched bank lines" value={counted(bank.unmatchedLines, 'line', 'lines')} tone={tone(bank.unmatchedLines)}
+              href="/finances?tab=reconciliation" go="Open reconciliation" />
+            <Card label="Unreconciled accounts" value={counted(bank.unreconciledAccounts, 'account', 'accounts')} tone={tone(bank.unreconciledAccounts)}
+              note={`Checked up to ${day(bank.through)}.`} href="/finances?tab=reconciliation" go="Reconcile" />
+          </>
+        )}
+        <Card label="Statutory payments due" value={counted(statutory.open, 'payment', 'payments')}
+          tone={statutory.overdue > 0 ? 'danger' : tone(statutory.open)}
+          {...(statutory.open > 0 ? { note: `${money(statutory.amount)} to pay${statutory.overdue > 0 ? `, ${statutory.overdue} overdue` : ''}.` } : {})}
+          href="/finances?tab=payroll" go="Open payroll" />
+        {payroll && (
+          <Card label="Payroll awaiting payment" value={counted(payroll.runs, 'run', 'runs')} tone={tone(payroll.runs)}
+            {...(payroll.runs > 0 ? { note: `${money(payroll.amount)} of salaries not confirmed paid.` } : {})}
+            href="/finances?tab=payroll" go="Pay salaries" />
+        )}
+        <Card label="Expenses missing evidence" value={counted(missingEvidence, 'expense', 'expenses')} tone={tone(missingEvidence)}
+          {...(missingEvidence > 0 ? { note: 'Above the amount that needs a receipt, with none attached.' } : {})}
+          href="/finances?tab=expenses" go="Open expenses" />
+      </div>
+    </section>
   )
 }
 
@@ -406,6 +452,7 @@ export function ControlCentreTab() {
       {summary.isLoading && <div aria-busy="true" aria-label="Loading the summary" className="h-32 rounded-xl bg-page animate-pulse motion-reduce:animate-none" />}
       <ErrorNote error={summary.error} fallback="Could not load the summary." />
       {summary.data && <Headlines data={summary.data} />}
+      {summary.data && <Waiting data={summary.data.waiting} />}
       <Problems canAct={finance.can('exception.resolve')} technical={technical} />
       {finance.can('auditTrail.view') && <AuditTrail technical={technical} />}
       {finance.can('goLive.view') && <GoLivePanel />}

@@ -11,20 +11,26 @@
  */
 
 import { useState, type FormEvent } from 'react'
+import Link from 'next/link'
 import { CheckCircle2, CircleAlert, CircleDashed, Loader2, TriangleAlert } from 'lucide-react'
 import { Modal, MODAL_BTN_PRIMARY, MODAL_BTN_SECONDARY } from '@/components/shared/Modal'
 import { StatusText } from '@/components/shared/StatusText'
 import { useFinanceAccess } from '@/hooks/usePermissions'
 import {
-  useClosePeriod, usePeriodChecklist, useReopenPeriod, useSoftClosePeriod, type FinancialPeriodRow,
+  useClosePeriod, usePeriodChecklist, useReleaseDeferred, useReopenPeriod, useSoftClosePeriod, type FinancialPeriodRow,
 } from '@/hooks/useFinanceLedger'
 import { openFinancePdf } from '@/lib/openFinancePdf'
 import type { CloseChecklistItem } from '@shared/types/finance-period-close'
 import { ErrorNote, btnPrimary, btnQuiet, inputCls, labelCls, money } from './PaymentAccountsShared'
 
-const SCREEN_NAME: Record<CloseChecklistItem['screen'], string> = {
-  reconciliation: 'Reconciliation', control: 'Control centre', receivables: 'Receivables',
-  payroll: 'Payroll', ledger: 'Ledger', periods: 'Periods',
+/** Where each item is put right. The periods screen is the one the checklist is on, so it has no link. */
+const SCREENS: Record<CloseChecklistItem['screen'], { name: string; href: string } | null> = {
+  reconciliation: { name: 'Reconciliation', href: '/finances?tab=reconciliation' },
+  control: { name: 'Control centre', href: '/finances?tab=control' },
+  receivables: { name: 'Invoices', href: '/finances?tab=invoices' },
+  payroll: { name: 'Payroll', href: '/finances?tab=payroll' },
+  ledger: { name: 'Ledger', href: '/finances?tab=ledger' },
+  periods: null,
 }
 
 function ItemIcon({ status }: { status: CloseChecklistItem['status'] }) {
@@ -40,6 +46,7 @@ export function PeriodClosePanel({ period, monthLabel }: { period: FinancialPeri
   const finance = useFinanceAccess()
   const checklist = usePeriodChecklist(period.id)
   const softClose = useSoftClosePeriod()
+  const release = useReleaseDeferred()
   const [dialog, setDialog] = useState<'close' | 'reopen' | null>(null)
   const data = checklist.data
   const closed = period.status === 'CLOSED'
@@ -85,19 +92,35 @@ export function PeriodClosePanel({ period, monthLabel }: { period: FinancialPeri
       <ErrorNote error={checklist.error} fallback="Could not load the checklist." />
       {data && !closed && (
         <ul className="space-y-2">
-          {data.items.map((item) => (
+          {data.items.map((item) => {
+            const open = item.status === 'FAIL' || item.status === 'WARN'
+            const screen = open ? SCREENS[item.screen] : null
+            return (
             <li key={item.key} className="flex gap-2.5 text-sm">
               <ItemIcon status={item.status} />
               <div className="min-w-0">
                 <p className="text-body font-medium">
                   {item.label} <span className="sr-only">: {STATUS_WORD[item.status]}</span>
                 </p>
-                <p className="text-muted">{item.detail}{item.status === 'FAIL' || item.status === 'WARN' ? ` Go to ${SCREEN_NAME[item.screen]}.` : ''}</p>
+                <p className="text-muted">{item.detail}</p>
+                <div className="flex flex-wrap items-center gap-x-4">
+                  {screen && (
+                    <Link href={screen.href} className="inline-flex items-center min-h-11 font-semibold text-brand-teal underline">Go to {screen.name}</Link>
+                  )}
+                  {open && item.key === 'DEFERRED_INCOME' && finance.can('revenue.release') && (
+                    <button type="button" className={btnQuiet} disabled={release.isPending} onClick={() => release.mutate()}>
+                      {release.isPending && <Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" />}
+                      Recognise due fee income now
+                    </button>
+                  )}
+                </div>
               </div>
             </li>
-          ))}
+            )
+          })}
         </ul>
       )}
+      <ErrorNote error={release.error} fallback="Could not recognise the fee income." />
       {data && !closed && data.blockers.length === 0 && <StatusText tone="success">Ready to close</StatusText>}
 
       {dialog === 'close' && data && (

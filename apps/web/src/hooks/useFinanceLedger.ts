@@ -219,6 +219,14 @@ function usePeriodAction<V>(path: (v: V) => string, body: (v: V) => unknown) {
   })
 }
 
+export function useReleaseDeferred() {
+  const qc = useQueryClient()
+  return useMutation({
+    mutationFn: () => apiFetch<{ skipped?: 'off'; invoices: number; lines: number; amount: number }>('/finance-ledger/periods/release-deferred', { method: 'POST' }),
+    onSettled: () => void qc.invalidateQueries({ queryKey: ['finance-ledger', 'periods'] }),
+  })
+}
+
 export const useSoftClosePeriod = () =>
   usePeriodAction<{ id: string }>((v) => `/finance-ledger/periods/${v.id}/soft-close`, () => ({}))
 

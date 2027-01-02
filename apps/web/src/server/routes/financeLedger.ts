@@ -20,6 +20,7 @@ import * as periodService from '@/server/services/financialPeriodService'
 import * as periodCloseService from '@/server/services/periodCloseService'
 import { generatePeriodCloseReport } from '@/server/services/periodCloseReportService'
 import { assertRegistryOn } from '@/server/services/accountMappingService'
+import { releaseDeferredRevenue } from '@/server/services/invoiceAccrualService'
 import {
   ChartAccountQuerySchema,
   ClosePeriodSchema,
@@ -177,6 +178,15 @@ financeLedgerRouter.get('/periods/:id/checklist', verifyAuth, requireFinancePerm
     return res.json(await periodCloseService.evaluateChecklist(String(req.params.id), req.user!.uid))
   } catch (err) {
     return sendError(res, err, periodTag('period-checklist'))
+  }
+})
+
+// The same release the nightly job does, for when the month-close checklist cannot wait for it. Safe to repeat.
+financeLedgerRouter.post('/periods/release-deferred', verifyAuth, requireFinancePermission('revenue.release'), async (_req, res) => {
+  try {
+    return res.json(await releaseDeferredRevenue())
+  } catch (err) {
+    return sendError(res, err, periodTag('period-release-deferred'))
   }
 })
 

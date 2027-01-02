@@ -1856,6 +1856,8 @@ export const FINANCE_GATES = {
   'period.softClose':      { permissions: ['finance.closePeriod'], before: roles('high_rank') },
   'period.close':          { permissions: ['finance.closePeriod'], before: roles('high_rank') },
   'period.reopen':         { permissions: ['finance.reopenPeriod'], before: roles('high_rank') },
+  // Running the nightly fee income release by hand, from the month-close checklist.
+  'revenue.release':       { permissions: ['finance.postManualJournal', 'finance.closePeriod'], before: roles('finance', 'high_rank') },
   // [P2-06] Opening balances: Finance prepares, High Rank approves, never the same person (SoD-01).
   'openingBalance.view':    { permissions: ['finance.viewFinancialAccounts'], before: roles('admin', 'high_rank', 'finance') },
   'openingBalance.prepare': { permissions: ['finance.prepareOpeningBalance'], before: roles('admin', 'finance') },

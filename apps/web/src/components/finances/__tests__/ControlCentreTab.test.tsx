@@ -16,6 +16,7 @@ const rights = vi.hoisted(() => ({ gates: new Set<string>(), role: 'high_rank' }
 vi.mock('@/lib/api-client', async (original) => ({ ...(await original<typeof import('@/lib/api-client')>()), apiFetch: api.fetch, apiAction: api.action }))
 vi.mock('@/hooks/usePermissions', () => ({ useFinanceAccess: () => ({ can: (gate: string) => rights.gates.has(gate) }) }))
 vi.mock('@/store/authStore', () => ({ useAuthStore: (select: (s: { role: string }) => unknown) => select({ role: rights.role }) }))
+vi.mock('@/hooks/useApprovals', () => ({ useApprovalBadge: () => ({ data: { awaitingMyReview: 4 } }) }))
 
 import type { ApiPostingException } from '@shared/types/api'
 import { ControlCentreTab } from '../ControlCentreTab'
@@ -27,6 +28,10 @@ const summary = {
   ledger: { trialBalanced: true, trialDifference: '0.00', balanceSheetBalanced: false, balanceSheetDifference: '5.00' },
   controlAccounts: { accruing: false, checked: 3, differing: 2, notChecked: 0 },
   periods: { current: { id: 'p12', startDate: '2026-12-01', status: 'OPEN' }, overdueToClose: 1 },
+  waiting: {
+    postings: 0, bank: { unmatchedLines: 7, unreconciledAccounts: 1, through: '2026-11-30' },
+    statutory: { open: 2, overdue: 1, amount: '85.50' }, payroll: null, missingEvidence: 3,
+  },
 }
 
 const failed: ApiPostingException = {
@@ -70,6 +75,18 @@ describe('Control centre', () => {
     expect(screen.getByText('2 differ')).toBeTruthy()
     expect(screen.getByText(/Expected while the new receivables rules are off/)).toBeTruthy()
     expect(screen.getByText('1 overdue')).toBeTruthy()
+  })
+
+  it('shows what is waiting, with a way to each screen, and leaves out rules that are off', async () => {
+    mount()
+    expect(await screen.findByText('4 requests')).toBeTruthy()
+    expect(screen.getByText('7 lines')).toBeTruthy()
+    expect(screen.getByText('1 account')).toBeTruthy()
+    expect(screen.getByText(/1 overdue\./)).toBeTruthy()
+    expect(screen.getByText('3 expenses')).toBeTruthy()
+    expect(screen.queryByText('Payroll awaiting payment')).toBeNull()
+    expect(screen.getByRole('link', { name: 'Open approvals' }).getAttribute('href')).toBe('/approvals')
+    expect(screen.getByRole('link', { name: 'Reconcile' }).getAttribute('href')).toBe('/finances?tab=reconciliation')
   })
 
   it('lists the problems with the actions only for those who may act', async () => {

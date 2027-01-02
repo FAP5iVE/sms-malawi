@@ -8,9 +8,9 @@ Every server entry point, extracted from source by `test/security/endpointInvent
 
 | Measure | Count |
 |---|---:|
-| Express endpoints (mounted under `/api`) | 918 |
-| — mutations (non-GET) | 444 |
-| — with a role/permission gate | 828 (413 mutations) |
+| Express endpoints (mounted under `/api`) | 919 |
+| — mutations (non-GET) | 445 |
+| — with a role/permission gate | 829 (414 mutations) |
 | — signed-in only, with a declared policy | 65 |
 | — public (no identity) | 25 |
 | — declared `cron-or-admin` | 1 |
@@ -208,6 +208,7 @@ A student token passes `verifyAuth`; any mutation that is reachable without a ga
 | `refund.pay` | admin, finance | finance | `finance.payRefund` |
 | `refund.request` | admin, finance | finance | `finance.manageRefunds` |
 | `refund.view` | admin, high_rank, finance | high_rank, finance | `finance.manageRefunds`, `finance.approveRefund`, `finance.payRefund` |
+| `revenue.release` | high_rank, finance | high_rank, finance | `finance.postManualJournal`, `finance.closePeriod` |
 | `salaryStructure.manage` | high_rank, finance, hr | high_rank, finance, hr | `hr.manageSalaryStructure`, `finance.manageSalaryStructure` |
 | `scholarship.approve` | admin, high_rank | high_rank | `finance.approveScholarship` |
 | `scholarship.manage` | admin, finance | finance | `finance.manageScholarships` |
@@ -618,6 +619,7 @@ Columns: **Client IDs** = path params plus `body` / `query` when the handler rea
 |  | GET | `/api/finance-ledger/periods/:id/report.pdf` | `requireFinancePermission(period.view)` |  | :id |
 | ● | POST | `/api/finance-ledger/periods/:id/soft-close` | `requireFinancePermission(period.softClose)` |  | :id |
 | ● | POST | `/api/finance-ledger/periods/generate` | `requireFinancePermission(period.generate)` |  | body |
+| ● | POST | `/api/finance-ledger/periods/release-deferred` | `requireFinancePermission(revenue.release)` |  | — |
 
 ### financeReconciliation
 

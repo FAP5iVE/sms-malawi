@@ -13,7 +13,7 @@ const s = vi.hoisted(() => ({
     financialAuditLog: { findMany: vi.fn() },
     staffProfile: { findMany: vi.fn() },
   },
-  queue: vi.fn(), tb: vi.fn(), bs: vi.fn(), controls: vi.fn(), chain: vi.fn(),
+  queue: vi.fn(), tb: vi.fn(), bs: vi.fn(), controls: vi.fn(), chain: vi.fn(), waiting: vi.fn(),
 }))
 
 vi.mock('@/lib/prisma', () => ({ prisma: s.prisma }))
@@ -22,6 +22,7 @@ vi.mock('@/server/services/auditService', () => ({ verifyFinancialAuditChain: s.
 vi.mock('@/server/services/controlAccountService', () => ({ controlAccountReport: s.controls }))
 vi.mock('@/server/services/ledgerStatementService', () => ({ trialBalance: s.tb, balanceSheet: s.bs }))
 vi.mock('@/server/services/postingRecoveryService', () => ({ listExceptions: s.queue }))
+vi.mock('@/server/services/controlCentreWorkService', () => ({ waitingWork: s.waiting }))
 
 import { auditChainVerdict, auditTrail, controlCentreSummary } from '../controlCentreService'
 
@@ -36,6 +37,7 @@ beforeEach(() => {
   s.controls.mockResolvedValue({ accruing: false, ties: [{ status: 'AGREES' }, { status: 'DIFFERS' }, { status: 'DIFFERS' }, { status: 'NOT_CHECKED' }] })
   s.prisma.financialPeriod.findFirst.mockResolvedValue({ id: 'p12', startDate: new Date('2026-12-01T00:00:00Z'), status: 'OPEN' })
   s.prisma.financialPeriod.count.mockResolvedValue(2)
+  s.waiting.mockResolvedValue({ postings: 1 })
 })
 
 describe('controlCentreSummary', () => {
@@ -47,6 +49,7 @@ describe('controlCentreSummary', () => {
       ledger: { trialBalanced: true, trialDifference: '0.00', balanceSheetBalanced: false, balanceSheetDifference: '5.00' },
       controlAccounts: { accruing: false, checked: 3, differing: 2, notChecked: 1 },
       periods: { current: { id: 'p12', startDate: '2026-12-01', status: 'OPEN' }, overdueToClose: 2 },
+      waiting: { postings: 1 },
     })
   })
 

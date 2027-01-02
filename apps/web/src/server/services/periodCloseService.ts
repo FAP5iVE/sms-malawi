@@ -83,7 +83,7 @@ async function deferredIncomeItem(endDate: string, active: boolean): Promise<Clo
       AND i."status" <> 'VOID' AND i."recognitionStatus" <> 'NOT_POSTED'`)
   const open = rows[0] ?? { invoices: 0, lines: 0 }
   if (open.lines === 0) return { ...base, status: 'PASS', detail: 'Every fee due up to the month end has been recognised as income.' }
-  return { ...base, status: 'FAIL', detail: `${plural(open.lines, 'fee line', 'fee lines')} on ${plural(open.invoices, 'invoice', 'invoices')} still to recognise as income. The nightly release will do it, or run it from Receivables.` }
+  return { ...base, status: 'FAIL', detail: `${plural(open.lines, 'fee line', 'fee lines')} on ${plural(open.invoices, 'invoice', 'invoices')} still to recognise as income. The nightly release will do it, or it can be run now from this checklist.` }
 }
 
 /** SoD-11: what the person has prepared in this month that they would now be closing. */
