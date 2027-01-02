@@ -6,6 +6,7 @@
  * Every student payment in one list, searched by student, receipt or reference.
  */
 import { useState } from 'react'
+import { RecordHistoryButton } from '@/components/finances/RecordHistoryButton'
 import { Receipt } from 'lucide-react'
 import { usePaymentList, LIST_PAGE_SIZE } from '@/hooks/useFinanceLists'
 import { useFetchReceipt } from '@/hooks/useFinances'
@@ -123,6 +124,7 @@ export function PaymentsListTab() {
                           disabled={receipt.isPending} onClick={() => receipt.mutate(p.id)} aria-label={`Receipt ${p.number ?? p.invoiceNumber}`}>
                           <Receipt className="w-3.5 h-3.5" /> Receipt
                         </button>
+                        <RecordHistoryButton number={p.number} />
                       </td>
                     </tr>
                   ))}

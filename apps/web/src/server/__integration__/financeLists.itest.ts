@@ -29,6 +29,7 @@ vi.mock('@/server/services/settingsService', () => ({ isFinanceV2: vi.fn(async (
 import * as accounts from '../services/financialAccountService'
 import * as transfers from '../services/accountTransferService'
 import * as lists from '../services/financeListService'
+import { auditTrail, auditTrailOptions } from '../services/controlCentreService'
 import { schoolDayOf } from '@shared/utils/assignment'
 
 const MAKER = 'itest-maker'
@@ -126,4 +127,15 @@ describe.skipIf(!integrationEnabled())('finance staff lists', () => {
     expect(byId.get(bankId)).toMatchObject({ bookBalance: 10_000, reconciledThrough: null, statementBalance: null })
     expect(byId.get(walletId)).toMatchObject({ bookBalance: -10_000 })
   })
+
+  it('finds a record on the audit trail by its printed number', async () => {
+    const transfer = await db.prisma.accountTransfer.findUniqueOrThrow({ where: { id: transferId } })
+    const trail = await auditTrail({ documentNumber: transfer.transferNumber.toLowerCase() })
+    expect(trail.rows.length).toBeGreaterThan(0)
+    expect(trail.rows.map((r) => r.entityId)).toContain(transferId)
+    expect((await auditTrail({ documentNumber: 'NO-SUCH-1' })).rows).toEqual([])
+    expect((await auditTrailOptions()).recordTypes).toContain('AccountTransfer')
+  })
+
 })
+

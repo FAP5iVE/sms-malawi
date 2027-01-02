@@ -8,9 +8,9 @@ Every server entry point, extracted from source by `test/security/endpointInvent
 
 | Measure | Count |
 |---|---:|
-| Express endpoints (mounted under `/api`) | 917 |
+| Express endpoints (mounted under `/api`) | 918 |
 | — mutations (non-GET) | 444 |
-| — with a role/permission gate | 827 (413 mutations) |
+| — with a role/permission gate | 828 (413 mutations) |
 | — signed-in only, with a declared policy | 65 |
 | — public (no identity) | 25 |
 | — declared `cron-or-admin` | 1 |
@@ -567,6 +567,7 @@ Columns: **Client IDs** = path params plus `body` / `query` when the handler rea
 |:-:|---|---|---|---|---|
 |  | GET | `/api/finance-control/audit-chain` | `requireFinancePermission(auditTrail.view)` |  | — |
 |  | GET | `/api/finance-control/audit-trail` | `requireFinancePermission(auditTrail.view)` |  | query |
+|  | GET | `/api/finance-control/audit-trail/options` | `requireFinancePermission(auditTrail.view)` |  | — |
 |  | GET | `/api/finance-control/corrections` | `requireFinancePermission(correction.view)` |  | — |
 | ● | POST | `/api/finance-control/corrections/:id/approve` | `requireFinancePermission(correction.approve)` |  | :id, body |
 | ● | POST | `/api/finance-control/corrections/:id/cancel` | `requireFinancePermission(correction.view)` |  | :id |

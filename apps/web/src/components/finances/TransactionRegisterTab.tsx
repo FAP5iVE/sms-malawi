@@ -6,6 +6,7 @@
  * The register of every money event, with the journal entry behind it. Read only.
  */
 import { useState } from 'react'
+import { RecordHistoryButton } from '@/components/finances/RecordHistoryButton'
 import { useRegisterList, LIST_PAGE_SIZE } from '@/hooks/useFinanceLists'
 import { formatMWK } from '@shared/constants/malawi'
 import { FIELD, LABEL, ListError, ServerPager, TD, TH, listDay, words } from './ListParts'
@@ -82,6 +83,7 @@ export function TransactionRegisterTab() {
                       <td className={`${TD} font-mono text-xs whitespace-nowrap`}>
                         {t.transactionNumber}
                         {t.journalReference && <span className="block text-muted">{t.journalReference}</span>}
+                        <RecordHistoryButton number={t.transactionNumber} />
                       </td>
                       <td className={`${TD} whitespace-nowrap`}>{listDay(t.occurredAt)}</td>
                       <td className={TD}>

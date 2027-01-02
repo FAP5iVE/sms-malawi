@@ -16,12 +16,15 @@ import { Loader2 } from 'lucide-react'
 import { Modal, MODAL_BTN_PRIMARY, MODAL_BTN_SECONDARY } from '@/components/shared/Modal'
 import { StatusText, type StatusTone } from '@/components/shared/StatusText'
 import {
-  useAcknowledgeException, useAuditChain, useAuditTrail, useControlExceptions, useControlSummary, useResolveException,
-  useRetryPosting, type AuditTrailFilter, type ExceptionView,
+  fetchWholeTrail, useAcknowledgeException, useAuditChain, useAuditTrail, useAuditTrailOptions, useControlExceptions, useControlSummary,
+  useResolveException, useRetryPosting, type AuditTrailFilter, type ExceptionView,
 } from '@/hooks/useFinanceControl'
 import { useFinanceAccess } from '@/hooks/usePermissions'
 import { GoLivePanel } from '@/components/finances/GoLivePanel' // [P9-06]
 import { useAuthStore } from '@/store/authStore'
+import { csvFilename, downloadCsv } from '@/lib/csv'
+import { notifyError } from '@/lib/feedback'
+import { toast } from 'sonner'
 import type { ApiPostingException } from '@shared/types/api'
 import type { ControlCentreSummary } from '@shared/types/finance-control'
 import { ErrorNote, btnQuiet, inputCls, labelCls, money } from '@/components/settings/finance/PaymentAccountsShared'
@@ -248,24 +251,77 @@ function ChainCheck() {
   )
 }
 
+/** 'SupplierInvoice' reads "Supplier invoice". */
+const recordWord = (type: string) => {
+  const spaced = type.replace(/([a-z])([A-Z])/g, '$1 $2').replace(/_/g, ' ').toLowerCase()
+  return spaced.charAt(0).toUpperCase() + spaced.slice(1)
+}
+
+const NO_FILTER = { action: '', actorUid: '', entityType: '', documentNumber: '', from: '', to: '' }
+
+function ExportTrail({ filter }: { filter: AuditTrailFilter }) {
+  const [busy, setBusy] = useState(false)
+  async function save() {
+    setBusy(true)
+    try {
+      const { rows, more } = await fetchWholeTrail(filter)
+      const saved = downloadCsv(csvFilename('audit-trail'), rows, [
+        { label: 'Entry', value: (r) => r.seq }, { label: 'When', value: (r) => r.occurredAt },
+        { label: 'Who', value: (r) => r.actorName ?? r.actorUid }, { label: 'Role', value: (r) => r.actorRole },
+        { label: 'Action', value: (r) => r.action }, { label: 'Record', value: (r) => r.entityType }, { label: 'Record id', value: (r) => r.entityId },
+        { label: 'Why', value: (r) => r.reason ?? '' },
+        { label: 'Before', value: (r) => (r.before == null ? '' : JSON.stringify(r.before)) },
+        { label: 'After', value: (r) => (r.after == null ? '' : JSON.stringify(r.after)) },
+      ])
+      if (!saved) toast.error('There is nothing to export.')
+      else if (more) toast.message(`The file holds the newest ${rows.length} entries. Narrow the dates to export older ones.`)
+    } catch (err) {
+      notifyError('Could not export the trail', err)
+    } finally {
+      setBusy(false)
+    }
+  }
+  return (
+    <button type="button" className={btnQuiet} disabled={busy} onClick={() => void save()}>
+      {busy && <Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" />}Export CSV
+    </button>
+  )
+}
+
 function AuditTrail({ technical }: { technical: boolean }) {
-  const [draft, setDraft] = useState({ action: '', from: '', to: '' })
+  const [draft, setDraft] = useState(NO_FILTER)
   const [filter, setFilter] = useState<AuditTrailFilter>({})
+  const options = useAuditTrailOptions()
   const trail = useAuditTrail(filter, true)
   const rows = trail.data?.pages.flatMap((p) => p.rows) ?? []
   const apply = (e: FormEvent) => {
     e.preventDefault()
-    setFilter({
-      ...(draft.action.trim() ? { action: draft.action.trim() } : {}),
-      ...(draft.from ? { from: draft.from } : {}),
-      ...(draft.to ? { to: draft.to } : {}),
-    })
+    setFilter(Object.fromEntries(Object.entries(draft).map(([key, value]) => [key, value.trim()]).filter(([, value]) => value)))
   }
   return (
     <section aria-labelledby="cc-trail" className="space-y-3">
       <h3 id="cc-trail" className="font-heading font-semibold text-base text-brand-navy">Audit trail</h3>
       <ChainCheck />
       <form onSubmit={apply} className="grid gap-3 sm:grid-cols-4 items-end">
+        <div>
+          <label htmlFor="trail-person" className={labelCls}>Person</label>
+          <select id="trail-person" className={inputCls} value={draft.actorUid} onChange={(e) => setDraft({ ...draft, actorUid: e.target.value })}>
+            <option value="">Anyone</option>
+            {options.data?.people?.map((p) => <option key={p.uid} value={p.uid}>{p.name}</option>)}
+          </select>
+        </div>
+        <div>
+          <label htmlFor="trail-record" className={labelCls}>Kind of record</label>
+          <select id="trail-record" className={inputCls} value={draft.entityType} onChange={(e) => setDraft({ ...draft, entityType: e.target.value })}>
+            <option value="">Any record</option>
+            {options.data?.recordTypes?.map((t) => <option key={t} value={t}>{recordWord(t)}</option>)}
+          </select>
+        </div>
+        <div className="sm:col-span-2">
+          <label htmlFor="trail-number" className={labelCls}>Document number</label>
+          <input id="trail-number" className={inputCls} value={draft.documentNumber} placeholder="Receipt, invoice, voucher or transfer number"
+            onChange={(e) => setDraft({ ...draft, documentNumber: e.target.value })} />
+        </div>
         <div>
           <label htmlFor="trail-action" className={labelCls}>Action starts with</label>
           <input id="trail-action" className={inputCls} value={draft.action} placeholder="finance.period" onChange={(e) => setDraft({ ...draft, action: e.target.value })} />
@@ -278,7 +334,10 @@ function AuditTrail({ technical }: { technical: boolean }) {
           <label htmlFor="trail-to" className={labelCls}>Up to, not including</label>
           <input id="trail-to" type="date" className={inputCls} value={draft.to} onChange={(e) => setDraft({ ...draft, to: e.target.value })} />
         </div>
-        <button type="submit" className={btnQuiet}>Show</button>
+        <span className="flex flex-wrap gap-2">
+          <button type="submit" className={btnQuiet}>Show</button>
+          <ExportTrail filter={filter} />
+        </span>
       </form>
       {trail.isLoading && <div aria-busy="true" aria-label="Loading the trail" className="h-24 rounded-xl bg-page animate-pulse motion-reduce:animate-none" />}
       <ErrorNote error={trail.error} fallback="Could not load the audit trail." />

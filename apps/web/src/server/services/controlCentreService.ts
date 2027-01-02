@@ -14,7 +14,7 @@ import { verifyFinancialAuditChain } from '@/server/services/auditService'
 import { controlAccountReport } from '@/server/services/controlAccountService'
 import { balanceSheet, trialBalance } from '@/server/services/ledgerStatementService'
 import { listExceptions } from '@/server/services/postingRecoveryService'
-import type { AuditChainVerdict, AuditTrailPage, ControlCentreSummary } from '@shared/types/finance-control'
+import type { AuditChainVerdict, AuditTrailOptions, AuditTrailPage, ControlCentreSummary } from '@shared/types/finance-control'
 
 const TRAIL_PAGE = 50
 
@@ -62,14 +62,67 @@ export interface AuditTrailQuery {
   entityId?: string
   actorUid?: string
   action?: string
+  documentNumber?: string
   from?: Date
   to?: Date
   beforeSeq?: number
 }
 
+/** The ids of every record printed under this number. Numbers are matched whole, ignoring case. */
+async function recordsNumbered(number: string): Promise<string[]> {
+  const equals = { equals: number, mode: 'insensitive' as const }
+  const select = { id: true } as const
+  const found = await Promise.all([
+    prisma.invoice.findMany({ where: { invoiceNumber: equals }, select }),
+    prisma.payment.findMany({ where: { OR: [{ receiptNumber: equals }, { paymentNumber: equals }] }, select }),
+    prisma.financialTransaction.findMany({ where: { transactionNumber: equals }, select: { id: true, sourceId: true } }),
+    prisma.journalEntry.findMany({ where: { entryNumber: equals }, select }),
+    prisma.expensePayment.findMany({ where: { voucherNumber: equals }, select }),
+    prisma.supplierInvoice.findMany({ where: { invoiceNumber: equals }, select }),
+    prisma.purchaseOrder.findMany({ where: { poNumber: equals }, select }),
+    prisma.purchaseRequisition.findMany({ where: { requisitionNumber: equals }, select }),
+    prisma.goodsReceipt.findMany({ where: { receiptNumber: equals }, select }),
+    prisma.refund.findMany({ where: { refundNumber: equals }, select }),
+    prisma.sponsorPayment.findMany({ where: { paymentNumber: equals }, select }),
+    prisma.sponsorRefund.findMany({ where: { refundNumber: equals }, select }),
+    prisma.libraryFine.findMany({ where: { fineNumber: equals }, select }),
+    prisma.libraryFinePayment.findMany({ where: { paymentNumber: equals }, select }),
+    prisma.payrollDisbursement.findMany({ where: { disbursementNumber: equals }, select }),
+    prisma.statutoryRemittance.findMany({ where: { remittanceNumber: equals }, select }),
+    prisma.accountTransfer.findMany({ where: { transferNumber: equals }, select }),
+    prisma.reconciliation.findMany({ where: { reconciliationNumber: equals }, select }),
+    prisma.cashCount.findMany({ where: { countNumber: equals }, select }),
+  ])
+  return [...new Set(found.flat().flatMap((row) => ('sourceId' in row ? [row.id, row.sourceId as string] : [row.id])))]
+}
+
+/** Everything on the trail about these records, including entries filed against their register rows. */
+async function aboutRecords(ids: string[]) {
+  const register = await prisma.financialTransaction.findMany({ where: { sourceId: { in: ids } }, select: { id: true } })
+  const all = [...new Set([...ids, ...register.map((r) => r.id)])]
+  return { OR: [{ entityId: { in: all } }, { financialTransactionId: { in: all } }] }
+}
+
+export async function auditTrailOptions(): Promise<AuditTrailOptions> {
+  const [actors, types] = await Promise.all([
+    prisma.financialAuditLog.groupBy({ by: ['actorUid'] }),
+    prisma.financialAuditLog.groupBy({ by: ['entityType'], orderBy: { entityType: 'asc' } }),
+  ])
+  const staff = await prisma.staffProfile.findMany({
+    where: { uid: { in: actors.map((a) => a.actorUid) } }, select: { uid: true, firstName: true, lastName: true },
+    orderBy: [{ firstName: 'asc' }, { lastName: 'asc' }],
+  })
+  return {
+    people: staff.flatMap((s) => (s.uid ? [{ uid: s.uid, name: `${s.firstName} ${s.lastName}`.trim() }] : [])),
+    recordTypes: types.map((t) => t.entityType),
+  }
+}
+
 export async function auditTrail(query: AuditTrailQuery = {}): Promise<AuditTrailPage> {
+  const document = query.documentNumber ? await aboutRecords(await recordsNumbered(query.documentNumber)) : null
   const rows = await prisma.financialAuditLog.findMany({
     where: {
+      ...(document ? { AND: [document] } : {}),
       ...(query.entityType ? { entityType: query.entityType } : {}),
       ...(query.entityId ? { entityId: query.entityId } : {}),
       ...(query.actorUid ? { actorUid: query.actorUid } : {}),

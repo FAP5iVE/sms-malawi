@@ -14,7 +14,7 @@
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { apiAction, apiFetch, ReplayedActionError } from '@/lib/api-client'
 import type { ApiPostingException, ApiPostingExceptionList } from '@shared/types/api'
-import type { AuditChainVerdict, AuditTrailPage, ControlCentreSummary, GoLiveStatus } from '@shared/types/finance-control'
+import type { AuditChainVerdict, AuditTrailOptions, AuditTrailPage, ControlCentreSummary, GoLiveStatus } from '@shared/types/finance-control'
 
 export const financeControlKeys = {
   all: () => ['finance-control'] as const,
@@ -108,8 +108,37 @@ export interface AuditTrailFilter {
   entityId?: string
   actorUid?: string
   action?: string
+  documentNumber?: string
   from?: string
   to?: string
+}
+
+const trailPage = (filter: AuditTrailFilter, beforeSeq: number | null) => {
+  const p = new URLSearchParams()
+  for (const [key, value] of Object.entries(filter)) if (value) p.set(key, value)
+  if (beforeSeq !== null) p.set('beforeSeq', String(beforeSeq))
+  const text = p.toString()
+  return apiFetch<AuditTrailPage>(`/finance-control/audit-trail${text ? `?${text}` : ''}`)
+}
+
+export function useAuditTrailOptions() {
+  return useQuery({
+    queryKey: [...financeControlKeys.all(), 'audit-trail-options'] as const,
+    queryFn: () => apiFetch<AuditTrailOptions>('/finance-control/audit-trail/options'),
+    staleTime: 5 * 60_000,
+  })
+}
+
+/** Every matching entry, newest first, up to `limit`. For export. */
+export async function fetchWholeTrail(filter: AuditTrailFilter, limit = 5000): Promise<{ rows: AuditTrailPage['rows']; more: boolean }> {
+  const rows: AuditTrailPage['rows'] = []
+  let before: number | null = null
+  do {
+    const page: AuditTrailPage = await trailPage(filter, before)
+    rows.push(...page.rows)
+    before = page.nextBeforeSeq
+  } while (before !== null && rows.length < limit)
+  return { rows, more: before !== null }
 }
 
 export function useAuditTrail(filter: AuditTrailFilter, enabled: boolean) {
@@ -117,13 +146,7 @@ export function useAuditTrail(filter: AuditTrailFilter, enabled: boolean) {
     queryKey: financeControlKeys.trail(filter),
     enabled,
     initialPageParam: null as number | null,
-    queryFn: ({ pageParam }) => {
-      const p = new URLSearchParams()
-      for (const [key, value] of Object.entries(filter)) if (value) p.set(key, value)
-      if (pageParam !== null) p.set('beforeSeq', String(pageParam))
-      const text = p.toString()
-      return apiFetch<AuditTrailPage>(`/finance-control/audit-trail${text ? `?${text}` : ''}`)
-    },
+    queryFn: ({ pageParam }) => trailPage(filter, pageParam),
     getNextPageParam: (last) => last.nextBeforeSeq,
   })
 }

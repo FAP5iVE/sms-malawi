@@ -1310,6 +1310,8 @@ export const AuditTrailQuerySchema = z.object({
   actorUid:   z.string().trim().min(1).max(100).optional(),
   /** Matches the start of the action name, such as `finance.period`. */
   action:     z.string().trim().min(1).max(100).optional(),
+  /** A receipt, invoice, voucher, transfer or other document number, as printed. */
+  documentNumber: z.string().trim().min(1).max(60).optional(),
   from:       z.coerce.date().optional(),
   to:         z.coerce.date().optional(),
   beforeSeq:  z.coerce.number().int().min(1).optional(),

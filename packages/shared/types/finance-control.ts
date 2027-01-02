@@ -49,6 +49,12 @@ export interface AuditTrailPage {
   nextBeforeSeq: number | null
 }
 
+/** What the trail can be narrowed to: everyone and every kind of record that appears on it. */
+export interface AuditTrailOptions {
+  people: Array<{ uid: string; name: string }>
+  recordTypes: string[]
+}
+
 // ─── Go-live  [P9-06] ────────────────────────────────────────────────────────
 
 export type GoLiveRole = 'finance' | 'high_rank'

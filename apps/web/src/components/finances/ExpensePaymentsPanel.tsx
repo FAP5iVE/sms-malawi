@@ -8,6 +8,7 @@
  */
 'use client'
 
+import { RecordHistoryButton } from '@/components/finances/RecordHistoryButton'
 import { Check, X } from 'lucide-react'
 import { useApproveExpensePayment, useExpensePaymentList, useRejectExpensePayment } from '@/hooks/useFinances'
 import { useAuthStore } from '@/store/authStore'
@@ -89,6 +90,7 @@ export function ExpensePaymentsPanel({ canApprove, canReverse = false }: { canAp
                   className="text-xs text-brand-navy app-action font-medium min-h-[44px] ml-auto" aria-label={`Voucher for payment ${p.voucherNumber}`}>
                   Voucher
                 </button>
+                <RecordHistoryButton number={p.voucherNumber} />
                 <button
                   type="button" disabled={reversal.isPending}
                   onClick={async () => {

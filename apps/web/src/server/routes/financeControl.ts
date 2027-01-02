@@ -27,7 +27,7 @@ import { Router, type Request, type Response } from 'express'
 import { verifyAuth } from '@/lib/verifyAuth'
 import { requireFinancePermission } from '@/server/middleware/verifyPermission'
 import { sendError } from '@/server/lib/sendError'
-import { auditChainVerdict, auditTrail, controlCentreSummary } from '@/server/services/controlCentreService'
+import { auditChainVerdict, auditTrail, auditTrailOptions, controlCentreSummary } from '@/server/services/controlCentreService'
 import { getGoLiveStatus, signGoLive, withdrawGoLive } from '@/server/services/goLiveService'
 import * as corrections from '@/server/services/financeCorrectionService' // [P9-07]
 import {
@@ -51,6 +51,14 @@ financeControlRouter.get('/audit-chain', verifyAuth, requireFinancePermission('a
     return res.json(await auditChainVerdict())
   } catch (err) {
     return sendError(res, err, tag('audit-chain'))
+  }
+})
+
+financeControlRouter.get('/audit-trail/options', verifyAuth, requireFinancePermission('auditTrail.view'), async (_req, res) => {
+  try {
+    return res.json(await auditTrailOptions())
+  } catch (err) {
+    return sendError(res, err, tag('audit-trail-options'))
   }
 })
 
