@@ -30,6 +30,7 @@
  */
 
 import * as settingsService from '@/server/services/settingsService'
+import { saveExamPolicy } from '@/server/services/history/policyRevisions'
 import { requireCurrentUser, AuthError, type CurrentUser } from '@/lib/serverAuth'
 import { hasPermission } from '@shared/types/permissions'
 import { SETTING_KEYS } from '@shared/types/settings'
@@ -193,7 +194,8 @@ export async function updateExamSettings(
 
   const d = parsed.data
 
-  await settingsService.setMany(
+  // [HC-1.3] The promotion rules are part of this form, so it saves through the policy history.
+  await saveExamPolicy(
     [
       { key: SETTING_KEYS.EXAM_PASS_MARK_THRESHOLD, value: d.passMarkThreshold },
       { key: SETTING_KEYS.EXAM_MANEB_CENTRE_NUMBER, value: d.manebCentreNumber },
@@ -202,7 +204,7 @@ export async function updateExamSettings(
       { key: SETTING_KEYS.PROMOTION_MIN_AVERAGE,     value: d.promotionMinAverage },
       { key: SETTING_KEYS.PROMOTION_REQUIRED_PASSES, value: d.promotionRequiredPasses },
     ],
-    gate.caller.uid
+    { actor: { uid: gate.caller.uid, role: gate.caller.role } }
   )
 
   return { success: true }

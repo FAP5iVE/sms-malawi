@@ -34,6 +34,10 @@
 // These do NOT need to match Prisma types exactly — just the fields the frontend uses
 
 /** Which module owns a risk factor — drives the deep link on the risk card. */
+import type { ApiExitRecord } from './clearance'
+import type { SupportNeedTypeValue } from '../constants/malawi/demographics'
+import type { TimelineChapter } from '../schemas/studentTimeline'
+import type { CaseDomain, CaseOutcomeType, CaseSource, CaseStatus } from '../constants/studentCases'
 export type ApiRiskDomain = 'FEES' | 'ACADEMICS' | 'ATTENDANCE' | 'LIBRARY'
 
 export interface ApiRiskFactor {
@@ -72,6 +76,10 @@ export interface ApiStudent {
   reasonForTransfer?: string | null
   exitReason?: 'TRANSFERRED_OUT' | 'DROPPED_OUT' | 'DISMISSED' | 'DECEASED' | 'WITHDRAWN' | 'OTHER' | null
   exitDate?: string | null
+  /** Detail view, archived students, staff only (SIS-4). */
+  exitRecord?: ApiExitRecord | null
+  /** Detail view, for those who can record an exit: the login did not follow the last status change. */
+  loginSyncFailed?: boolean
   yearOutcomes?: Array<{ academicYear: string; form: number; outcome: 'PROMOTED' | 'REPEATED' | 'GRADUATED' | 'AWAITING_MANEB' }>
   // Detail view only: the class as flat fields (the endpoints never return a nested `class`),
   // and the MANEB registration state for the exam this student's form sits.
@@ -83,6 +91,8 @@ export interface ApiStudent {
   status: string
   classId?: string
   class?: { id: string; name: string; form: number }
+  /** Detail view only: the open row of the placement ledger (null when the student is in no class). */
+  placement?: ApiStudentPlacement | null
   feeBalance?: number
   riskLevel?: 'NONE' | 'LOW' | 'MEDIUM' | 'HIGH'
   /** 0-100 composite from the unified risk engine (riskService). */
@@ -90,6 +100,28 @@ export interface ApiStudent {
   riskFactors?: ApiRiskFactor[]
   /** Cross-module observations, e.g. "fee arrears together with absence…". */
   riskInsights?: string[]
+  /** Detail view only: when the record last changed. */
+  updatedAt?: string
+}
+
+/** One stretch of time in one class. It covers [startDate, endDate); endDate is null while it is open. */
+export interface ApiStudentPlacement {
+  id: string
+  classId: string
+  className: string
+  classStream: string | null
+  academicYear: string
+  form: number
+  startDate: string
+  endDate: string | null
+  startReason: 'ADMISSION' | 'PROMOTION' | 'REPEAT' | 'CLASS_CHANGE' | 'REACTIVATION' | 'CORRECTION'
+  endReason: 'PROMOTED' | 'REPEATED' | 'CLASS_CHANGE' | 'EXITED' | 'GRADUATED' | 'CORRECTION' | null
+}
+
+/** PATCH /students/:id answers the student plus this when the edit moved them to another class. */
+export interface ApiStudentUpdateResult extends ApiStudent {
+  /** True when the invoices already raised may not match what the new class is charged. Nothing was changed. */
+  feeStructureDiffers?: boolean
 }
 
 /** Response shape of POST /applications/:id/convert and POST /students/from-application/:id */
@@ -98,7 +130,39 @@ export interface ApiConvertApplicationResult {
   firebaseUid: string | null
   firebaseAccountCreated: boolean
   tempPasswordSet: boolean
+  /** True when a student who had left was brought back instead of a new record being created (SIS-3.5). */
+  reactivated: boolean
 }
+
+/** An existing student who may be the same person as an applicant or a new record (SIS-3.4). */
+export interface ApiDuplicateMatch {
+  studentId: string
+  registrationNo: string
+  firstName: string
+  lastName: string
+  /** YYYY-MM-DD */
+  dateOfBirth: string
+  status: 'ACTIVE' | 'AWAITING_MANEB_RESULTS' | 'GRADUATED' | 'ARCHIVED'
+  matchedOn: Array<'NRB' | 'NAME_AND_BIRTH_DATE'>
+  /** Both hold an NRB number and the numbers are different. */
+  nrbDiffers: boolean
+  exitDate: string | null
+  exitReason: ApiStudent['exitReason']
+  /** null when the viewer may not see fees. */
+  hasOutstandingFees: boolean | null
+  /** Decimal text; null when nothing is owed or the viewer may not see amounts. */
+  outstandingBalance: string | null
+}
+
+export interface ApiDuplicateCheck {
+  duplicates: ApiDuplicateMatch[]
+}
+
+/** The `code` of a 409 from conversion or student creation that concerns an existing record. */
+export type ApiDuplicateCode =
+  | 'DUPLICATE_NRB'
+  | 'DUPLICATE_RESOLUTION_REQUIRED'
+  | 'OUTSTANDING_FEES'
 
 export interface ApiStudentListResponse {
   students: ApiStudent[]
@@ -117,6 +181,78 @@ export interface ApiHighRiskStudent {
   riskScore?: number
   topFactor: string | null
   domains?: ApiRiskDomain[]
+  /** SIS-5.4: cases not yet closed (never welfare cases). */
+  openCases?: ApiOpenCaseLabel[]
+}
+
+/** "Case open · owner" beside a risk flag. */
+export interface ApiOpenCaseLabel {
+  id: string
+  domain: CaseDomain
+  ownerName: string
+}
+
+/** A student case as listed (SIS-5). Days are "YYYY-MM-DD"; instants are ISO strings. */
+export interface ApiStudentCase {
+  id: string
+  studentId: string
+  studentName: string
+  registrationNo: string
+  domain: CaseDomain
+  source: CaseSource
+  status: CaseStatus
+  title: string
+  ownerUid: string
+  ownerName: string
+  openedByName: string
+  openedAt: string
+  dueDate: string | null
+  /** Past its due date and not closed; worked out when read. */
+  overdue: boolean
+  closedAt: string | null
+  outcomeType: CaseOutcomeType | null
+  outcome: string | null
+  academicYear: string
+  term: number
+  /** Whether this viewer may add notes to it and change it. */
+  canWrite: boolean
+}
+
+export interface ApiCaseNote {
+  id: string
+  authorName: string
+  authorRole: string
+  body: string
+  createdAt: string
+}
+
+export interface ApiCaseRiskSnapshot {
+  level: 'NONE' | 'LOW' | 'MEDIUM' | 'HIGH'
+  score: number
+  factors: ApiRiskFactor[]
+}
+
+export interface ApiStudentCaseDetail extends ApiStudentCase {
+  /** The risk picture when the case was opened; null when this viewer may not see risk, or none was recorded. */
+  riskSnapshot: ApiCaseRiskSnapshot | null
+  closedByName: string | null
+  notes: ApiCaseNote[]
+}
+
+export interface ApiStudentCaseListResponse {
+  cases: ApiStudentCase[]
+  total: number
+  page: number
+  pages: number
+}
+
+/** Who may be given a case. */
+export interface ApiCaseOwner {
+  uid: string
+  name: string
+  jobTitle: string
+  /** False for someone who cannot be given a welfare case. */
+  welfare: boolean
 }
 
 export interface ApiHighRiskStudentsResponse {
@@ -1718,6 +1854,8 @@ export interface ApiExamReport {
 
 export interface ApiStudentReport {
   results: Pick<ApiTermResult, 'id' | 'academicYear' | 'term' | 'average' | 'grade' | 'position' | 'passStatus'>[]
+  /** Released terms a learner cannot read until the fees are paid. Empty for staff. */
+  withheld: { academicYear: string; term: number }[]
 }
 
 /** GET /reports/hr — reportService.getHRReport() */
@@ -1997,6 +2135,9 @@ export interface ApiOwnAttendanceSummary {
   daysLate:       number
   totalDays:      number
   attendanceRate: number
+  /** First and last day counted, "YYYY-MM-DD" (HC-1.1). */
+  periodStart:    string
+  periodEnd:      string
 }
 
 export interface ApiLibraryDigitalStats {
@@ -2384,4 +2525,184 @@ export interface ApiInstallmentPlan {
   frequency: 'MONTHLY' | 'TERM_WISE'
   totalAmount: number | string
   installments: ApiInstallment[]
+}
+
+// [Student 360 SIS-0.1] Student data integrity report (GET /students/integrity-report).
+export type ApiIntegritySeverity = 'high' | 'medium'
+export interface ApiIntegritySample {
+  /** Which kind of record the id belongs to, so the screen can link to it. 'academicYear' links to its term dates. */
+  entity: 'student' | 'application' | 'academicYear'
+  id: string
+  /** Name to show in the link: registration number and name, or the applicant's name. */
+  label?: string
+}
+export interface ApiIntegrityCheck {
+  /** Stable check id from the plan, for example IC-01. */
+  code: string
+  severity: ApiIntegritySeverity
+  description: string
+  /** Records that fail the check. */
+  count: number
+  /** At most 20 of them. */
+  samples: ApiIntegritySample[]
+  /** The check could not run (an outside service did not answer), so a count of 0 means nothing. */
+  unavailable?: boolean
+}
+export interface ApiIntegrityReport {
+  generatedAt: string
+  academicYear: string
+  checks: ApiIntegrityCheck[]
+}
+
+// [Student 360 SIS-7.1] Retention review (GET /students/retention-report).
+export type ApiRetentionRuleId = 'academic' | 'welfare' | 'guardians' | 'applications' | 'logins' | 'finance'
+
+export interface ApiRetentionGroup {
+  /** due: past its period. held: past its period but kept for a stated reason. decide: a person has to decide. */
+  kind: 'due' | 'held' | 'decide'
+  label: string
+  /** Records of this kind. */
+  count: number
+  /** At most 20 of the people they belong to. */
+  samples: ApiIntegritySample[]
+}
+
+export interface ApiRetentionRule {
+  id: ApiRetentionRuleId
+  title: string
+  /** What the retention rule says, in words. */
+  policy: string
+  /** People with something past its period; null for data that is always kept. */
+  due: number | null
+  groups: ApiRetentionGroup[]
+}
+
+/** A Historical Continuity table that follows one of the rules above. */
+export interface ApiRetentionHistoryRow {
+  table: string
+  label: string
+  rule: string
+  eligibleCount: number
+  totalCount: number
+}
+
+export interface ApiRetentionReport {
+  generatedAt: string
+  rules: ApiRetentionRule[]
+  history: ApiRetentionHistoryRow[]
+  /** People who have left but carry no leaving date, so no period can be counted for them. Null when there are none. */
+  undated: ApiRetentionGroup | null
+}
+
+// ─── PROMOTION DRIFT (Student 360 SIS-1.7) ────────────────
+
+export interface ApiPromotionPlacementState {
+  status: string
+  classId: string | null
+  className: string | null
+}
+
+/** A student who changed between the preview and the commit. */
+export interface ApiPromotionDrift {
+  studentId: string
+  registrationNo: string
+  fullName: string
+  expected: ApiPromotionPlacementState
+  /** Null when the student record no longer exists. */
+  actual: ApiPromotionPlacementState | null
+}
+
+
+// ─── Student 360 sections and story (SIS-6) ─────────────────────────────────
+
+export interface ApiTimelineEvent {
+  /** "<source>:<rowId>:<type>" */
+  id: string
+  /** ISO timestamp. */
+  at: string
+  chapter: TimelineChapter
+  type: string
+  title: string
+  summary?: string
+  actor?: { role: string }
+  href?: string
+}
+
+export interface ApiTimelineResponse {
+  events: ApiTimelineEvent[]
+  /** Pass as `before` for the next page; null when there is nothing older. */
+  nextCursor: string | null
+  /** The chapters this viewer may see, whatever was asked for. */
+  chapters: TimelineChapter[]
+}
+
+export interface ApiStudentYearOutcomeRow {
+  academicYear: string
+  form: number
+  outcome: 'PROMOTED' | 'REPEATED' | 'GRADUATED' | 'AWAITING_MANEB'
+}
+
+export interface ApiStudentTermResultRow {
+  academicYear: string
+  term: number
+  average: number
+  grade: string
+  aggregatePoints: number | null
+  passStatus: boolean
+}
+
+export interface ApiStudentTermAttendanceRow {
+  academicYear: string
+  term: number
+  daysPresent: number
+  daysAbsent: number
+  daysLate: number
+  totalDays: number
+}
+
+/** A block the viewer may not see is absent, not empty. */
+export interface ApiStudent360Academics {
+  classJourney: ApiStudentPlacement[]
+  outcomes: ApiStudentYearOutcomeRow[]
+  /** Published terms only, newest first. */
+  results?: ApiStudentTermResultRow[]
+  /** Newest first. */
+  attendance?: ApiStudentTermAttendanceRow[]
+}
+
+/** Money is decimal text, as finance returns it. */
+export interface ApiStudent360Accounts {
+  fees?: {
+    outstanding: string
+    unappliedCredit: string
+    sponsorBalances: string
+    openInvoices: Array<{
+      id: string
+      invoiceNumber: string
+      academicYear: string
+      term: number
+      totalAmount: string
+      balance: string
+      /** "YYYY-MM-DD" */
+      dueDate: string
+    }>
+    scholarships: Array<{ id: string; name: string; academicYear: string; sponsorName: string | null }>
+  }
+  library?: {
+    activeLoans: Array<{ bookTitle: string; dueDate: string; overdue: boolean }>
+    unpaidFines: number
+    unpaidFineAmount: string
+  }
+}
+
+export interface ApiStudent360Care {
+  /** For a viewer holding student.viewWelfare. Counts and flags only: the detail is on the welfare card. */
+  welfare?: {
+    supportNeeds: SupportNeedTypeValue[]
+    isVulnerable: boolean
+    hasMedicalAlert: boolean
+    reviewedAt: string | null
+  }
+  /** Of the cases this viewer may see. */
+  cases: { open: number; closed: number }
 }

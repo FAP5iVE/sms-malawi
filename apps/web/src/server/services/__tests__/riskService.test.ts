@@ -25,6 +25,8 @@ vi.mock('@/lib/prisma', () => ({
     attendance:   { findMany: vi.fn() },
     borrowing:    { findMany: vi.fn() },
     libraryFine:  { findMany: vi.fn() },
+    // No term dates entered, so the default dates apply. A plain function: the shared setup resets vi.fn mocks.
+    academicTerm: { findUnique: async () => null },
   },
 }))
 
@@ -285,5 +287,21 @@ describe('school-wide views', () => {
     expect(all.map((s) => s.id)).toEqual(['stu-2', 'stu-1'])      // compounded score outranks fees alone
     const mine = await risk.getHighRiskStudents(2, '2025/2026', 6, ['c1'])
     expect(mine.map((s) => s.id)).toEqual(['stu-1'])
+  })
+
+  // Student 360 SIS-1.2: the factor line quotes money, so a viewer without fee
+  // access gets the flag and not the figure.
+  it('getHighRiskStudents withholds the factor text of an area the viewer cannot read', async () => {
+    mp.student!.findMany.mockResolvedValue([
+      { id: 'stu-1', firstName: 'A', lastName: 'One', classId: 'c1', class: { form: 2, name: '2A' } },
+    ])
+    mp.invoice!.findMany.mockResolvedValue([{ studentId: 'stu-1', totalAmount: 100000, balance: 90000, dueDate: new Date(Date.now() + 86_400_000) }])
+    const [full] = await risk.getHighRiskStudents(2, '2025/2026', 6)
+    expect(full!.topFactor).toContain('MWK')
+    const [hidden] = await risk.getHighRiskStudents(2, '2025/2026', 6, undefined, { fees: false, library: false, attendance: true })
+    expect(hidden!.topFactor).toBe('A fee concern is flagged')
+    // the cached ranking itself is not altered for the next viewer
+    const [again] = await risk.getHighRiskStudents(2, '2025/2026', 6)
+    expect(again!.topFactor).toBe(full!.topFactor)
   })
 })

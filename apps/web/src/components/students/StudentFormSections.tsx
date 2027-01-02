@@ -56,7 +56,7 @@
 import type { UseFormRegister, FieldErrors }  from 'react-hook-form'
 import { z }                                  from 'zod'
 import { CreateStudentSchema }                from '@shared/schemas/student'
-import { SexSchema, StudentStatusSchema }     from '@shared/schemas/student'
+import { SexSchema }                          from '@shared/schemas/student'
 import {
   MALAWI_DISTRICTS,
   RELIGIONS,
@@ -109,7 +109,7 @@ export const STEP_FIELDS: ReadonlyArray<ReadonlyArray<keyof StudentFormValues>> 
   // Step 1 — Personal
   ['firstName', 'lastName', 'otherNames', 'dateOfBirth', 'sex', 'nationality', 'district', 'traditionalAuthority', 'village', 'nrbNumber', 'religion', 'homeLanguage'],
   // Step 2 — Academic + Home & Admission
-  ['classId', 'status', 'physicalAddress', 'admissionType', 'previousSchool', 'reasonForTransfer'],
+  ['classId', 'physicalAddress', 'admissionType', 'previousSchool', 'reasonForTransfer'],
   // Step 3 — Contact + Guardian (email is the login identifier; guardian
   // fields are required by CreateStudentSchema — omitting them here was what
   // let the final submit fail silently, since handleSubmit blocked on unshown
@@ -188,6 +188,8 @@ export interface SectionProps {
   /** Edit mode only: the student's saved Class.id. It may belong to an earlier
    *  academic year (e.g. a graduate), so AcademicSection keeps it selectable. */
   selectedClassId?: string
+  /** Edit mode only, once a different class is chosen. Kept outside the form schema, which is the create schema. */
+  classChangeReason?: { value: string; onChange: (value: string) => void } | undefined
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -334,10 +336,10 @@ export function PersonalSection({ register, errors }: SectionProps) {
 
 // ─────────────────────────────────────────────────────────────────────────────
 // ACADEMIC SECTION — Step 2
-// Fields: classId (form), status
+// Fields: classId (form), reason for a class change (edit), home and admission
 // ─────────────────────────────────────────────────────────────────────────────
 
-export function AcademicSection({ register, errors, selectedClassId }: SectionProps) {
+export function AcademicSection({ register, errors, selectedClassId, classChangeReason }: SectionProps) {
   // [MAINT 2026-10-23] Class rows are one-per-academic-year, and useClasses()
   // with no year returns all of them — so every class appeared once per year
   // ("Form 2A" ×3) and a new student could be put in a PAST year's class by
@@ -364,16 +366,19 @@ export function AcademicSection({ register, errors, selectedClassId }: SectionPr
         </select>
       </Field>
 
-      {/* Academic status */}
-      <Field label="Academic status" error={errors.status?.message} required>
-        <select {...register('status')} className={inputCls}>
-          {StudentStatusSchema.options.map((s) => (
-            <option key={s} value={s}>
-              {s.replace(/_/g, ' ')}
-            </option>
-          ))}
-        </select>
-      </Field>
+      {/* SIS-2.10: the status is changed from the profile ("Change status"), never by editing. A class change in
+          edit mode can say why; the reason is kept with the placement history. */}
+      {classChangeReason && (
+        <Field label="Reason for the class change (optional)">
+          <input
+            aria-label="Reason for the class change (optional)"
+            value={classChangeReason.value}
+            onChange={(e) => classChangeReason.onChange(e.target.value)}
+            maxLength={300}
+            className={inputCls}
+          />
+        </Field>
+      )}
 
       <FieldDivider title="Home and admission" />
 

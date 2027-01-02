@@ -372,6 +372,16 @@ export const queryKeys = {
     // (['students','detail',id]) still match every period's cache entry.
     detail: (id: string, period?: { academicYear?: string; term?: number }) =>
       (period ? ['students', 'detail', id, period] : ['students', 'detail', id]) as readonly unknown[],
+    integrity: () => ['students', 'integrity'] as const,
+    retention: () => ['students', 'retention'] as const,
+    /** SIS-2 — the placement ledger of one student. */
+    placements: (id: string) => ['students', id, 'placements'] as const,
+    /** SIS-6 — the story, newest first, one cache entry per chapter filter. */
+    timeline: (id: string, chapter: string | null) => ['students', id, 'timeline', chapter] as const,
+    /** SIS-6 — one section of the tabbed profile. */
+    section: (id: string, section: 'academics' | 'accounts' | 'care') => ['students', id, '360', section] as const,
+    /** SIS-4 — what a student still has outstanding, read before they leave. */
+    exitClearance: (id: string) => ['students', id, 'exit-clearance'] as const,
     /** R15 — student-role self-lookup (GET /students/me, useStudentMe). */
     me: (period?: { academicYear?: string; term?: number }) =>
       (period ? ['students', 'me', period] : ['students', 'me']) as readonly unknown[],
@@ -385,6 +395,14 @@ export const queryKeys = {
       ['students', 'at-risk', limit ?? 6, period ?? null] as const,
     transcript: (id: string) => ['students', id, 'transcript'] as const,
     photo: (id: string) => ['students', id, 'photo'] as const,
+  },
+
+  // ── Student cases (SIS-5)
+  cases: {
+    all: () => ['cases'] as const,
+    list: (filters: Record<string, unknown>) => ['cases', 'list', filters] as const,
+    detail: (id: string) => ['cases', 'detail', id] as const,
+    owners: () => ['cases', 'owners'] as const,
   },
 
   // ── Classes
@@ -570,6 +588,7 @@ export const queryKeys = {
     list: (filters?: Record<string, unknown>) =>
       ['applications', 'list', filters ?? {}] as const,
     detail: (id: string) => ['applications', 'detail', id] as const,
+    duplicates: (id: string) => ['applications', 'duplicates', id] as const,
   },
 
   // ── Approvals Hub

@@ -91,7 +91,7 @@ export interface ParentAttendance {
   /** The term the summary describes (the school's current term unless one was asked for). */
   period: { academicYear: string; term: number }
   /** The same figures the student's own attendance page shows for that term. */
-  summary: { present: number; late: number; absent: number; recorded: number; attendanceRate: number | null }
+  summary: { present: number; late: number; absent: number; recorded: number; attendanceRate: number | null; periodStart?: string; periodEnd?: string }
   /** Day records, newest first (about two school years), for the calendar. */
   records: Array<{ date: string | null; status: string | null }>
 }

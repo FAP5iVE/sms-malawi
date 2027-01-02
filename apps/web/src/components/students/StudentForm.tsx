@@ -63,7 +63,7 @@ import { useState, useEffect, useRef } from 'react'
 import { useIsMobileSync }          from '@/hooks/use-mobile'
 import { createPortal }             from 'react-dom'
 import { z }                        from 'zod'
-import { useForm }                  from 'react-hook-form'
+import { useForm, useWatch }        from 'react-hook-form'
 import { zodResolver }              from '@hookform/resolvers/zod'
 import { AnimatePresence, motion }  from 'framer-motion'
 import { Check, CheckCircle2, ChevronLeft, ChevronRight, Copy, Loader2, User, X, AlertCircle } from 'lucide-react'
@@ -78,11 +78,18 @@ import type { CreateStudentInput }  from '@shared/schemas/student'
 // this replaces the previous `as Resolver<>` cast, which silently bypassed the
 // type check (and hid exactly this kind of input/output mismatch).
 type StudentFormValues = z.input<typeof CreateStudentSchema>
-import type { ApiStudent }          from '@shared/types/api'
+import type { ApiDuplicateMatch, ApiStudent } from '@shared/types/api'
 import { useCreateStudent, useUpdateStudent, useStudent } from '@/hooks/useStudents'
 import { Modal, MODAL_BTN_PRIMARY } from '@/components/shared/Modal'
 import { usePermissions }           from '@/hooks/usePermissions'
-import { apiFetch }                 from '@/lib/api-client'
+import { ApiError, apiFetch }       from '@/lib/api-client'
+import { CREATE_NEW_CONFIRMATION, DUPLICATE_REASON_MIN, duplicateOptions } from '@shared/constants/admissions'
+import {
+  DuplicateMatchCard,
+  DuplicateReasonField,
+  TypedConfirmationField,
+  isNewRecordConfirmed,
+} from '@/components/students/DuplicateMatchCard'
 import { StudentFeeStructure } from '@/components/students/StudentFeeStructure'
 import { uploadFileDirectly } from '@/lib/directUpload'
 import { useMotionEnabled }         from '@/store/motionStore'
@@ -302,11 +309,12 @@ function mapStudentToFormValues(s: ApiStudent): Partial<StudentFormValues> {
     village:          s.village,
     address:          s.address,
     phone:            s.phone,
+    // Required by the form's schema, so leaving it out made every edit fail until the address was retyped.
+    email:            s.email ?? '',
     guardianName:     s.guardianName,
     guardianPhone:    s.guardianPhone,
     guardianRelation: s.guardianRelation,
     classId:          s.classId,
-    status:           s.status as CreateStudentInput['status'],
     nrbNumber:            s.nrbNumber ?? '',
     traditionalAuthority: s.traditionalAuthority ?? '',
     religion:             s.religion ?? '',
@@ -316,6 +324,16 @@ function mapStudentToFormValues(s: ApiStudent): Partial<StudentFormValues> {
     previousSchool:       s.previousSchool ?? '',
     reasonForTransfer:    s.reasonForTransfer ?? '',
   }
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// ALREADY ON FILE (Student 360 SIS-3)
+// ─────────────────────────────────────────────────────────────────────────────
+
+/** The records a refused create names, or an empty list for any other failure. */
+function duplicatesFrom(err: unknown): ApiDuplicateMatch[] {
+  if (!(err instanceof ApiError) || err.status !== 409) return []
+  return (err.details as { duplicates?: ApiDuplicateMatch[] } | undefined)?.duplicates ?? []
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -342,6 +360,7 @@ export function StudentForm({ onClose, studentId }: StudentFormProps) {
   const steps: readonly StepDef[] = withWelfare ? [...BASE_STEPS, WELFARE_STEP] : BASE_STEPS
   const stepCount = steps.length
   const [welfare, setWelfare] = useState<WelfareDraft>(EMPTY_WELFARE_DRAFT)
+  const [classChangeReason, setClassChangeReason] = useState('')
 
   // Local visible state so exit animations complete before parent unmounts
   const [visible, setVisible]         = useState(true)
@@ -350,6 +369,14 @@ export function StudentForm({ onClose, studentId }: StudentFormProps) {
   const [currentStep, setCurrentStep] = useState(0)
   const [direction, setDirection]     = useState<1 | -1>(1)
   const [submitError, setSubmitError] = useState<string | null>(null)
+  // Records the server says may be this person, and the answer given to them.
+  const [duplicates, setDuplicates] = useState<ApiDuplicateMatch[]>([])
+  const [duplicateReason, setDuplicateReason] = useState('')
+  const [duplicateConfirmation, setDuplicateConfirmation] = useState('')
+  const duplicatesRef = useRef<HTMLDivElement>(null)
+  useEffect(() => {
+    if (duplicates.length > 0) duplicatesRef.current?.scrollIntoView?.({ block: 'nearest' })
+  }, [duplicates])
   // Set after a successful create when the server returned a temporary password.
   const [created, setCreated] = useState<{ name: string; email: string; tempPassword: string } | null>(null)
   const [copied, setCopied]   = useState(false)
@@ -371,6 +398,7 @@ export function StudentForm({ onClose, studentId }: StudentFormProps) {
     register,
     handleSubmit,
     formState: { errors, isDirty },
+    control,
     trigger,
     reset,
   } = useForm<StudentFormValues, unknown, CreateStudentInput>({
@@ -524,10 +552,15 @@ export function StudentForm({ onClose, studentId }: StudentFormProps) {
       return
     }
     if (isEdit) {
+      const note = classChangeReason.trim()
       updateStudent(
-        { id: studentId!, ...data },
+        { id: studentId!, ...data, ...(classChanged && note ? { classChangeReason: note } : {}) },
         {
-          onSuccess: async () => {
+          onSuccess: async (updated) => {
+            // SIS-2.10: a warning only; the class change has been saved and no invoice is altered.
+            if (updated.feeStructureDiffers) {
+              toast.warning('The new class has different fee structures. Check this student\'s invoices.')
+            }
             await uploadPhotoIfNeeded(studentId!)
             handleClose()
           },
@@ -537,7 +570,22 @@ export function StudentForm({ onClose, studentId }: StudentFormProps) {
         },
       )
     } else {
-      createStudent(data, {
+      const canConfirm = duplicates.length > 0 && duplicateOptions(duplicates).canCreateNew
+      const confirmed = canConfirm && isNewRecordConfirmed(duplicateReason, duplicateConfirmation)
+      // Half an answer would be dropped without a word: say what is still missing.
+      if (canConfirm && !confirmed && (duplicateReason || duplicateConfirmation)) {
+        setSubmitError(`To add a new record, give a reason of at least ${DUPLICATE_REASON_MIN} characters and type ${CREATE_NEW_CONFIRMATION}.`)
+        return
+      }
+      createStudent(confirmed
+        ? {
+            ...data,
+            confirmNotDuplicate:   true,
+            duplicateReason:       duplicateReason.trim(),
+            duplicateConfirmation: CREATE_NEW_CONFIRMATION,
+            confirmedDuplicateIds: duplicates.map((d) => d.studentId),
+          }
+        : data, {
         onSuccess: async (student) => {
           await saveWelfare(student.id, welfareRequests)
           await uploadPhotoIfNeeded(student.id)
@@ -552,6 +600,10 @@ export function StudentForm({ onClose, studentId }: StudentFormProps) {
           }
         },
         onError: (err) => {
+          const found = duplicatesFrom(err)
+          // A record not shown before needs its own confirmation.
+          if (found.some((f) => !duplicates.some((d) => d.studentId === f.studentId))) setDuplicateConfirmation('')
+          if (found.length > 0 || duplicates.length > 0) setDuplicates(found)
           setSubmitError(err instanceof Error ? err.message : 'Failed to create student. Please try again.')
         },
       })
@@ -575,7 +627,14 @@ export function StudentForm({ onClose, studentId }: StudentFormProps) {
   }
 
   // ── Shared section props ────────────────────────────────────────────────────
-  const sectionProps = { register, errors, selectedClassId: existingStudent?.classId }
+  const chosenClassId = useWatch({ control, name: 'classId' })
+  const classChanged = isEdit && !!existingStudent?.classId && !!chosenClassId && chosenClassId !== existingStudent.classId
+  const sectionProps = {
+    register,
+    errors,
+    selectedClassId: existingStudent?.classId,
+    classChangeReason: classChanged ? { value: classChangeReason, onChange: setClassChangeReason } : undefined,
+  }
 
   // Animation variant sets
   const backdropVariants   = reducedMotionVariants(motionEnabled, OVERLAY_VARIANTS)
@@ -610,6 +669,39 @@ export function StudentForm({ onClose, studentId }: StudentFormProps) {
       ? [<WelfareSection key="welfare" value={welfare} onChange={setWelfare} />]
       : []),
   ]
+
+  // ── SHARED: the records that may be this person (create only) ──────────────
+  const duplicateChoices = duplicateOptions(duplicates)
+  const duplicatePanel = duplicates.length === 0 ? null : (
+    <div ref={duplicatesRef} className="space-y-2">
+      <h3 className="text-sm font-heading font-semibold text-brand-navy">This person may already be on file</h3>
+      {duplicates.map((m) => <DuplicateMatchCard key={m.studentId} match={m} />)}
+      {duplicateChoices.reactivatable.length > 0 && (
+        <p className="text-sm text-body">
+          To bring back a student who left, an administrator or the headteacher opens their record and chooses
+          Change status, then Reactivate.
+        </p>
+      )}
+      {duplicateChoices.canCreateNew && (
+        <div className="space-y-3 pt-1">
+          <p className="text-sm text-body">If this is a different person, say why, then choose Add Student again.</p>
+          <DuplicateReasonField
+            id="student-duplicate-reason"
+            label="Why is this a different person?"
+            value={duplicateReason}
+            onChange={setDuplicateReason}
+            disabled={isPending}
+          />
+          <TypedConfirmationField
+            id="student-duplicate-confirm"
+            value={duplicateConfirmation}
+            onChange={setDuplicateConfirmation}
+            disabled={isPending}
+          />
+        </div>
+      )}
+    </div>
+  )
 
   // The question shown over the form (same markup and wording as the shared dialog).
   const unsavedPrompt = (
@@ -808,6 +900,9 @@ export function StudentForm({ onClose, studentId }: StudentFormProps) {
                       {stepSections[currentStep]}
                     </motion.div>
                   </AnimatePresence>
+                  {duplicatePanel && currentStep === stepCount - 1 && (
+                    <div className="px-5 pb-5">{duplicatePanel}</div>
+                  )}
                 </div>
 
                 {/* [PRODUCTION FIX] Mirrors StaffForm.tsx's SalarySection
@@ -992,6 +1087,8 @@ export function StudentForm({ onClose, studentId }: StudentFormProps) {
                   </div>
                 )}
 
+                {duplicatePanel && <div className="mt-2">{duplicatePanel}</div>}
+
                 {submitError && (
                   <p
                     role="alert"
@@ -1030,4 +1127,4 @@ export function StudentForm({ onClose, studentId }: StudentFormProps) {
     </AnimatePresence>,
     document.body,
   )
-}
+}

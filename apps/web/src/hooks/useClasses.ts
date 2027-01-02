@@ -35,6 +35,7 @@ import type {
   ApiClass, ApiTimetableSlot, ApiAssignment, ApiAssignmentDetail, ApiAssignmentRoster,
   ApiAssignmentRosterRow, ApiSubjectAssignment, ApiClassSubjectsMeta,
 } from '@shared/types/api'
+import { toast } from 'sonner'
 import { apiFetch, queryKeys } from '@/lib/api-client'
 import { uploadFileDirectly } from '@/lib/directUpload'
 import { downloadProtectedFile } from '@/lib/pdfPreview'
@@ -157,6 +158,23 @@ export function useUpdateClass() {
     },
     onError: (err) => {
       console.error('[useUpdateClass] Update failed:', err)
+    },
+  })
+}
+
+/** Restores an archived class (PATCH status ACTIVE). A lower_rank request is queued for approval. */
+export function useRestoreClass() {
+  const qc = useQueryClient()
+  return useMutation({
+    meta: { failureTitle: 'Could not restore class' },
+    mutationFn: (id: string) =>
+      apiFetch<ApiClass | { message: string; pendingActionId: string }>(`/classes/${id}`, {
+        method: 'PATCH',
+        body:   JSON.stringify({ status: 'ACTIVE' }),
+      }),
+    onSuccess: (result) => {
+      toast.success('pendingActionId' in result ? result.message : 'Class restored')
+      return qc.invalidateQueries({ queryKey: queryKeys.classes.all() })
     },
   })
 }

@@ -38,9 +38,9 @@ import {
   ApplicationStatusTransitionSchema,
 } from '@shared/schemas/student'
 import * as appService    from '@/server/services/applicationService'
-import * as studentService from '@/server/services/studentService'
 import { sendError } from '@/server/lib/sendError'
-import { ADMISSION_TYPES, type AdmissionTypeValue } from '@shared/constants/malawi'
+import { findDuplicateStudents, forViewer } from '@/server/services/studentDuplicateService'
+import { convertApplication, feeViewer } from '@/server/lib/admissionRoute'
 
 export const applicationsRouter = Router()
 
@@ -154,6 +154,26 @@ applicationsRouter.patch(
   }
 )
 
+// GET /applications/:id/duplicate-check — SIS-3.4: students who may be the
+// applicant, for the admit dialog. Reads only; the same check runs again in the
+// conversion itself.
+applicationsRouter.get(
+  '/:id/duplicate-check',
+  verifyAuth,
+  requirePermission('application.convertToStudent'),
+  async (req, res) => {
+    const app = await appService.getApplicationById(String(req.params.id))
+    if (!app) return res.status(404).json({ error: 'Application not found' })
+    const matches = await findDuplicateStudents({
+      firstName:   app.firstName,
+      lastName:    app.lastName,
+      dateOfBirth: app.dateOfBirth,
+      nrbNumber:   app.nrbNumber,
+    })
+    return res.json({ duplicates: forViewer(matches, feeViewer(req)) })
+  }
+)
+
 // POST /applications/:id/convert — approved app → Student, via
 // studentService.createFromApplication() (the audit-logged, optional-
 // Firebase-account implementation — see file header).
@@ -161,31 +181,5 @@ applicationsRouter.post(
   '/:id/convert',
   verifyAuth,
   requirePermission('application.convertToStudent'),
-  async (req, res) => {
-    const id = String(req.params.id)
-    const { classId, createLoginAccount, admissionType } = req.body as {
-      classId?:            string
-      createLoginAccount?: boolean
-      admissionType?:      string
-    }
-    if (admissionType !== undefined && !(ADMISSION_TYPES as readonly string[]).includes(admissionType)) {
-      return res.status(400).json({ error: 'Invalid admission type' })
-    }
-
-    const result = await studentService.createFromApplication({
-      applicationId: id,
-      classId,
-      admissionType: admissionType as AdmissionTypeValue | undefined,
-      actorUid:  req.user!.uid,
-      actorRole: req.user!.role,
-      createLoginAccount,
-    })
-
-    return res.status(201).json({
-      student:                result.student,
-      firebaseUid:            result.firebaseUid,
-      firebaseAccountCreated: Boolean(result.firebaseUid),
-      tempPasswordSet:        Boolean(result.tempPassword),
-    })
-  }
+  async (req, res) => convertApplication(req, res, String(req.params.id), req.body)
 )

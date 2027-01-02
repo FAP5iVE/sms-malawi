@@ -58,9 +58,18 @@ function scalarDetails(state: Record<string, unknown>): Array<readonly [string, 
 
 type Row = Prisma.PendingActionGetPayload<Record<string, never>>
 
+/** The student a request would record as having left, while it is still waiting. */
+function exitStudentFor(r: Row, state: Record<string, unknown> | null): string | undefined {
+  if (r.entityType !== 'Student' || r.status !== 'PENDING') return undefined
+  const exits = r.action === 'student.softDelete'
+    || (r.action === 'student.statusChange' && state?.['status'] === 'ARCHIVED')
+  return exits ? r.entityId : undefined
+}
+
 function toItem(r: Row, names: Map<string, string>): AdapterItem {
   const state = isPlainObject(r.targetState) ? r.targetState : null
   const label = PENDING_ACTION_LABELS[r.action] ?? humanize(r.action.replace('.', '_'))
+  const exitStudentId = exitStudentFor(r, state)
   return makeItem('pending_action', {
     sourceId: r.id,
     module: moduleFor(r.action),
@@ -82,6 +91,7 @@ function toItem(r: Row, names: Map<string, string>): AdapterItem {
     decisionNotes: r.reviewNotes,
     expiresAt: r.expiresAt,
     href: hrefFor(r.action, r.entityType, r.entityId),
+    ...(exitStudentId ? { exitStudentId } : {}),
   })
 }
 

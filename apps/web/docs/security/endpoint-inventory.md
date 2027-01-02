@@ -8,9 +8,9 @@ Every server entry point, extracted from source by `test/security/endpointInvent
 
 | Measure | Count |
 |---|---:|
-| Express endpoints (mounted under `/api`) | 880 |
-| — mutations (non-GET) | 439 |
-| — with a role/permission gate | 790 (408 mutations) |
+| Express endpoints (mounted under `/api`) | 909 |
+| — mutations (non-GET) | 444 |
+| — with a role/permission gate | 819 (413 mutations) |
 | — signed-in only, with a declared policy | 65 |
 | — public (no identity) | 25 |
 | — declared `cron-or-admin` | 1 |
@@ -326,6 +326,7 @@ Columns: **Client IDs** = path params plus `body` / `query` when the handler rea
 | ● | POST | `/api/applications` | `requireRole([admin, high_rank, lower_rank])` |  | body |
 |  | GET | `/api/applications/:id` | `requirePermission(application.view)` |  | :id |
 | ● | POST | `/api/applications/:id/convert` | `requirePermission(application.convertToStudent)` |  | :id, body |
+|  | GET | `/api/applications/:id/duplicate-check` | `requirePermission(application.convertToStudent)` |  | :id |
 | ● | PATCH | `/api/applications/:id/status` | `requireAnyPermission([application.approve, application.deny])` |  | :id, body |
 | ● | POST | `/api/applications/public` | **none (public)** | public-site | body |
 
@@ -437,6 +438,16 @@ Columns: **Client IDs** = path params plus `body` / `query` when the handler rea
 | ● | DELETE | `/api/calendar/events/:id` | `requirePermission(calendar.deleteEvent)` |  | :id |
 | ● | PATCH | `/api/calendar/events/:id` | `requirePermission(calendar.editEvent)` |  | :id, body |
 
+### cases
+
+| M | Method | Path | Access | Declared policy | Client IDs |
+|:-:|---|---|---|---|---|
+|  | GET | `/api/cases` | `requireRole([...STAFF_ROLES])` |  | query |
+|  | GET | `/api/cases/:id` | `requireRole([...STAFF_ROLES])` |  | :id |
+| ● | PATCH | `/api/cases/:id` | `requireRole([...STAFF_ROLES])` + `requirePermission(student.manageCases)` |  | :id, body |
+| ● | POST | `/api/cases/:id/notes` | `requireRole([...STAFF_ROLES])` + `requirePermission(student.manageCases)` |  | :id, body |
+|  | GET | `/api/cases/owners` | `requireRole([...STAFF_ROLES])` + `requirePermission(student.manageCases)` |  | — |
+
 ### classes
 
 | M | Method | Path | Access | Declared policy | Client IDs |
@@ -473,7 +484,7 @@ Columns: **Client IDs** = path params plus `body` / `query` when the handler rea
 |  | GET | `/api/exams/:id/marks` | `requirePermission(exam.viewDraftMarks)` |  | :id |
 | ● | POST | `/api/exams/:id/marks` | `requirePermission(exam.enterOwnClassMarks)` |  | :id, body |
 | ● | POST | `/api/exams/:id/release` | `requirePermission(exam.authorizeRelease)` |  | :id |
-| ● | POST | `/api/exams/:id/unlock` | `requirePermission(exam.unlockMarks)` |  | :id |
+| ● | POST | `/api/exams/:id/unlock` | `requirePermission(exam.unlockMarks)` |  | :id, body |
 |  | GET | `/api/exams/analytics/class` | `requireRole([admin,high_rank,academic,exam_officer])` |  | query |
 |  | GET | `/api/exams/analytics/top-bottom` | `requirePermission(exam.viewClassAnalytics)` |  | query |
 | ● | POST | `/api/exams/compute` | `requirePermission(exam.computeResults)` |  | body |
@@ -842,6 +853,23 @@ Columns: **Client IDs** = path params plus `body` / `query` when the handler rea
 |:-:|---|---|---|---|---|
 |  | GET | `/api/health` | `requireRole([admin])` |  | — |
 |  | GET | `/api/health/ping` | **none (public)** | public-site | — |
+
+### history
+
+| M | Method | Path | Access | Declared policy | Client IDs |
+|:-:|---|---|---|---|---|
+|  | GET | `/api/assets/:id/history` | `requirePermission(assets.viewRegister)` |  | :id |
+|  | GET | `/api/attendance/corrections` | `requireAnyPermission([class.markAttendance, student.viewAttendance])` |  | query |
+|  | GET | `/api/grading/policy-revisions` | `requireRole([admin, high_rank, exam_officer])` |  | query |
+|  | GET | `/api/hr/:id/history` | `requireRole([admin, hr, high_rank])` |  | :id |
+|  | GET | `/api/settings/academic-terms` | `requireRole([admin, high_rank])` |  | query |
+| ● | PUT | `/api/settings/academic-terms` | `requireRole([admin, high_rank])` |  | body, query |
+|  | GET | `/api/students/:studentId/attendance-corrections` | `requireAnyPermission([class.markAttendance, student.viewAttendance])` |  | :studentId, query |
+|  | GET | `/api/students/:studentId/documents` | `requirePermission(exam.generateReportCard)` |  | :studentId, query |
+|  | GET | `/api/students/:studentId/identity-revisions` | `requirePermission(student.edit)` |  | :studentId |
+|  | GET | `/api/students/:studentId/result-versions` | `requirePermission(exam.viewAllResults)` |  | :studentId, query |
+|  | GET | `/api/students/:studentId/result-versions/compare` | `requirePermission(exam.viewAllResults)` |  | :studentId, query |
+|  | GET | `/api/users/:uid/history` | `requireRole([admin])` |  | :uid |
 
 ### holidays
 
@@ -1336,8 +1364,8 @@ Columns: **Client IDs** = path params plus `body` / `query` when the handler rea
 | ● | POST | `/api/settings/finance/rollout/:module/decision` | `requireRole([high_rank])` |  | :module, body |
 | ● | POST | `/api/settings/finance/rollout/propose` | `requireRole([finance])` |  | body |
 |  | GET | `/api/settings/grading-scales` | signed-in user | reference-data | — |
-| ● | PATCH | `/api/settings/grading-scales/:id` | `requireRole([admin, high_rank])` |  | :id, body |
-| ● | POST | `/api/settings/grading-scales/reset` | `requireRole([admin])` |  | — |
+| ● | PATCH | `/api/settings/grading-scales` | `requireRole([admin, high_rank])` |  | body |
+| ● | POST | `/api/settings/grading-scales/reset` | `requireRole([admin])` |  | body |
 |  | GET | `/api/settings/hr` | `requireRole([admin, hr, high_rank])` |  | — |
 | ● | PATCH | `/api/settings/hr` | `requireRole([admin, hr, high_rank])` |  | body |
 |  | GET | `/api/settings/id-numbers` | `requireRole([admin, hr, high_rank])` |  | — |
@@ -1383,6 +1411,12 @@ Columns: **Client IDs** = path params plus `body` / `query` when the handler rea
 | ● | DELETE | `/api/students/:id` | `requirePermission(student.softDelete)` |  | :id, body |
 |  | GET | `/api/students/:id` | `requireAnyPermission([student.view, student.viewOwn])` |  | :id |
 | ● | PATCH | `/api/students/:id` | `requirePermission(student.edit)` |  | :id, body |
+|  | GET | `/api/students/:id/360/academics` | `requirePermission(student.view)` |  | :id |
+|  | GET | `/api/students/:id/360/accounts` | `requireAnyPermission([student.viewFeeStatus, student.viewLibraryStatus])` |  | :id |
+|  | GET | `/api/students/:id/360/care` | `requireAnyPermission([student.viewWelfare, student.viewRiskStatus])` |  | :id |
+| ● | POST | `/api/students/:id/auth-resync` | `requirePermission(student.edit)` + `requireRole([admin])` |  | :id |
+| ● | POST | `/api/students/:id/cases` | `requirePermission(student.manageCases)` |  | :id, body |
+|  | GET | `/api/students/:id/exit-clearance` | `requirePermission(student.softDelete)` |  | :id |
 |  | GET | `/api/students/:id/fee-gate` | `requireAnyPermission([student.viewFeeStatus, student.viewOwn])` |  | :id, query |
 |  | GET | `/api/students/:id/guardians` | `requirePermission(student.view)` |  | :id |
 | ● | POST | `/api/students/:id/guardians` | `requirePermission(student.edit)` |  | :id, body |
@@ -1391,16 +1425,21 @@ Columns: **Client IDs** = path params plus `body` / `query` when the handler rea
 | ● | POST | `/api/students/:id/link-firebase-uid` | `requireRole([admin])` |  | :id, body |
 | ● | POST | `/api/students/:id/photo` | `requirePermission(student.edit)` |  | :id, body |
 | ● | POST | `/api/students/:id/photo/upload-ticket` | `requirePermission(student.edit)` |  | :id, body |
+|  | GET | `/api/students/:id/placements` | `requirePermission(student.view)` |  | :id |
 | ● | PATCH | `/api/students/:id/status` | `requirePermission(student.edit)` |  | :id, body |
+|  | GET | `/api/students/:id/support-needs` | `requirePermission(student.viewWelfare)` |  | :id, query |
 | ● | POST | `/api/students/:id/support-needs` | `requirePermission(student.editWelfare)` |  | :id, body |
-| ● | DELETE | `/api/students/:id/support-needs/:needId` | `requirePermission(student.editWelfare)` |  | :id, :needId |
 | ● | PATCH | `/api/students/:id/support-needs/:needId` | `requirePermission(student.editWelfare)` |  | :id, :needId, body |
+| ● | POST | `/api/students/:id/support-needs/:needId/end` | `requirePermission(student.editWelfare)` |  | :id, :needId, body |
+|  | GET | `/api/students/:id/timeline` | `requirePermission(student.view)` |  | :id, query |
 |  | GET | `/api/students/:id/welfare` | `requirePermission(student.viewWelfare)` |  | :id |
 | ● | PATCH | `/api/students/:id/welfare` | `requirePermission(student.editWelfare)` |  | :id, body |
 |  | GET | `/api/students/at-risk` | `requirePermission(student.viewRiskStatus)` |  | query |
 | ● | POST | `/api/students/from-application/:applicationId` | `requirePermission(application.convertToStudent)` |  | :applicationId, body |
+|  | GET | `/api/students/integrity-report` | `requirePermission(student.view)` + `requireRole([admin])` |  | — |
 |  | GET | `/api/students/me` | `requirePermission(student.viewOwn)` |  | — |
 | ● | PATCH | `/api/students/me/registration` | `requirePermission(student.viewOwn)` |  | body |
+|  | GET | `/api/students/retention-report` | `requirePermission(student.view)` + `requireRole([admin])` |  | — |
 |  | GET | `/api/students/risk-summary` | `requirePermission(student.viewRiskStatus)` + `requireRole([admin, high_rank])` |  | — |
 |  | GET | `/api/students/welfare-summary` | `requirePermission(student.viewWelfare)` |  | — |
 

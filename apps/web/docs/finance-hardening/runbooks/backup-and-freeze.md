@@ -259,7 +259,7 @@ After the merge: `_prisma_migrations` shows it with `finished_at` set; `SELECT c
 ## 2i. Merging P9-01 (`20270112000000_repair_scan_reports`)
 
 > **Removed on 2027-01-01:** the historical repair and the accrual cutover are no longer in the app (migration
-> `20270117000000_remove_historical_repair`). What this section says about running them is history only.
+> `20270123000000_remove_historical_repair`). What this section says about running them is history only.
 
 Additive and safe to run twice. One transaction. It creates the table that keeps repair scan reports, a check that each report has a 64-character hash and is a JSON object, and a trigger that refuses UPDATE, DELETE and TRUNCATE on that table (`REPAIR_REPORT_KEPT`). No existing table or row is touched, and the previous application version does not know the table.
 
@@ -292,7 +292,7 @@ After the merge: `_prisma_migrations` shows all three with `finished_at` set; `S
 ## 2k. Merging P9-02 (`20270114000000_repair_source_types`, `20270114010000_repair_batches`)
 
 > **Removed on 2027-01-01:** the historical repair and the accrual cutover are no longer in the app (migration
-> `20270117000000_remove_historical_repair`). What this section says about running them is history only.
+> `20270123000000_remove_historical_repair`). What this section says about running them is history only.
 
 - Both only add: two source types, three tables, one nullable column (`expense_budget_allocations.repairBatchId`), and guard functions replaced so that an approved batch can write (I-748). No existing row changes on deploy.
 - Nothing is repaired by deploying. To repair: Finance runs a scan and prepares a batch; High Rank approves it; take a Neon branch `pre-P9-02-<date>` (§4); Finance applies it, typing that branch name; read the checks shown on the batch.
@@ -333,7 +333,7 @@ reconciled afterwards (plan Part 6 §7). Once version 2 postings exist, fixing f
 ## 4. Freeze rules for the historical repair (P9)
 
 > **Removed on 2027-01-01:** the historical repair and the accrual cutover are no longer in the app (migration
-> `20270117000000_remove_historical_repair`). What this section says about running them is history only.
+> `20270123000000_remove_historical_repair`). What this section says about running them is history only.
 
 The repair (plan D-05, classes A, B, C) must run against data that is not moving underneath it.
 
@@ -350,7 +350,7 @@ The repair (plan D-05, classes A, B, C) must run against data that is not moving
 ## 5. Evidence to gather before the accrual cutover (P9-04 and OQ-02)
 
 > **Removed on 2027-01-01:** the historical repair and the accrual cutover are no longer in the app (migration
-> `20270117000000_remove_historical_repair`). What this section says about running them is history only.
+> `20270123000000_remove_historical_repair`). What this section says about running them is history only.
 
 Collected by Finance, not by the system: bank and mobile-wallet statements and a cash count dated at the cutover date,
 so opening balances can be attested rather than assumed.

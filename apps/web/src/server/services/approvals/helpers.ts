@@ -157,6 +157,7 @@ export interface ItemFields {
   decisionNotes?: string | null
   expiresAt?: Date | null
   href?: string
+  exitStudentId?: string
 }
 
 export function makeItem(source: ApprovalSource, f: ItemFields): AdapterItem {
@@ -182,6 +183,7 @@ export function makeItem(source: ApprovalSource, f: ItemFields): AdapterItem {
     decisionNotes: f.decisionNotes ?? null,
     expiresAt: f.expiresAt ? f.expiresAt.toISOString() : null,
     href: f.href ?? meta.href,
+    ...(f.exitStudentId ? { exitStudentId: f.exitStudentId } : {}),
   }
 }
 

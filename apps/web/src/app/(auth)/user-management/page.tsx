@@ -52,13 +52,15 @@ import { ModuleSurface } from '@/components/shared/ModuleSurface'
 import Link from 'next/link'
 import { AddUserTypeDialog, type NewUserType } from '@/components/shared/AddUserTypeDialog'
 import ConfirmDialog from '@/components/shared/ConfirmDialog'
+import { Modal } from '@/components/shared/Modal'
+import { EntityHistoryList } from '@/components/history/EntityHistoryList'
 import { StaffForm } from '@/components/hr/StaffForm'
 import { StudentForm } from '@/components/students/StudentForm'
 import { useUsers, useUpdateUserRole, useToggleUserDisabled, useSendPasswordReset } from '@/hooks/useAdmin'
 import { useSystemHealth } from '@/hooks/useReports'
 import { queryKeys } from '@/lib/api-client'
 import type { ApiFirebaseUser, ApiUserListResponse, ApiSystemHealth, ApiServiceHealth } from '@shared/types/api'
-import { UserPlus, Shield, Power, Key, Activity, Search, ArrowUpDown, Loader2 } from 'lucide-react'
+import { UserPlus, Shield, Power, Key, Activity, Search, ArrowUpDown, Loader2, History } from 'lucide-react'
 import { USER_ROLES, ROLE_LABELS } from '@shared/types/roles'
 import { StatusText } from '@/components/shared/StatusText'
 import { statusWord } from '@/lib/hills/statusWord'
@@ -125,6 +127,8 @@ function UserManagementContent() {
   // another admin notices and reverses it. Enabling a disabled account stays
   // unconfirmed (reversible, restorative) — only the disable direction is gated.
   const [pendingDisable, setPendingDisable] = useState<ApiFirebaseUser | null>(null)
+  // [HC-3.2] The account whose change history is open.
+  const [historyOf, setHistoryOf] = useState<ApiFirebaseUser | null>(null)
 
   const qc = useQueryClient()
   const { data: usersData } = useUsers()
@@ -272,6 +276,11 @@ function UserManagementContent() {
                 ? <Loader2 className="w-3.5 h-3.5 animate-spin" />
                 : <Key className="w-3.5 h-3.5" />}
             </button>
+            <button type="button" onClick={() => setHistoryOf(u)} title="History"
+              aria-label={`History of ${u.displayName ?? u.email}`}
+              className="p-1.5 hover:bg-page rounded-lg text-muted">
+              <History className="w-3.5 h-3.5" aria-hidden />
+            </button>
           </div>
         </td>
       </tr>
@@ -357,6 +366,14 @@ function UserManagementContent() {
             {resetPassword.isPending && resetPassword.variables === u.uid
               ? <Loader2 className="w-4 h-4 animate-spin" aria-hidden />
               : <Key className="w-4 h-4" aria-hidden />}
+          </button>
+          <button
+            type="button"
+            onClick={() => setHistoryOf(u)}
+            aria-label={`History of ${u.displayName ?? u.email}`}
+            className="touch-target shrink-0 border border-base rounded-lg text-muted active:bg-page"
+          >
+            <History className="w-4 h-4" aria-hidden />
           </button>
         </div>
       </li>
@@ -548,6 +565,12 @@ function UserManagementContent() {
       )}
       {addUserType === 'student' && (
         <StudentForm key="add-user-student-form" onClose={closeUserForm} />
+      )}
+
+      {historyOf && (
+        <Modal title={`History: ${historyOf.displayName ?? historyOf.email}`} onClose={() => setHistoryOf(null)} size="l">
+          <EntityHistoryList url={`/users/${historyOf.uid}/history`} />
+        </Modal>
       )}
 
       <ConfirmDialog

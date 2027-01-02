@@ -32,7 +32,7 @@ Derived from `ROLE_PERMISSIONS` in `packages/shared/types/permissions.ts` — th
 | report | 7/26 | 18/26 | 8/26 | 3/26 | 4/26 | 4/26 | 3/26 | 5/26 | 4/26 |
 | search | ● | ● | ● | ● | · | ● | ● | · | · |
 | settings | 6/18 | 9/18 | 4/18 | 3/18 | 3/18 | 3/18 | 3/18 | 6/18 | 2/18 |
-| student | ● | 12/14 | 2/14 | 2/14 | 8/14 | 4/14 | 2/14 | 3/14 | 2/14 |
+| student | ● | 13/15 | 2/15 | 2/15 | 8/15 | 5/15 | 2/15 | 3/15 | 2/15 |
 | timetable | 3/6 | 5/6 | 1/6 | 1/6 | 2/6 | 2/6 | 1/6 | 3/6 | 1/6 |
 | userMgmt | ● | · | · | · | · | · | · | · | · |
 
@@ -623,7 +623,7 @@ Derived from `ROLE_PERMISSIONS` in `packages/shared/types/permissions.ts` — th
 | Read own | ● | · | · | · | · | · | · | · | ● | `viewOwn` |
 | Read all | ● | ● | ◐ 2/6 | ◐ 2/6 | ◐ 4/6 | ◐ 3/6 | ◐ 2/6 | ◐ 3/6 | · | `view`, `viewAttendance`, `viewFeeStatus`, `viewLibraryStatus`, `viewRiskStatus`, `viewWelfare` |
 | Create | ● | ● | · | · | ● | · | · | · | · | `create` |
-| Update | ● | ● | · | · | ◐ 1/2 | · | · | · | · | `edit`, `editWelfare` |
+| Update | ● | ● | · | · | ◐ 1/3 | ◐ 1/3 | · | · | · | `edit`, `editWelfare`, `manageCases` |
 | Approve / release | ● | ● | · | · | · | · | · | · | · | `approvePendingAction` |
 | Delete / void | ● | ◐ 1/2 | · | · | ◐ 1/2 | · | · | · | · | `hardDelete`, `softDelete` |
 | Export | ● | ● | · | · | ● | ● | · | · | ● | `printProfile` |
@@ -637,6 +637,7 @@ Derived from `ROLE_PERMISSIONS` in `packages/shared/types/permissions.ts` — th
 | `student.edit` | Update | `admin`, `high_rank`, `lower_rank` |
 | `student.editWelfare` | Update | `admin`, `high_rank` |
 | `student.hardDelete` | Delete / void | `admin` |
+| `student.manageCases` | Update | `admin`, `high_rank`, `academic` |
 | `student.printProfile` | Export | `admin`, `high_rank`, `lower_rank`, `academic`, `student` |
 | `student.softDelete` | Delete / void | `admin`, `high_rank`, `lower_rank` |
 | `student.view` | Read all | `admin`, `high_rank`, `finance`, `library`, `lower_rank`, `academic`, `hr`, `exam_officer` |

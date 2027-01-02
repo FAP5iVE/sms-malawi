@@ -86,8 +86,8 @@ Each decision lists the options considered. Nothing here was taken from the audi
 - Semantics: a row covers `[startDate, endDate)` (half-open) so a same-day move has no overlap.
 - Enforced in SQL: one open row per student (partial unique), date CHECKs. Optional overlap exclusion only if Neon offers `btree_gist` (V-09). The plan does not depend on it.
 
-### D-02 No backfill — **strict from day one, plus an idempotent reconcile**
-Because the database holds no production data, reconstructing history (approximate dates, year-by-year rows) is dropped. The ledger is strict from the first record: a student with a class always has exactly one open row. A small admin action, `reconcile`, opens a row for any student that has a class but none (seed or test data). It is idempotent, reported by IC-03, and has a button on the Data checks page.
+### D-02 No backfill — **strict from day one**
+Because the database holds no production data, reconstructing history (approximate dates, year-by-year rows) is dropped. The ledger is strict from the first record: a student with a class always has exactly one open row. IC-03 reports a student who has a class and no row.
 
 ### D-03 Lifecycle — **transition matrix in the service, not the DB**
 Matrix, guards and who-may-do-it in Part 3 §3. Corrections (e.g. GRADUATED → ACTIVE) are restricted to the existing reviewer roles (admin, high_rank) with a mandatory reason. lower_rank always goes through `student.statusChange` pending approval (C-02). A DB trigger was rejected: the matrix will evolve, and the service already owns audit and side effects.
@@ -153,7 +153,7 @@ Commit compares each entry's current `classId`/`status` with the preview; any dr
 Partial unique index `(studentId) WHERE isPrimary` after a duplicate pre-flight. The emergency-contact rule stays in the service.
 
 ### D-19 Integrity report
-A read-only admin report with the IC-xx checks (Part 6 §4). It is the gate before and after every migration and after `reconcile`. It replaces the audit's "data-quality dashboard".
+A read-only admin report with the IC-xx checks (Part 6 §4). It is the gate before and after every migration. It replaces the audit's "data-quality dashboard".
 
 ### D-20 Compliance posture (Malawi Data Protection Act 2024)
 Facts from the Act's text (CDH copy): "child" = under 18 (s.2); controller needs the guardian's consent for a child's data (s.14(1)(b), s.17); storage limitation (s.12); sensitive data includes health status and religion with safeguards (s.2, s.16); breach notice within 72 hours (s.36); entities processing more than 10,000 data subjects must register (s.2, s.41). Owner answers (21 Dec): the school processes fewer than 10,000 data subjects, so the significant-controller registration threshold is not met (OQ-09). The public privacy notice (§5) states that core processing rests on the contract with the family and the school's legal obligations, with consent used only for optional uses such as photographs, so no registration-time consent field is needed (OQ-08). The notice's retention section (§10) names no periods, so this plan sets them (D-22). Plan consequences: sensitive-section reads (welfare, welfare cases) are audited; no hard deletes; retention is reported, not automated. This is not legal advice.
@@ -167,8 +167,8 @@ Privacy notice §10 says only "as long as necessary" and that academic records a
 | Data | Rule |
 |---|---|
 | Permanent academic record: identity, enrollment ledger, term and annual results, outcomes, transcript | Kept indefinitely (purpose: transcripts and verification for former students) |
-| Support needs, welfare entries, cases and case notes | While enrolled + **2 years** after exit or graduation, then free text is redacted; the fact that a case existed and its outcome category stay |
-| Guardian contact cards | While enrolled + **2 years** after exit, unless money is still owed |
+| Support needs, welfare entries, cases and case notes | While enrolled + **2 years** after exit or graduation, then free text is redacted; the fact that a case existed and its outcome type stay |
+| Guardian contact cards, and the parent portal's copies of the same details | While enrolled + **2 years** after exit or graduation, unless fees are still owing (library fines do not count). A parent with another child in school is kept |
 | Applications never admitted (denied, withdrawn) | **12 months** after the decision, then anonymised |
 | Login accounts of exited (ARCHIVED) students | Disabled at exit; deleted **2 years** after exit. Graduates' accounts stay while enabled |
 | Audit entries and finance records | Not changed by this plan; finance follows the school's accounting obligations |

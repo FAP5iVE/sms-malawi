@@ -51,12 +51,13 @@ import 'server-only'
 import { prisma } from '@/lib/prisma'
 import type { ExpenseCategory, ApplicationStatus } from '@prisma/client'
 import { subDays, subMonths, startOfDay, endOfDay, format, startOfWeek, endOfWeek, eachDayOfInterval, eachWeekOfInterval, eachMonthOfInterval, startOfMonth, endOfMonth } from 'date-fns'
-import { getAttendanceSummaryForTerm, getTermDateRange } from '@/server/services/attendanceService'
+import { getAttendanceSummaryForTerm, resolveTermDateRange } from '@/server/services/attendanceService'
 import { getPassingGrades, isPassingClassification, isDistinctionGrade, type ExamTypeKey } from '@/server/services/gradeService'
 import { findUniversity, institutionKey } from '@shared/constants/universities'
 import type { ApiPayrollBreakdownPoint } from '@shared/types/api'
 import { loadBudgetPosition } from '@/server/services/analytics/financeAnalytics'
 import { logger } from '@/lib/logger'
+import { publicationKey, publishedTermKeys } from '@/server/services/termPublication'
 import { loadTermWindow, loadYearWindow, registerTotals } from '@/server/services/registerReportingService'
 import { incomeStatement } from '@/server/services/ledgerStatementService'
 import { isFinanceV2 } from '@/server/services/settingsService'
@@ -295,6 +296,9 @@ export interface OwnAttendanceSummary {
   daysLate: number
   totalDays: number
   attendanceRate: number
+  /** First and last day counted, "YYYY-MM-DD" (HC-1.1). */
+  periodStart: string
+  periodEnd: string
 }
 
 export interface AssignmentCompletionRow {
@@ -1416,6 +1420,17 @@ export async function getAcademicMarksDistribution(
  * LATE counts toward attendance (the student was present), matching
  * getAttendanceSummaryForTerm()'s own PRESENT/ABSENT/LATE decomposition.
  */
+/** `academicYear|term` of the student's results whose term is published (SIS-1.9). */
+export async function getPublishedResultPeriods(studentId: string): Promise<Set<string>> {
+  const rows = await prisma.termResult.findMany({
+    where: { studentId }, select: { classId: true, academicYear: true, term: true },
+  })
+  const published = await publishedTermKeys(prisma, rows)
+  return new Set(rows
+    .filter((r) => published.has(publicationKey(r.classId, r.academicYear, r.term)))
+    .map((r) => `${r.academicYear}|${r.term}`))
+}
+
 export async function getStudentPerformanceTrend(
   studentId: string,
 ): Promise<StudentPerformancePoint[]> {
@@ -1870,7 +1885,7 @@ export async function getFinanceScholarshipSummary(
  * implementation at any layer before R14.
  *
  * Reads the real Attendance model R6 introduced, over the calendar date range
- * attendanceService.getTermDateRange() resolves the academicYear+term to —
+ * attendanceService.resolveTermDateRange() resolves the academicYear+term to —
  * the same resolver getAttendanceSummaryForTerm() uses, so a per-student and a
  * school-wide figure for the same term always cover the same days.
  *
@@ -1881,7 +1896,7 @@ export async function getSchoolAttendanceSummary(
   academicYear: string,
   term: number,
 ): Promise<AttendanceSummary> {
-  const { start, end } = getTermDateRange(academicYear, term)
+  const { start, end } = await resolveTermDateRange(academicYear, term)
 
   const [grouped, classes] = await Promise.all([
     prisma.attendance.groupBy({
@@ -1963,6 +1978,8 @@ export async function getOwnAttendanceSummary(
     daysLate: summary.daysLate,
     totalDays: summary.totalDays,
     attendanceRate: pct(summary.daysPresent + summary.daysLate, summary.totalDays),
+    periodStart: summary.periodStart,
+    periodEnd: summary.periodEnd,
   }
 }
 

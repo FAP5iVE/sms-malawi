@@ -25,6 +25,8 @@ import {
   type ApprovalItem,
 } from '@shared/constants/approvals'
 import { ACTION_BUTTON_CLASS } from './approvalDisplay'
+import { ExitRequestClearance } from './ExitRequestClearance'
+import { useExitClearances } from '@/hooks/useStudents'
 
 export interface DecisionTarget {
   items: ApprovalItem[]
@@ -59,6 +61,9 @@ export function ApprovalDecisionDialog({ target, busy, error, onClose, onConfirm
     (action === 'reject' || action === 'return') && items.some((i) => APPROVAL_SOURCE_META[i.source].reasonRequired)
   const showNotes = action !== 'cancel'
   const hasExpense = action === 'approve' && items.some((i) => i.source === 'expense')
+  const exits = action === 'approve' ? items.filter((i) => i.exitStudentId) : []
+  const clearances = useExitClearances(exits.flatMap((i) => i.exitStudentId ?? []))
+  const checking = clearances.some((q) => q.isLoading)
 
   const verb = single
     ? action === 'approve' ? single.approveLabel
@@ -75,7 +80,7 @@ export function ApprovalDecisionDialog({ target, busy, error, onClose, onConfirm
         ? 'The reviewer will no longer see this request. You can submit a new one later.'
         : null
 
-  const canConfirm = !busy && (!reasonRequired || notes.trim().length > 0)
+  const canConfirm = !busy && !checking && (!reasonRequired || notes.trim().length > 0)
   const confirmClass =
     action === 'approve' ? ACTION_BUTTON_CLASS.approve
     : action === 'reject' ? 'bg-btn-danger text-btn-danger-fg hover:bg-btn-danger-hover'
@@ -83,7 +88,7 @@ export function ApprovalDecisionDialog({ target, busy, error, onClose, onConfirm
 
   return (
     <Dialog open={target !== null} onOpenChange={(open) => { if (!open && !busy) onClose() }}>
-      <DialogContent className="sm:max-w-lg">
+      <DialogContent className="max-h-[90vh] overflow-y-auto sm:max-w-lg">
         <DialogHeader>
           <DialogTitle className="font-heading">{title}</DialogTitle>
           <DialogDescription>
@@ -93,6 +98,8 @@ export function ApprovalDecisionDialog({ target, busy, error, onClose, onConfirm
 
         <div className="space-y-4">
           {hint ? <p className="rounded-lg bg-page px-3 py-2 text-sm text-muted">{hint}</p> : null}
+
+          <ExitRequestClearance items={exits} clearances={clearances} named={items.length > 1} />
 
           {hasExpense ? (
             <label className="flex cursor-pointer items-start gap-2.5 text-sm text-body">

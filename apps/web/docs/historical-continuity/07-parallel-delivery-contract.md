@@ -78,9 +78,12 @@ Six new tables and three column groups; every one is justified by a loss verifie
 | `StudentResultsView.tsx` | the "Not published yet" state (SIS-1.9) | one mount line for `ResultVersionHistory` (new component) | `HC-SEAM:ui-versions` |
 | `AttendanceSheet` / attendance page | the 409 "roster changed, reload" message | the 422 `REASON_REQUIRED` branch that opens `AttendanceCorrectionDialog` (new component) and the "Edited" marker | `HC-SEAM:ui-att` |
 | `WelfareCard.tsx` | none (SIS-5 adds a separate Cases card; SIS-6.4 mounts WelfareCard in the Care tab) | "End this need" replaces delete; "Past needs" list | n/a (HC-owned) |
+| `studentService` welfare readers (`getWelfare`, `updateSupportNeed`, `getWelfareSummary`) | none | filter with `activeSupportNeedWhere` (C5); the marked line is its import | `HC-SEAM:support-need` |
 | `StudentIdentity.tsx` | none | one mount line for `IdentityEditHistory` (new component) | `HC-SEAM:ui-identity` |
+| `studentTimelineService` (INT-1) | the chapter map, sources, merge and paging (SIS-6.1) | one import line that brings `historyTimelineSources` into the source list | `HC-SEAM:timeline` |
 | `AcademicPolicySettings.tsx`, `ExamGradingSettings.tsx`, `ResultsReleaseWorkflow.tsx`, `ReportCardGenerator.tsx`, `userManagement`, `hr/[id]`, `assets` pages | none | all HC | n/a (HC-owned) |
 | `examService.releaseTermEndResults`, `unlockMarks`, `computeTermResults` | none (SIS-1.9 edits the *readers*, not these) | all HC | n/a (HC-owned) |
+| `reportCardService.saveComment` | none | after the audit entry, one call that writes a new sealed version when the result is already sealed (HC-2.1) | `HC-SEAM:comment-seal` |
 | `gradeService`, `userManagementService`, `hrService` HR-field paths, `assetService`, `pendingActionService` rejection/cancel audit | none | all HC | n/a (HC-owned) |
 | `students/[id]/page.tsx` | tabs restructure (SIS-6.5) | **none**. HC never edits this file | n/a |
 | Data checks page and integrity service | all (SIS-0.1) | **none** during parallel work; checks arrive in INT-3 | n/a |

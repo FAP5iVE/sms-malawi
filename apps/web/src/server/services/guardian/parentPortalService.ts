@@ -24,6 +24,7 @@ import {
 } from '@/server/lib/guardian/parentDto'
 import type { GuardianDb } from './db'
 import type { GuardianContext } from './guardianAccess'
+import { publicationKey, publishedTermKeys } from '@/server/services/termPublication'
 
 export interface ParentDeps {
   /** true = results may be shown for this term (the school's existing fee gate). */
@@ -44,29 +45,6 @@ const MAX_EXAM_MARKS = 600
 const MAX_ATTENDANCE_RECORDS = 400
 
 const termKey = (year: unknown, term: unknown) => `${String(year)}|${Number(term)}`
-
-/**
- * Which (class, year, term) combinations are fully released: at least one end-of-term exam
- * exists and EVERY one of them is RESULTS_RELEASED. Releasing happens for all classes of a
- * term together, so "all" matches how the school releases, and one exam being unlocked for
- * editing hides the term again until it is re-released. Anything we cannot tell is unreleased.
- */
-async function releasedTermKeys(db: GuardianDb, rows: readonly Record<string, unknown>[]): Promise<Set<string>> {
-  const classIds = [...new Set(rows.map((r) => r.classId).filter((c): c is string => typeof c === 'string'))]
-  if (classIds.length === 0) return new Set()
-  const exams = await db.exam.findMany({ where: { type: 'END_TERM', classId: { in: classIds } } })
-  const groups = new Map<string, { total: number; released: number }>()
-  for (const e of exams) {
-    const k = `${String(e.classId)}|${termKey(e.academicYear, e.term)}`
-    const g = groups.get(k) ?? { total: 0, released: 0 }
-    g.total += 1
-    if (e.status === 'RESULTS_RELEASED') g.released += 1
-    groups.set(k, g)
-  }
-  const out = new Set<string>()
-  for (const [k, g] of groups) if (g.total > 0 && g.released === g.total) out.add(k)
-  return out
-}
 
 async function gateOpen(deps: ParentDeps, studentId: string, term: number, academicYear: string): Promise<boolean> {
   try { return (await deps.isResultsGateOpen(studentId, term, academicYear)) === true }
@@ -99,13 +77,13 @@ export async function getChildResults(db: GuardianDb, ctx: GuardianContext, deps
     orderBy: [{ academicYear: 'desc' }, { term: 'desc' }],
     take: MAX_TERMS,
   })
-  const released = await releasedTermKeys(db, rows)
+  const released = await publishedTermKeys(db, rows)
   const examsByTerm = await releasedExamsByTerm(db, studentId)
 
   // A computed result counts only while its term is released; a term with only released exams
   // (e.g. a mid-term test) is listed on the strength of those exams alone.
   const resultByKey = new Map<string, Record<string, unknown>>()
-  for (const r of rows) if (released.has(`${String(r.classId)}|${termKey(r.academicYear, r.term)}`)) resultByKey.set(termKey(r.academicYear, r.term), r)
+  for (const r of rows) if (released.has(publicationKey(r.classId, r.academicYear, r.term))) resultByKey.set(termKey(r.academicYear, r.term), r)
   const keys = [...new Set([...resultByKey.keys(), ...examsByTerm.keys()])]
     .sort((x, y) => {                                      // newest year, then newest term
       const [yx, tx] = x.split('|'), [yy, ty] = y.split('|')
@@ -138,8 +116,8 @@ export async function getChildReportCard(
   const rows = await db.termResult.findMany({ where: { studentId, academicYear: input.academicYear, term: input.term }, take: 1 })
   const row = rows[0]
   if (!row) return null
-  const released = await releasedTermKeys(db, [row])
-  if (!released.has(`${String(row.classId)}|${termKey(row.academicYear, row.term)}`)) return null
+  const released = await publishedTermKeys(db, [row])
+  if (!released.has(publicationKey(row.classId, row.academicYear, row.term))) return null
   if (!(await gateOpen(deps, studentId, input.term, input.academicYear))) return null
   return deps.getReportCardData(studentId, input.term, input.academicYear)
 }

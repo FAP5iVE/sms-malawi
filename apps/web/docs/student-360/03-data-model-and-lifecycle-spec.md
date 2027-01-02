@@ -132,6 +132,7 @@ model StudentCase {
   dueDate      DateTime?
   closedAt     DateTime?
   closedByUid  String?
+  outcomeType  CaseOutcomeType?  // RESOLVED IMPROVED NO_CHANGE REFERRED STUDENT_LEFT
   outcome      String?
   riskSnapshot Json?               // level, score, factors when opened (never welfare)
   academicYear String
@@ -159,11 +160,11 @@ SQL: `CREATE UNIQUE INDEX student_cases_one_open_per_domain ON student_cases ("s
 
 `CREATE UNIQUE INDEX student_guardians_one_primary ON student_guardians ("studentId") WHERE "isPrimary";` after V-06. The service keeps the "at least one emergency contact" rule and the mirror into the legacy `Student.guardian*` columns.
 
-## 7. No backfill; reconcile (SIS-2.3)
+## 7. No backfill (SIS-2.3)
 
 The database holds no production data (owner, 21 Dec), so there is no history to reconstruct and the ledger is **strict from the first record**: `enrollmentService.changeClass` on a student with a class but no open row fails with an integrity error instead of guessing.
 
-`reconcile` exists only for seed/test rows created before go-live: for every ACTIVE/AWAITING student with a class and no open row it opens one (`startReason ADMISSION`, `startDate` = the student's `createdAt`). It is idempotent, admin-only, listed by IC-03, and exposed as a "Fix missing placements" button on the Data checks page. Exit criterion: IC-03, IC-04 and IC-05 report zero.
+IC-03, IC-04 and IC-05 on the Data checks page report any break in this rule, and should report zero.
 
 ## 8. Invariants for other phases
 

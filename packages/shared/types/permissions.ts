@@ -94,6 +94,7 @@ export type Permission =
   // reach the student list (including library and HR) saw it. Distinct
   // from viewFeeStatus since risk is broader than just money owed.
   | 'student.viewRiskStatus'         // See computed risk level on student record
+  | 'student.manageCases'            // Open, update and add notes to a student case (SIS-5)
   // Welfare data (orphan status, vulnerability, special/learning-support needs).
   // Deliberately its own permission: this is sensitive information about
   // children, so it is NOT folded into viewRiskStatus and is NEVER an input to
@@ -530,6 +531,7 @@ export const ROLE_PERMISSIONS: Readonly<Record<UserRole, ReadonlySet<Permission>
    'student.viewLibraryStatus',      // See library borrowing status on student record
    'student.viewAttendance',         // See attendance records for any student
    'student.viewRiskStatus',         // See computed risk level on student record
+   'student.manageCases',
     'student.viewWelfare',
     'student.editWelfare',
 
@@ -702,6 +704,7 @@ export const ROLE_PERMISSIONS: Readonly<Record<UserRole, ReadonlySet<Permission>
     'student.viewLibraryStatus',
     'student.viewAttendance',
     'student.viewRiskStatus',
+    'student.manageCases',
     'student.viewWelfare',
     'student.editWelfare',
 
@@ -1300,6 +1303,7 @@ export const ROLE_PERMISSIONS: Readonly<Record<UserRole, ReadonlySet<Permission>
     'student.view',
     'student.viewAttendance',
     'student.viewRiskStatus',
+    'student.manageCases',
     'student.printProfile',
 
     // Classes — teaching-specific operations

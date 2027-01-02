@@ -57,6 +57,7 @@ import { prisma }            from '@/lib/prisma'
 import { logger }            from '@/lib/logger'
 import { assessStudents, invalidateRiskOverview } from '@/server/services/riskService'
 import * as algolia          from '@/server/services/algoliaService'
+import * as studentCaseService from '@/server/services/studentCaseService'
 
 /** Students assessed per batch — riskService runs ~7 queries per batch, not per student. */
 const BATCH_SIZE = 200
@@ -86,6 +87,8 @@ export async function runRiskAssessmentJob(
     const batch = students.slice(i, i + BATCH_SIZE)
     try {
       const assessed = await assessStudents(batch.map((s) => s.id), { academicYear, term: academicTerm })
+      // SIS-5.4: read only, never welfare. It labels the log line and changes nothing in the assessment.
+      const openCases = await studentCaseService.openCaseLabels(batch.map((s) => s.id))
       await Promise.allSettled(
         batch.map(async (s) => {
           const a = assessed.get(s.id)
@@ -93,6 +96,7 @@ export async function runRiskAssessmentJob(
           logger.info({
             event: 'risk-job.student-assessed',
             studentId: s.id, riskLevel: a.riskLevel, riskScore: a.riskScore, domains: a.domains,
+            openCaseDomains: (openCases.get(s.id) ?? []).map((c) => c.domain),
           })
           // Algolia is a derived-data cache here, not a system of record (see
           // header): fire-and-forget, a failed push only leaves one student's

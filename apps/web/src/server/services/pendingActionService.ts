@@ -1,3 +1,10 @@
+/**
+ * apps/web/src/server/services/pendingActionService.ts
+ *
+ * [CHANGE TYPE]: TARGETED EDIT (Historical Continuity HC-1.6): rejecting or cancelling a request saves the
+ *   decision and its audit entry together, and never over a decision made in the meantime.
+ */
+
 import 'server-only'
 
 import { prisma }                  from '@/lib/prisma'
@@ -339,6 +346,25 @@ export async function approve(
 // ─────────────────────────────────────────────────────────
 
 /**
+ * [HC-1.6] For reject and cancel. The decision and its audit entry commit together, and only while the request
+ * is still pending, so a decision made by someone else in the meantime is never overwritten.
+ */
+async function decideIfPending(
+  id:    string,
+  data:  Prisma.PendingActionUpdateManyMutationInput,
+  entry: Parameters<typeof auditService.log>[0],
+) {
+  return prisma.$transaction(async (tx) => {
+    const { count } = await tx.pendingAction.updateMany({ where: { id, status: 'PENDING' }, data })
+    if (count === 0) {
+      throw Object.assign(new Error('This request was already decided by someone else.'), { status: 409 })
+    }
+    await auditService.log(entry, tx)
+    return tx.pendingAction.findUniqueOrThrow({ where: { id } })
+  })
+}
+
+/**
  * Reject a pending action.
  * Sets status to REJECTED and records reviewer details and notes.
  * A rejection reason (notes) is strongly recommended for auditability.
@@ -371,31 +397,29 @@ export async function reject(
     )
   }
 
-  const now     = new Date()
-  const updated = await prisma.pendingAction.update({
-    where: { id: input.id },
-    data: {
+  const updated = await decideIfPending(
+    input.id,
+    {
       status:        'REJECTED',
       reviewedByUid: input.reviewedByUid,
-      reviewedAt:    now,
+      reviewedAt:    new Date(),
       reviewNotes:   input.notes ?? null,
     },
-  })
-
-  await auditService.log({
-    action:     'student.pending_action_rejected',
-    entityType: existing.entityType,
-    entityId:   existing.entityId,
-    actorUid:   input.reviewedByUid,
-    actorRole:  input.reviewedByRole,
-    metadata: {
-      context: {
-        pendingActionId: input.id,
-        pendingAction:   existing.action,
-        reviewNotes:     input.notes,
+    {
+      action:     'student.pending_action_rejected',
+      entityType: existing.entityType,
+      entityId:   existing.entityId,
+      actorUid:   input.reviewedByUid,
+      actorRole:  input.reviewedByRole,
+      metadata: {
+        context: {
+          pendingActionId: input.id,
+          pendingAction:   existing.action,
+          reviewNotes:     input.notes,
+        },
       },
     },
-  })
+  )
 
   logger.info(
     { pendingActionId: input.id, rejectedBy: input.reviewedByUid },
@@ -445,23 +469,22 @@ export async function cancel(
     )
   }
 
-  const updated = await prisma.pendingAction.update({
-    where: { id },
-    data: {
+  const updated = await decideIfPending(
+    id,
+    {
       status:        'CANCELLED',
       reviewedByUid: cancelledByUid,
       reviewedAt:    new Date(),
     },
-  })
-
-  auditService.logAsync({
-    action:     'student.pending_action_rejected',
-    entityType: existing.entityType,
-    entityId:   existing.entityId,
-    actorUid:   cancelledByUid,
-    actorRole:  cancelledByRole,
-    metadata: { context: { pendingActionId: id, cancelledBy: cancelledByUid } },
-  })
+    {
+      action:     'student.pending_action_rejected',
+      entityType: existing.entityType,
+      entityId:   existing.entityId,
+      actorUid:   cancelledByUid,
+      actorRole:  cancelledByRole,
+      metadata: { context: { pendingActionId: id, cancelledBy: cancelledByUid } },
+    },
+  )
 
   return toRow(updated)
 }

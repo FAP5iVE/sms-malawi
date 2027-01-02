@@ -45,7 +45,8 @@ import type { Resolver } from 'react-hook-form'
 import { zodResolver } from '@hookform/resolvers/zod'
 import { CreateClassSchema } from '@shared/schemas/student'
 import type { CreateClassInput } from '@shared/schemas/student'
-import { useClasses, useCreateClass, useUpdateClass, useArchiveClass } from '@/hooks/useClasses'
+import { useClasses, useCreateClass, useUpdateClass, useArchiveClass, useRestoreClass } from '@/hooks/useClasses'
+import { ApiError } from '@/lib/api-client'
 import { usePermissions } from '@/hooks/usePermissions'
 import { RoleGuard } from '@/components/shared/RoleGuard'
 import { ModuleSurface } from '@/components/shared/ModuleSurface'
@@ -88,12 +89,15 @@ function ClassesContent() {
   // Restoring an already-archived class is left unconfirmed (non-destructive,
   // fully reversible) — only the archive direction is gated.
   const [pendingArchiveClass, setPendingArchiveClass] = useState<{ id: string; name: string } | null>(null)
+  /** Why the server refused to archive the class in the open confirmation (SIS-1.3). */
+  const [archiveBlocked, setArchiveBlocked] = useState<string | null>(null)
   const [showAddForm, setShowAddForm] = useState(false)
   const [editingClass, setEditingClass] = useState<{ id: string; name: string; form: number; stream?: string; teacherId?: string; room?: string; academicYear: string } | null>(null)
   const [actionError, setActionError] = useState<string | null>(null)
 
   const { data: classes, isLoading } = useClasses(undefined, true)
   const archive = useArchiveClass()
+  const restore = useRestoreClass()
   const { can } = usePermissions()
 
   // [UNIVERSAL PERIOD FILTER] The year this list shows is the app-wide
@@ -122,11 +126,20 @@ function ClassesContent() {
     [yearClasses, myClass]
   )
 
-  function handleArchive(id: string, onSettled?: () => void) {
+  function handleArchive(id: string, onSuccess?: () => void) {
     setActionError(null)
+    setArchiveBlocked(null)
     archive.mutate(id, {
-      onError: (err) => setActionError(err instanceof Error ? err.message : 'Failed to archive class.'),
-      onSettled,
+      onError: (err) => {
+        const message = err instanceof Error ? err.message : 'Failed to archive class.'
+        // 409 keeps the confirmation open and says how many students are in the way.
+        if (err instanceof ApiError && err.status === 409 && pendingArchiveClass) setArchiveBlocked(message)
+        else {
+          setActionError(message)
+          setPendingArchiveClass(null)
+        }
+      },
+      onSuccess,
     })
   }
 
@@ -254,14 +267,14 @@ function ClassesContent() {
                                   type="button"
                                   onClick={() =>
                                     cls.status === 'ARCHIVED'
-                                      ? handleArchive(cls.id)
+                                      ? restore.mutate(cls.id)
                                       : setPendingArchiveClass({ id: cls.id, name: cls.name })
                                   }
-                                  disabled={archive.isPending}
+                                  disabled={archive.isPending || restore.isPending}
                                   className="min-h-[36px] min-w-[36px] flex items-center justify-center rounded-lg text-muted hover:bg-surface hover:text-tone-coral transition-colors disabled:opacity-50"
                                   aria-label={cls.status === 'ARCHIVED' ? `Restore ${cls.name}` : `Archive ${cls.name}`}
                                 >
-                                  {archive.isPending && archive.variables === cls.id
+                                  {(archive.isPending && archive.variables === cls.id) || (restore.isPending && restore.variables === cls.id)
                                     ? <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden />
                                     : cls.status === 'ARCHIVED' ? <ArchiveRestore className="w-3.5 h-3.5" /> : <Archive className="w-3.5 h-3.5" />}
                                 </button>
@@ -309,7 +322,7 @@ function ClassesContent() {
       <ConfirmDialog
         open={pendingArchiveClass !== null}
         title={`Archive ${pendingArchiveClass?.name ?? 'this class'}?`}
-        description="This will affect every enrolled student's roster, timetable and attendance history for this class. Records are kept, and an administrator can restore them."
+        description={archiveBlocked ?? "Its timetable and attendance history are kept, and an administrator can restore the class. A class with students still placed in it cannot be archived."}
         confirmLabel="Archive class"
         confirmingLabel="Archiving…"
         confirming={archive.isPending}
@@ -318,7 +331,10 @@ function ClassesContent() {
           // Dialog stays open with a spinner until the server answers.
           if (pendingArchiveClass) handleArchive(pendingArchiveClass.id, () => setPendingArchiveClass(null))
         }}
-        onCancel={() => setPendingArchiveClass(null)}
+        onCancel={() => {
+          setPendingArchiveClass(null)
+          setArchiveBlocked(null)
+        }}
       />
       </ModuleSurface>
     </div>

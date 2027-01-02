@@ -24,6 +24,8 @@ import {
 import {
   ACTION_BUTTON_CLASS, StatusBadge, formatDateTime, formatMwk, humanize, statusDetail,
 } from './approvalDisplay'
+import { ExitRequestClearance } from './ExitRequestClearance'
+import { useExitClearances } from '@/hooks/useStudents'
 
 interface Props {
   item: ApprovalItem | null
@@ -33,10 +35,37 @@ interface Props {
 
 const BTN = 'inline-flex min-h-[44px] items-center justify-center gap-1.5 rounded-xl px-3.5 py-2 text-sm font-semibold transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-teal/40'
 
-export function ApprovalDetailDialog({ item, onClose, onAction }: Props) {
+/** The files sent with a request. Its own component: only an item that has files needs the file opener. */
+function AttachedFiles({ files }: { files: Array<{ label: string; path: string }> }) {
   const openFile = useOpenFile()
+  return (
+    <section aria-label="Files">
+      <h4 className="mb-2 font-heading text-sm font-semibold text-body">Files</h4>
+      <ul className="divide-y divide-base">
+        {files.map((file) => (
+          <li key={file.path} className="flex items-center justify-between gap-3 py-2">
+            <span className="min-w-0 break-words text-sm text-body">{file.label}</span>
+            <button
+              type="button"
+              className={`${BTN} border border-base`}
+              disabled={openFile.isPending}
+              onClick={() => openFile.mutate(file.path)}
+              aria-label={`Open ${file.label}`}
+            >
+              Open
+            </button>
+          </li>
+        ))}
+      </ul>
+    </section>
+  )
+}
+
+export function ApprovalDetailDialog({ item, onClose, onAction }: Props) {
   const meta = item ? APPROVAL_SOURCE_META[item.source] : null
   const caps = item?.capabilities
+  const exits = item?.exitStudentId && caps?.canApprove ? [item] : []
+  const clearances = useExitClearances(exits.flatMap((i) => i.exitStudentId ?? []))
 
   return (
     <Dialog open={item !== null} onOpenChange={(open) => { if (!open) onClose() }}>
@@ -69,27 +98,9 @@ export function ApprovalDetailDialog({ item, onClose, onAction }: Props) {
               </dl>
             ) : null}
 
-            {item.attachments && item.attachments.length > 0 ? (
-              <section aria-label="Files">
-                <h4 className="mb-2 font-heading text-sm font-semibold text-body">Files</h4>
-                <ul className="divide-y divide-base">
-                  {item.attachments.map((file) => (
-                    <li key={file.path} className="flex items-center justify-between gap-3 py-2">
-                      <span className="min-w-0 break-words text-sm text-body">{file.label}</span>
-                      <button
-                        type="button"
-                        className={`${BTN} border border-base`}
-                        disabled={openFile.isPending}
-                        onClick={() => openFile.mutate(file.path)}
-                        aria-label={`Open ${file.label}`}
-                      >
-                        Open
-                      </button>
-                    </li>
-                  ))}
-                </ul>
-              </section>
-            ) : null}
+            {item.attachments && item.attachments.length > 0 ? <AttachedFiles files={item.attachments} /> : null}
+
+            <ExitRequestClearance items={exits} clearances={clearances} />
 
             <section aria-label="Timeline">
               <h4 className="mb-2 font-heading text-sm font-semibold text-body">Timeline</h4>

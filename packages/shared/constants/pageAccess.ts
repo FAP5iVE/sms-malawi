@@ -79,6 +79,8 @@ export const PAGE_ACCESS: Record<string, readonly UserRole[]> = {
   // tracked on their own pages (/placements, /library) — see
   // approvalHubService.requesterLandingUrl().
   '/approvals': ALL_STAFF,
+  // [Student 360 SIS-5.3] Readers of risk or of welfare cases. Which cases each sees is decided per case by the server.
+  '/cases': ['admin', 'high_rank', 'academic', 'hr', 'exam_officer'],
   '/user-management': ['admin'],
   '/settings': ALL_ROLES,
   // R18 — University Placement Module. [OVERHAUL] The old two-page split
@@ -94,6 +96,10 @@ export const PAGE_ACCESS: Record<string, readonly UserRole[]> = {
   // error/outage data can incidentally reference internal identifiers or
   // stack traces not appropriate for broad staff visibility.
   '/monitoring': ['admin', 'high_rank'],
+  // [Student 360 SIS-0.1] Data checks: admin only, matching GET /students/integrity-report.
+  '/monitoring/data-checks': ['admin'],
+  // [Student 360 SIS-7.1] Retention review: admin only, matching GET /students/retention-report.
+  '/monitoring/retention': ['admin'],
   // Guardian portal: the parent role reaches ONLY this tree (plus /login and the
   // change-password page). No staff or student role has any business here.
   '/parent': ['parent'],

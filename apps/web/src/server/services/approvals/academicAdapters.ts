@@ -227,8 +227,8 @@ export const examResultsAdapter: ApprovalAdapter = {
 
   // "Send back" rewinds the exam to MARKS_PENDING so the teacher can correct
   // and re-finalise — the existing unlock action, with the reason kept in the
-  // hub's audit entry.
-  async return(id, actor) {
-    await examService.unlockMarks(id, { uid: actor.uid, role: actor.role })
+  // hub's audit entry and (HC-2.1) on the unlock entry, where versions read it.
+  async return(id, actor, input) {
+    await examService.unlockMarks(id, { uid: actor.uid, role: actor.role }, { reason: input.notes })
   },
 }

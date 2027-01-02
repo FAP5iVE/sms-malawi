@@ -30,7 +30,8 @@
 import { useState } from 'react'
 import { useRouter } from 'next/navigation'
 import type { ApiApplication } from '@shared/types/api'
-import { ApplicationStatusSchema } from '@shared/schemas/student'
+import { ApplicationStatusSchema, type DuplicateResolution } from '@shared/schemas/student'
+import { toast } from 'sonner'
 import {
   useApplications,
   useUpdateApplicationStatus,
@@ -102,16 +103,20 @@ function ApplicationsContent() {
   // The application being admitted; set by the Admit button, cleared when the dialog closes.
   const [admitting, setAdmitting] = useState<ApiApplication | null>(null)
 
-  function handleConvert(id: string, classId: string | undefined, admissionType: AdmissionTypeValue) {
+  function handleConvert(id: string, classId: string | undefined, admissionType: AdmissionTypeValue, resolution?: DuplicateResolution) {
     setActionError(null)
     // Universal credential flow: admitting an applicant provisions their login
     // from the email on their application — a generated password is emailed and
     // must be reset on first sign-in. If the applicant has no email on file the
     // backend returns a clear 400, surfaced below.
     convert(
-      { id, classId, admissionType, createLoginAccount: true },
+      { id, classId, admissionType, createLoginAccount: true, ...(resolution ? { resolution } : {}) },
       {
-        onSuccess: () => setAdmitting(null),
+        onSuccess: (result) => {
+          setAdmitting(null)
+          // The old record is kept as it was: nothing on this application is copied over it.
+          if (result.reactivated) toast.info('Record reactivated. Check their health, support, guardian and contact details.')
+        },
         onError: (err) => setActionError(err instanceof Error ? err.message : 'Failed to admit applicant as student.'),
       }
     )
@@ -295,7 +300,7 @@ function ApplicationsContent() {
           busy={converting}
           error={actionError}
           onClose={() => { if (!converting) setAdmitting(null) }}
-          onConfirm={(classId, admissionType) => handleConvert(admitting.id, classId, admissionType)}
+          onConfirm={(classId, admissionType, resolution) => handleConvert(admitting.id, classId, admissionType, resolution)}
         />
       )}
       </ModuleSurface>

@@ -73,6 +73,10 @@ type Mode = 'checking' | 'first-login' | 'change'
 
 const MIN_LENGTH = 8
 
+// [HC-3.2] Once the password is saved, a failure in the step after it must not read as "not changed", or the
+// person goes on typing the old one.
+const SAVED_BUT_UNFINISHED = 'Your new password is saved, but the last step did not finish.'
+
 function PasswordField({
   id,
   label,
@@ -188,10 +192,12 @@ export default function ChangePasswordPage() {
     if (problem) return setError(problem)
     setError(null)
     setLoading(true)
+    let saved = false
     try {
       const user = auth?.currentUser
       if (!user) throw new Error('Not authenticated')
       await updatePassword(user, password)
+      saved = true
       // Clear the requiresPasswordChange claim server-side, this is the
       // step the previous flow was missing. Must happen before the
       // force-refresh below, or the refreshed token would still carry the
@@ -210,9 +216,11 @@ export default function ChangePasswordPage() {
     } catch (err: unknown) {
       const code = (err as { code?: string }).code ?? ''
       setError(
-        code === 'auth/weak-password'
-          ? 'Please choose a stronger password.'
-          : 'Failed to update password. Please try again.',
+        saved
+          ? `${SAVED_BUT_UNFINISHED} Press the button again.`
+          : code === 'auth/weak-password'
+            ? 'Please choose a stronger password.'
+            : 'Failed to update password. Please try again.',
       )
     } finally {
       setLoading(false)
@@ -233,6 +241,7 @@ export default function ChangePasswordPage() {
 
     const wasSignedIn = signedInEmail !== null
     let signedInHere = false
+    let saved = false
     try {
       let user = auth.currentUser
       if (user && signedInEmail) {
@@ -245,6 +254,7 @@ export default function ChangePasswordPage() {
       }
 
       await updatePassword(user, password)
+      saved = true
 
       // An account that still carried the first-login flag (someone who
       // chose this page over the login redirect) must have it cleared, or
@@ -267,7 +277,9 @@ export default function ChangePasswordPage() {
       })
     } catch (err: unknown) {
       const code = (err as { code?: string }).code ?? ''
-      if (
+      if (saved) {
+        setError(`${SAVED_BUT_UNFINISHED} Sign in with your new password.`)
+      } else if (
         code === 'auth/invalid-credential' ||
         code === 'auth/wrong-password' ||
         code === 'auth/user-not-found'

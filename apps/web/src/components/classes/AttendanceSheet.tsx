@@ -36,16 +36,23 @@
  *   The sheet now also renders failures INLINE instead of letting them
  *   escape: a 403 shows a clear "restricted" panel, anything else a retry
  *   button, and the page around it keeps working.
- * [DEPENDS ON]: apps/web/src/hooks/useAttendance.ts
+ * [HC-1.2] Changing a mark on a past day asks for a reason, and a changed mark is
+ *   marked "Edited" with its history. Both live in components/history
+ *   (useRegisterHistory); this file only calls them (HC-SEAM:ui-att).
+ * [DEPENDS ON]: apps/web/src/hooks/useAttendance.ts,
+ *   apps/web/src/components/history/useRegisterHistory.tsx
  */
 'use client'
 
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
+import { useQueryClient } from '@tanstack/react-query'
 import { useClassAttendance, useMarkAttendance } from '@/hooks/useAttendance'
 import { CheckCircle2, XCircle, Clock3, AlertTriangle, ChevronLeft, ChevronRight, CalendarDays, Users, Lock, RefreshCw } from 'lucide-react'
 import { format, addDays, subDays, isToday as isTodayFn } from 'date-fns'
 import type { ApiAttendanceRecord } from '@shared/types/api'
-import { ApiError } from '@/lib/api-client'
+import { ApiError, queryKeys } from '@/lib/api-client'
+import { Button } from '@/components/ui/button'
+import { useRegisterHistory } from '@/components/history/useRegisterHistory' // HC-SEAM:ui-att
 
 // Stable fallback for "no data yet". MUST be a module-level constant, never an
 // inline `= []` default: a fresh array each render defeats the reference
@@ -74,6 +81,16 @@ interface AttendanceSheetProps {
 type Status = 'PRESENT' | 'ABSENT' | 'LATE'
 type AttendanceRecord = Record<string, Status>
 
+/** The register as the server has it. */
+function savedMarks(students: Student[], fetched: ApiAttendanceRecord[]): AttendanceRecord {
+  const marks: AttendanceRecord = {}
+  for (const student of students) {
+    const existing = fetched.find((r) => r.studentId === student.id)
+    if (existing) marks[student.id] = existing.status
+  }
+  return marks
+}
+
 const STATUS_CONFIG: Record<Status, { icon: typeof CheckCircle2; label: string; short: string }> = {
   PRESENT: { icon: CheckCircle2, label: 'Present', short: 'P' },
   ABSENT:  { icon: XCircle,      label: 'Absent',  short: 'A' },
@@ -95,6 +112,12 @@ const BADGE_CLS: Record<Status, string> = {
   LATE:    'text-status-warning',
 }
 
+/** The student ids a refused register names. */
+function offendersIn(err: ApiError): string[] {
+  const named = (err.details as { offenders?: unknown } | undefined)?.offenders
+  return Array.isArray(named) ? named.filter((id): id is string => typeof id === 'string') : []
+}
+
 export function AttendanceSheet({ classId, students, readOnly = false, classTeacherName }: AttendanceSheetProps) {
   // [FINDING-08] Component now owns its own date navigation instead of a
   // fixed prop nobody ever varied — starts on today, moves freely to any
@@ -106,10 +129,22 @@ export function AttendanceSheet({ classId, students, readOnly = false, classTeac
 
   const { data, isLoading, isError, error, refetch, isFetching } = useClassAttendance(classId, dateStr)
   const fetched = data ?? NO_RECORDS
-  const { mutate: markAttendance, isPending: saving } = useMarkAttendance()
+  // mutateAsync: every save must report its own outcome. Callbacks passed to
+  // mutate() fire only for the latest call, which would lose refused marks.
+  const { mutateAsync: markAttendance, isPending: saving } = useMarkAttendance()
 
   const [record, setRecord] = useState<AttendanceRecord>({})
   const [saveError, setSaveError] = useState<string | null>(null)
+  // SIS-1.5: marks the server refused because the class list had changed, kept
+  // per date until they are saved again after the list has been reloaded.
+  // SIS-2.9: `refused` holds the students the server named for each date.
+  const [unsaved, setUnsaved] = useState<{
+    byDate: Record<string, AttendanceRecord>
+    refused: Record<string, string[]>
+    reloaded: boolean
+  } | null>(null)
+  const [reloading, setReloading] = useState(false)
+  const queryClient = useQueryClient()
 
   // Re-seed local state whenever the server data actually changes (date
   // change, initial load, or a save's invalidation refetch) — React's own
@@ -123,29 +158,119 @@ export function AttendanceSheet({ classId, students, readOnly = false, classTeac
     setPrevFetched(fetched)
     setPrevStudents(students)
     setPrevDateStr(dateStr)
-    const seeded: AttendanceRecord = {}
+    const seeded = savedMarks(students, fetched)
     for (const student of students) {
-      const existing = fetched.find((r) => r.studentId === student.id)
-      if (existing) seeded[student.id] = existing.status
+      const kept = unsaved?.byDate[dateStr]?.[student.id]
+      if (kept) seeded[student.id] = kept
     }
     setRecord(seeded)
     setSaveError(null)
   }
 
+  const shownDate = useRef(dateStr)
+  useEffect(() => { shownDate.current = dateStr }, [dateStr])
+
+  /** Takes saved marks out of the held set; the rest stay until they are saved too. */
+  function release(date: string, marks: AttendanceRecord) {
+    setUnsaved((held) => {
+      const waiting = held?.byDate[date]
+      if (!held || !waiting) return held
+      const left = Object.fromEntries(Object.entries(waiting).filter(([id]) => !(id in marks)))
+      const byDate = { ...held.byDate, [date]: left }
+      if (Object.keys(left).length === 0) delete byDate[date]
+      return Object.keys(byDate).length === 0 ? null : { ...held, byDate }
+    })
+  }
+
+  /** Holds marks the server refused because the class list had changed. */
+  function hold(date: string, marks: AttendanceRecord, named: string[]) {
+    setUnsaved((held) => ({
+      byDate: { ...held?.byDate, [date]: { ...held?.byDate[date], ...marks } },
+      refused: { ...held?.refused, [date]: named },
+      reloaded: false,
+    }))
+  }
+
+  // The one path to the server, for a tap and for an answered reason question. A class-list
+  // refusal is held here (SIS-1.5); anything else goes back to the caller.
+  async function send(request: Parameters<typeof markAttendance>[0]) {
+    const marks: AttendanceRecord = Object.fromEntries(request.entries.map((e) => [e.studentId, e.status]))
+    try {
+      await markAttendance(request)
+    } catch (err: unknown) {
+      if (!(err instanceof ApiError && err.status === 409)) throw err
+      hold(request.date, marks, offendersIn(err))
+      return
+    }
+    release(request.date, marks)
+  }
+
+  const history = useRegisterHistory({ // HC-SEAM:ui-att
+    classId, date: dateStr, students, hasMarks: fetched.length > 0, save: send,
+    // Keeping the old marks also gives up any held marks of that day.
+    onDiscard: (date) => { release(date, unsaved?.byDate[date] ?? {}); setRecord(savedMarks(students, fetched)); void refetch() },
+  })
+
+  /** Saves some marks for a date; `previous` is what the screen showed before them. */
+  function save(marks: AttendanceRecord, previous: AttendanceRecord, date: string = dateStr) {
+    const entries = Object.entries(marks).map(([studentId, status]) => ({ studentId, status }))
+    // history.record() resolves when saved, or when it has to ask for a reason first.
+    history.record(entries, date).catch(() => {
+      setSaveError('Failed to save attendance. Please try again.')
+      if (shownDate.current !== date) return
+      // Put back only what this save changed; other saves stand on their own.
+      setRecord((current) => {
+        const next = { ...current }
+        for (const id of Object.keys(marks)) {
+          const before = previous[id]
+          if (before) next[id] = before
+          else delete next[id]
+        }
+        return next
+      })
+    })
+  }
+
+  async function reloadClassList() {
+    setReloading(true)
+    try {
+      await queryClient.invalidateQueries({ queryKey: queryKeys.classes.detail(classId) })
+      setUnsaved((held) => (held ? { ...held, reloaded: true } : held))
+    } finally {
+      setReloading(false)
+    }
+  }
+
+  /** The date whose held marks the message is about: the one on screen first. */
+  const heldDate = unsaved?.byDate[dateStr] ? dateStr : Object.keys(unsaved?.byDate ?? {})[0]
+  /** Its held marks for students who are still in the class. */
+  const unsavedStillHere: AttendanceRecord = {}
+  /** Listed today, but the server says they were not in the class on that date. */
+  const notThen: Student[] = []
+  for (const student of students) {
+    const status = heldDate ? unsaved?.byDate[heldDate]?.[student.id] : undefined
+    if (!status) continue
+    if (heldDate && unsaved?.refused[heldDate]?.includes(student.id)) notThen.push(student)
+    else unsavedStillHere[student.id] = status
+  }
+  const unsavedCount = Object.keys(unsavedStillHere).length
+  const notThenNote = notThen.length === 0 || !heldDate ? '' :
+    `${notThen.map((s) => `${s.firstName} ${s.lastName}`).join(', ')} ${notThen.length === 1 ? 'was' : 'were'} not in this class on ${format(new Date(`${heldDate}T00:00:00`), 'd MMMM')}, so no mark is saved for them.`
+
+  /** Gives up on the held marks of one date and takes them off the screen. */
+  function dismiss(date: string) {
+    const marks = unsaved?.byDate[date] ?? {}
+    release(date, marks)
+    if (date !== dateStr) return
+    setRecord((current) => Object.fromEntries(Object.entries(current).filter(([id]) => !(id in marks))))
+  }
+  const heldDay = heldDate && heldDate !== dateStr ? ` for ${format(new Date(`${heldDate}T00:00:00`), 'd MMMM')}` : ''
+
   function setStatus(studentId: string, status: Status) {
     if (readOnly) return
     setSaveError(null)
-    const previousRecord = record
     setRecord({ ...record, [studentId]: status })
-    markAttendance(
-      { classId, date: dateStr, entries: [{ studentId, status }] },
-      {
-        onError: () => {
-          setRecord(previousRecord)
-          setSaveError('Failed to save attendance. Please try again.')
-        },
-      },
-    )
+    save({ [studentId]: status }, record)
   }
 
   // [FINDING-09] Bulk mark-all-present — a real, expected feature for a
@@ -154,19 +279,10 @@ export function AttendanceSheet({ classId, students, readOnly = false, classTeac
   function markAllPresent() {
     if (readOnly || students.length === 0) return
     setSaveError(null)
-    const previousRecord = record
-    const next: AttendanceRecord = { ...record }
-    for (const s of students) next[s.id] = 'PRESENT'
-    setRecord(next)
-    markAttendance(
-      { classId, date: dateStr, entries: students.map((s) => ({ studentId: s.id, status: 'PRESENT' as const })) },
-      {
-        onError: () => {
-          setRecord(previousRecord)
-          setSaveError('Failed to save attendance. Please try again.')
-        },
-      },
-    )
+    const marks: AttendanceRecord = {}
+    for (const s of students) marks[s.id] = 'PRESENT'
+    setRecord({ ...record, ...marks })
+    save(marks, record)
   }
 
   const markedCount = Object.keys(record).length
@@ -248,6 +364,35 @@ export function AttendanceSheet({ classId, students, readOnly = false, classTeac
         </div>
       )}
 
+      {unsaved && (
+        <div className="mt-3 px-4 py-2 rounded-xl bg-brand-amber/10 flex items-center justify-between gap-3 flex-wrap" role="alert">
+          <p className="text-xs text-body flex items-center gap-2">
+            <AlertTriangle className="w-3.5 h-3.5 text-tone-amber shrink-0" aria-hidden />
+            {!unsaved.reloaded
+              ? 'The class list changed. Reload to continue.'
+              : unsavedCount > 0
+                ? `${unsavedCount} ${unsavedCount === 1 ? 'mark' : 'marks'}${heldDay} ${unsavedCount === 1 ? 'is' : 'are'} not saved yet.`
+                : notThenNote || 'The students you marked are no longer in this class.'}
+          </p>
+          {unsaved.reloaded && unsavedCount > 0 && notThenNote && <p className="text-xs text-body basis-full">{notThenNote}</p>}
+          {!unsaved.reloaded ? (
+            <Button variant="outline" size="sm" className="min-h-11" loading={reloading} onClick={() => void reloadClassList()}>
+              Reload class list
+            </Button>
+          ) : unsavedCount > 0 ? (
+            <Button variant="outline" size="sm" className="min-h-11" loading={saving} onClick={() => save(unsavedStillHere, record, heldDate)}>
+              Save marks
+            </Button>
+          ) : (
+            <Button variant="outline" size="sm" className="min-h-11" onClick={() => heldDate && dismiss(heldDate)}>
+              Dismiss message
+            </Button>
+          )}
+        </div>
+      )}
+      {history.notice}
+      {history.dialog}
+
       {/* ── Bulk action ──────────────────────────────────────────────── */}
       {!readOnly && students.length > 0 && (
         <div className="py-2.5 border-b border-base">
@@ -276,49 +421,52 @@ export function AttendanceSheet({ classId, students, readOnly = false, classTeac
           {students.map((student) => {
             const status = record[student.id]
             return (
-              <div
-                key={student.id}
-                className="flex items-center justify-between gap-3 px-2 -mx-2 py-3 rounded-lg hover:bg-page transition-colors flex-wrap sm:flex-nowrap"
-              >
-                <p className="text-sm font-medium text-body min-w-0 flex-1">
-                  {student.firstName} {student.lastName}
-                </p>
+              <div key={student.id}>
+                <div
+                  className="flex items-center justify-between gap-3 px-2 -mx-2 py-3 rounded-lg hover:bg-page transition-colors flex-wrap sm:flex-nowrap"
+                >
+                  <p className="text-sm font-medium text-body min-w-0 flex-1">
+                    {student.firstName} {student.lastName}
+                    {history.marker(student.id)}
+                  </p>
 
-                {readOnly ? (
-                  status ? (
-                    <span className={`inline-flex items-center gap-1.5 text-xs font-semibold shrink-0 ${BADGE_CLS[status]}`}>
-                      {STATUS_CONFIG[status].label}
-                    </span>
+                  {readOnly ? (
+                    status ? (
+                      <span className={`inline-flex items-center gap-1.5 text-xs font-semibold shrink-0 ${BADGE_CLS[status]}`}>
+                        {STATUS_CONFIG[status].label}
+                      </span>
+                    ) : (
+                      <span className="text-xs text-muted shrink-0">Not marked</span>
+                    )
                   ) : (
-                    <span className="text-xs text-muted shrink-0">Not marked</span>
-                  )
-                ) : (
-                  // [FINDING-07] Segmented, always-visible controls — each
-                  // status is its own button, tap the one you want
-                  // directly. Replaces the old single cycling button that
-                  // required repeated taps to reach a specific status.
-                  <div className="flex items-center gap-1.5 shrink-0" role="group" aria-label={`Attendance for ${student.firstName} ${student.lastName}`}>
-                    {(Object.keys(STATUS_CONFIG) as Status[]).map((s) => {
-                      const { icon: Icon, label, short } = STATUS_CONFIG[s]
-                      const active = status === s
-                      return (
-                        <button
-                          key={s}
-                          type="button"
-                          onClick={() => setStatus(student.id, s)}
-                          aria-pressed={active}
-                          aria-label={`Mark ${student.firstName} ${student.lastName} as ${label}`}
-                          className={`min-h-11 min-w-11 px-2.5 rounded-lg border flex items-center justify-center gap-1 text-xs font-semibold transition-colors
-                            ${active ? ACTIVE_CLS[s] : 'bg-page border-base text-muted hover:border-brand-teal/40 hover:text-body'}`}
-                        >
-                          <Icon className="w-3.5 h-3.5" aria-hidden />
-                          <span className="hidden sm:inline">{label}</span>
-                          <span className="sm:hidden">{short}</span>
-                        </button>
-                      )
-                    })}
-                  </div>
-                )}
+                    // [FINDING-07] Segmented, always-visible controls — each
+                    // status is its own button, tap the one you want
+                    // directly. Replaces the old single cycling button that
+                    // required repeated taps to reach a specific status.
+                    <div className="flex items-center gap-1.5 shrink-0" role="group" aria-label={`Attendance for ${student.firstName} ${student.lastName}`}>
+                      {(Object.keys(STATUS_CONFIG) as Status[]).map((s) => {
+                        const { icon: Icon, label, short } = STATUS_CONFIG[s]
+                        const active = status === s
+                        return (
+                          <button
+                            key={s}
+                            type="button"
+                            onClick={() => setStatus(student.id, s)}
+                            aria-pressed={active}
+                            aria-label={`Mark ${student.firstName} ${student.lastName} as ${label}`}
+                            className={`min-h-11 min-w-11 px-2.5 rounded-lg border flex items-center justify-center gap-1 text-xs font-semibold transition-colors
+                              ${active ? ACTIVE_CLS[s] : 'bg-page border-base text-muted hover:border-brand-teal/40 hover:text-body'}`}
+                          >
+                            <Icon className="w-3.5 h-3.5" aria-hidden />
+                            <span className="hidden sm:inline">{label}</span>
+                            <span className="sm:hidden">{short}</span>
+                          </button>
+                        )
+                      })}
+                    </div>
+                  )}
+                </div>
+                {history.panel(student.id)}
               </div>
             )
           })}

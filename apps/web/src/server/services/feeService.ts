@@ -62,6 +62,7 @@
 //     per ACTIVE student with what they owe across every term and year, how
 //     long the oldest unpaid invoice has been overdue, and whether they are
 //     already billed for the term on screen. Read-only; nothing here writes.
+import { STUDENT_STATUS_LABELS } from '@shared/schemas/student'
 import { prisma } from '@/lib/prisma'
 import type { Prisma } from '@prisma/client'
 import { logger } from '@/lib/logger'
@@ -319,6 +320,18 @@ export async function generateInvoice(
    */
   options?: { deferSearchIndex?: boolean }
 ) {
+  // SIS-1.4: only a student who is still with the school can be invoiced.
+  const student = await prisma.student.findUnique({ where: { id: data.studentId }, select: { status: true } })
+  if (!student) throw Object.assign(new Error('Student not found.'), { status: 404 })
+  if (student.status !== 'ACTIVE' && student.status !== 'AWAITING_MANEB_RESULTS') {
+    throw Object.assign(
+      new Error(
+        `This student is recorded as ${STUDENT_STATUS_LABELS[student.status].toLowerCase()}, so a new invoice cannot be raised.`,
+      ),
+      { status: 409 },
+    )
+  }
+
   // [P3-01] With finance.v2.receivables ON the invoice posts to the ledger as a receivable (invoiceAccrualService).
   if (await settingsService.isFinanceV2('receivables')) {
     // [P3-04] Open credit pays the new invoice inside the same transaction, as a claim on each credit (X-18).

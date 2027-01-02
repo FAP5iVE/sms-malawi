@@ -31,9 +31,13 @@ import 'server-only'
 
 import { prisma }        from '@/lib/prisma'
 import * as auditService from '@/server/services/auditService'
+import { notInClassOn } from '@/server/services/enrollmentService'
 import { ACADEMIC_TERMS, parseAcademicYear } from '@shared/constants/malawi'
 import type { AttendanceEntryInput } from '@shared/schemas/student'
 import type { UserRole } from '@shared/types/roles'
+import { findTermRange } from '@/server/services/history/academicTerms' // HC-SEAM:att-range
+import { recordMarks } from '@/server/services/history/attendanceCorrections' // HC-SEAM:att-upsert
+import type { CorrectionReason } from '@shared/schemas/history'
 
 /** Truncates a YYYY-MM-DD string to a midnight-UTC Date — attendance is
  *  day-granularity, matching the Attendance.date column's convention. */
@@ -43,45 +47,39 @@ function toDateOnly(dateStr: string): Date {
 
 // ─────────────────────────────────────────────────────────
 //  MARK ATTENDANCE
-//  One or many students, one class, one day. Each entry is upserted
-//  independently — re-marking the same student/class/day updates the
-//  existing row (matching the old Firestore setDoc({merge: true}) UX)
-//  rather than erroring on the unique constraint.
+//  One or many students, one class, one day. Re-marking the same
+//  student/class/day updates the existing row (matching the old Firestore
+//  setDoc({merge: true}) UX) rather than erroring on the unique constraint.
+//  The rows are written by history/attendanceCorrections.ts, which keeps
+//  each changed mark and asks for a reason on a past day (HC-1.2).
 // ─────────────────────────────────────────────────────────
+
+/** The register holds students who were not in the class on that date. Nothing was written. */
+export class RosterChangedError extends Error {
+  readonly status = 409
+  constructor(readonly offenders: string[]) {
+    super('The class list changed. Reload to continue.')
+    this.name = 'RosterChangedError'
+  }
+}
 
 export async function markAttendance(
   classId:   string,
   date:      string,
   entries:   AttendanceEntryInput[],
   markedBy:  string,
-  actorRole: UserRole
+  actorRole: UserRole,
+  reason?:   CorrectionReason
 ): Promise<void> {
   const day = toDateOnly(date)
 
-  await prisma.$transaction(
-    entries.map((entry) =>
-      prisma.attendance.upsert({
-        where: {
-          studentId_classId_date: {
-            studentId: entry.studentId,
-            classId,
-            date: day,
-          },
-        },
-        create: {
-          studentId: entry.studentId,
-          classId,
-          date:      day,
-          status:    entry.status,
-          markedBy,
-        },
-        update: {
-          status:   entry.status,
-          markedBy,
-        },
-      })
-    )
-  )
+  // SIS-1.5 / SIS-2.9: refuse the whole register, before anything is written,
+  // when any submitted student was not in this class on the date being marked.
+  const submitted = [...new Set(entries.map((e) => e.studentId))]
+  const offenders = await notInClassOn(classId, day, submitted)
+  if (offenders.length > 0) throw new RosterChangedError(offenders)
+
+  await recordMarks(classId, date, entries, markedBy, reason) // HC-SEAM:att-upsert
 
   await auditService.log({
     action:     'attendance.marked',
@@ -135,6 +133,17 @@ export interface TermAttendanceSummary {
   daysAbsent:  number
   daysLate:    number
   totalDays:   number
+  /** First and last day counted, "YYYY-MM-DD". */
+  periodStart: string
+  periodEnd:   string
+}
+
+/** The days that make up a term: the dates the school entered for that year (HC-1.1), else the default dates.
+ *  Every attendance count goes through here, so two screens never count different days for the same term.
+ *  getTermDateRange() supplies the defaults and rejects a year or term that does not exist. */
+export async function resolveTermDateRange(academicYear: string, term: number): Promise<{ start: Date; end: Date }> {
+  const defaults = getTermDateRange(academicYear, term)
+  return (await findTermRange(academicYear, term)) ?? defaults // HC-SEAM:att-range
 }
 
 /** Resolves an academicYear ("2025/2026") + term (1|2|3) to a real
@@ -186,27 +195,99 @@ export function getTermDateRange(academicYear: string, term: number): { start: D
   }
 }
 
-export async function getAttendanceSummaryForTerm(
-  studentId:    string,
-  academicYear: string,
-  term:         number,
-): Promise<TermAttendanceSummary> {
-  const { start, end } = getTermDateRange(academicYear, term)
+/** SIS-1.6: a day counts once. A class change on the day leaves one row per class; the strongest evidence of
+ *  attending wins (present, then late, then absent). */
+function collapseByDay<S extends 'PRESENT' | 'ABSENT' | 'LATE'>(rows: ReadonlyArray<{ date: Date; status: S }>): Map<number, S> {
+  const rank = { PRESENT: 3, LATE: 2, ABSENT: 1 } as const
+  const byDay = new Map<number, S>()
+  for (const row of rows) {
+    const day = row.date.getTime()
+    const seen = byDay.get(day)
+    if (!seen || rank[row.status] > rank[seen]) byDay.set(day, row.status)
+  }
+  return byDay
+}
 
-  const grouped = await prisma.attendance.groupBy({
-    by:     ['status'],
-    where:  { studentId, date: { gte: start, lte: end } },
-    _count: { _all: true },
-  })
-
-  const daysPresent = grouped.find((g) => g.status === 'PRESENT')?._count._all ?? 0
-  const daysAbsent  = grouped.find((g) => g.status === 'ABSENT')?._count._all  ?? 0
-  const daysLate    = grouped.find((g) => g.status === 'LATE')?._count._all    ?? 0
-
+function countDays(statuses: ReadonlyArray<'PRESENT' | 'ABSENT' | 'LATE'>, start: Date, end: Date): TermAttendanceSummary {
+  const daysPresent = statuses.filter((s) => s === 'PRESENT').length
+  const daysAbsent  = statuses.filter((s) => s === 'ABSENT').length
+  const daysLate    = statuses.filter((s) => s === 'LATE').length
   return {
     daysPresent,
     daysAbsent,
     daysLate,
     totalDays: daysPresent + daysAbsent + daysLate,
+    periodStart: start.toISOString().slice(0, 10),
+    periodEnd: end.toISOString().slice(0, 10),
   }
+}
+
+export async function getAttendanceSummaryForTerm(
+  studentId:    string,
+  academicYear: string,
+  term:         number,
+): Promise<TermAttendanceSummary> {
+  const { start, end } = await resolveTermDateRange(academicYear, term)
+
+  const rows = await prisma.attendance.findMany({
+    where:  { studentId, date: { gte: start, lte: end } },
+    select: { date: true, status: true },
+  })
+  return countDays([...collapseByDay(rows).values()], start, end)
+}
+
+export interface AbsenceRun {
+  /** First and last marked day of the run, "YYYY-MM-DD". */
+  from: string
+  to: string
+  days: number
+}
+
+export interface AttendanceHistory {
+  /** Oldest first; only terms with at least one marked day. */
+  terms: Array<TermAttendanceSummary & { academicYear: string; term: number }>
+  /** Runs of at least `minRun` marked school days absent. */
+  absenceRuns: AbsenceRun[]
+}
+
+/** Every term the student has attendance in, counted by the same rules as one term (SIS-6). */
+export async function getAttendanceHistory(studentId: string, minRun: number): Promise<AttendanceHistory> {
+  const rows = await prisma.attendance.findMany({
+    where:   { studentId },
+    select:  { date: true, status: true },
+    orderBy: { date: 'asc' },
+  })
+  const days = [...collapseByDay(rows)].sort(([a], [b]) => a - b)
+
+  // A date can belong to the school year that began the September before it, or to the one that begins that year.
+  const startYears = [...new Set(days.flatMap(([day]) => {
+    const year = new Date(day).getUTCFullYear()
+    return [year - 1, year]
+  }))].sort((a, b) => a - b)
+
+  const terms: AttendanceHistory['terms'] = []
+  for (const startYear of startYears) {
+    const academicYear = `${startYear}/${startYear + 1}`
+    for (const term of [1, 2, 3]) {
+      const { start, end } = await resolveTermDateRange(academicYear, term)
+      const inTerm = days.filter(([day]) => day >= start.getTime() && day <= end.getTime())
+      if (inTerm.length === 0) continue
+      terms.push({ academicYear, term, ...countDays(inTerm.map(([, status]) => status), start, end) })
+    }
+  }
+
+  const absenceRuns: AbsenceRun[] = []
+  const iso = (day: number) => new Date(day).toISOString().slice(0, 10)
+  let run: number[] = []
+  const close = () => {
+    if (run.length >= minRun) absenceRuns.push({ from: iso(run[0]!), to: iso(run[run.length - 1]!), days: run.length })
+    run = []
+  }
+  for (const [day, status] of days) {
+    if (status === 'ABSENT') run.push(day)
+    else close()
+  }
+  close()
+
+  return { terms, absenceRuns }
 }

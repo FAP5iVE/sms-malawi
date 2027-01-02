@@ -14,6 +14,7 @@ const mocks = vi.hoisted(() => ({
   getUser: vi.fn(),
   setMany: vi.fn(),
   set: vi.fn(),
+  saveExamPolicy: vi.fn(),
   cookies: vi.fn(),
 }))
 
@@ -22,6 +23,11 @@ vi.mock('firebase-admin', () => ({
 }))
 vi.mock('@/lib/verifyAuth', () => ({ getAdminApp: () => ({}) }))
 vi.mock('@/server/services/settingsService', () => ({ setMany: mocks.setMany, set: mocks.set }))
+// [HC-1.3] The exam form saves through the policy history instead of setMany.
+// The mock takes the uid out of the actor, so the shared "records the VERIFIED caller uid" check reads it as for setMany.
+vi.mock('@/server/services/history/policyRevisions', () => ({
+  saveExamPolicy: (updates: unknown, options: { actor: { uid: string } }) => mocks.saveExamPolicy(updates, options.actor.uid),
+}))
 // If anyone reintroduces cookie-derived identity, these tests catch it.
 vi.mock('next/headers', () => ({ cookies: mocks.cookies }))
 
@@ -88,7 +94,7 @@ const ACTIONS: ActionCase[] = [
     valid: VALID.academic, invalid: {}, run: (t, i) => actions.updateAcademicSettings(t as string, i as never) },
   { name: 'updateSchoolIdentity', permission: 'settings.manageAcademicPolicy', mutation: mocks.setMany,
     valid: VALID.school, invalid: {}, run: (t, i) => actions.updateSchoolIdentity(t as string, i as never) },
-  { name: 'updateExamSettings', permission: 'settings.manageExamConfig', mutation: mocks.setMany,
+  { name: 'updateExamSettings', permission: 'settings.manageExamConfig', mutation: mocks.saveExamPolicy,
     valid: VALID.exam, invalid: {}, run: (t, i) => actions.updateExamSettings(t as string, i as never) },
   { name: 'updateFinanceSettings', permission: 'settings.manageFinanceConfig', mutation: mocks.setMany,
     valid: VALID.finance, invalid: {}, run: (t, i) => actions.updateFinanceSettings(t as string, i as never) },
@@ -122,6 +128,7 @@ function firebaseError(code: string) {
 function expectNoMutation() {
   expect(mocks.setMany).not.toHaveBeenCalled()
   expect(mocks.set).not.toHaveBeenCalled()
+  expect(mocks.saveExamPolicy).not.toHaveBeenCalled()
 }
 
 beforeEach(() => {

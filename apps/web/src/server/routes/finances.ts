@@ -123,6 +123,8 @@ import * as scholarshipsV2 from '@/server/services/scholarshipService' // [P3-08
 import * as sponsors from '@/server/services/sponsorService' // [P3-08]
 import * as sponsorRefunds from '@/server/services/sponsorRefundService' // [P3-F3]
 import { generateStatement } from '@/server/services/studentStatementService' // [P3-F4]
+import { generateStatementAsAt } from '@/server/services/history/statementAsAt' // [HC-4.1]
+import { StatementAsAtSchema } from '@shared/schemas/history'
 import { ensureReceiptV2 } from '@/server/services/receiptV2Service' // [P3-10]
 import { generateRefundVoucher } from '@/server/services/refundVoucherService'
 import * as algolia from '@/server/services/algoliaService'
@@ -884,6 +886,7 @@ financesRouter.get('/credits/:studentId/refunds', verifyAuth, requireFinancePerm
 
 // [P3-F4] A printable statement of account for one term (I-165). A student gets their own; finance staff pick the student.
 // Same access as the balance it prints (balance.view). Read only; nothing is stored.
+// [HC-4.1] ?asAt=YYYY-MM-DD prints it as it stood at the end of that day.
 financesRouter.get('/statements/:studentId', verifyAuth, requireFinancePermission('balance.view'), async (req, res) => {
   try {
     await requireReceivablesV2('The statement of account')
@@ -896,7 +899,12 @@ financesRouter.get('/statements/:studentId', verifyAuth, requireFinancePermissio
     }
     const termRaw = Number(req.query.term)
     if (!Number.isInteger(termRaw) || termRaw < 1 || termRaw > 3) return res.status(400).json({ error: 'Choose term 1, 2 or 3.' })
-    const { pdf, filename } = await generateStatement(studentId, await yearFrom(req.query.academicYear), termRaw)
+    const asAt = req.query.asAt === undefined ? null : StatementAsAtSchema.safeParse(req.query.asAt)
+    if (asAt && !asAt.success) return res.status(400).json({ error: asAt.error.issues[0]!.message })
+    const year = await yearFrom(req.query.academicYear)
+    const { pdf, filename } = asAt
+      ? await generateStatementAsAt(studentId, year, termRaw, asAt.data)
+      : await generateStatement(studentId, year, termRaw)
     res.setHeader('Content-Type', 'application/pdf')
     res.setHeader('Content-Disposition', `inline; filename="${filename}"`)
     return res.send(pdf)

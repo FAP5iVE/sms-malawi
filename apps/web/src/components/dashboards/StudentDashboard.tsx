@@ -57,6 +57,7 @@ import type { ChartDataPoint } from '@/components/shared/chart'
 import type { QuickAction } from '@/components/shared/QuickActions'
 import { StudentResultsView } from '@/components/exams/StudentResultsView'
 import { StudentIdentityLine } from '@/components/students/StudentIdentity'
+import { formatCountedRange } from '@/lib/reportFormat'
 import { useStudentMe } from '@/hooks/useStudents'
 import { useStudentPerformanceTrend, useOwnAttendance } from '@/hooks/useAnalytics'
 import { useMyOverview, useMyAttention } from '@/hooks/reporting/useStudentReporting'
@@ -156,7 +157,7 @@ export function StudentDashboard() {
       {/* Fee-gated exam results notice — R15: shown only when the student's
           real balance (R9's feeBalance from /students/me) is outstanding,
           instead of unconditionally for every student. */}
-      {me !== undefined && me.feeBalance > 0 && (
+      {me !== undefined && (me.feeBalance ?? 0) > 0 && (
         <div className="bg-brand-amber/10 rounded-xl p-4 flex items-start gap-3">
           <AlertCircle className="w-5 h-5 text-tone-amber shrink-0 mt-0.5" aria-hidden />
           <div>
@@ -164,7 +165,7 @@ export function StudentDashboard() {
               Exam results are linked to your fee balance
             </p>
             <p className="text-xs text-muted mt-1">
-              You have an outstanding balance of {formatMWK(me.feeBalance)}. Your results will be
+              You have an outstanding balance of {formatMWK(me.feeBalance ?? 0)}. Your results will be
               visible once all outstanding fees for the term are cleared. Visit the Finances page
               to view your balance.
             </p>
@@ -192,7 +193,7 @@ export function StudentDashboard() {
         </TrendCard>
         <TrendCard
           title="My attendance"
-          sub={term ? `Term ${term} · ${academicYear}` : 'This term'}
+          sub={[term ? `Term ${term} · ${academicYear}` : 'This term', formatCountedRange(attendance?.periodStart, attendance?.periodEnd)].filter(Boolean).join(' · ')}
           isLoading={attendanceLoadingAll}
           isError={attendanceError}
           onRetry={() => void refetchAttendance()}

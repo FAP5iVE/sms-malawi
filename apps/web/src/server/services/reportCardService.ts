@@ -109,7 +109,7 @@
 import 'server-only'
 import { prisma }            from '@/lib/prisma'
 import { logger }            from '@/lib/logger'
-import { uploadFile, getSignedViewUrl, FILE_PREFIX } from '@/lib/storage'
+import { getSignedViewUrl } from '@/lib/storage'
 import * as settingsService  from '@/server/services/settingsService'
 import * as auditService     from '@/server/services/auditService'
 import { getRasterSchoolLogo } from '@/server/services/schoolLogoService'
@@ -121,6 +121,10 @@ import {
 import type { jsPDF } from 'jspdf'
 import { loadSignatureImage } from '@/server/services/signatureService'
 import * as attendanceService from '@/server/services/attendanceService'
+import { sealCommentEdit } from '@/server/services/history/resultSealing' // HC-SEAM:comment-seal
+import { showsValidationStamp } from '@shared/utils/reportCard'
+import { classSatIn, manebSitting, publishedReportCard } from '@/server/services/history/reportCardFromRevision' // HC-SEAM:reportcard
+import { issueReportCard } from '@/server/services/history/documentService' // HC-SEAM:doc-serve
 import {
   FORM_NUMBERS, MSCE_AGGREGATE_BEST, MSCE_AGGREGATE_SUBJECT_COUNT, MSCE_AGGREGATE_WORST,
   getGradingTrack, getManebExamType, parseAcademicYear,
@@ -171,7 +175,7 @@ async function loadScaleRows(key: ExamTypeKey): Promise<ReportGradeScaleRow[]> {
  * for a graduating card (final form, Term 3) or if the setting is malformed —
  * the card then simply omits the line rather than printing a guess.
  */
-async function resolveNextTermStart(term: 1 | 2 | 3, academicYear: string, classForm: number): Promise<string | undefined> {
+export async function resolveNextTermStart(term: 1 | 2 | 3, academicYear: string, classForm: number): Promise<string | undefined> {
   if (term === 3 && classForm >= Math.max(...FORM_NUMBERS)) return undefined
   try {
     const td = await settingsService.getTermDates()
@@ -270,20 +274,7 @@ export async function getReportCardData(
     resolveHeadTeacher(),
   ])
 
-  const classForm = student.class?.form ?? 1
-
-  // Attendance — real Attendance model (R6), via the shared term-summary
-  // helper. Fetched regardless of exam type — attendance during a MANEB
-  // sitting term is still meaningful context on the card.
-  const [{ daysPresent, daysAbsent, totalDays: totalSchoolDays }, classTeacherSig, nextTermDate] =
-    await Promise.all([
-      attendanceService.getAttendanceSummaryForTerm(studentId, academicYear, term),
-      // The class teacher's real name + job title (Class.teacherId -> staff directory).
-      resolveStaffSignatory(student.class?.teacherId),
-      resolveNextTermStart(term, academicYear, classForm),
-    ])
-
-  const baseFields = {
+  const school = {
     schoolName:    identity.schoolName,
     schoolMotto:   identity.schoolSlogan || undefined,
     schoolAddress: identity.schoolAddress,
@@ -292,21 +283,51 @@ export async function getReportCardData(
     schoolLogoUrl: logo.dataUri,
     schoolPlace:   stampPlace(identity.schoolAddress),
     timezone:      identity.timezone,
-    student: {
-      registrationNo: student.registrationNo,
-      firstName:      student.firstName,
-      lastName:       student.lastName,
-      sex:            student.sex as string,
-      dateOfBirth:    student.dateOfBirth?.toISOString(),
-      className:      student.class?.name ?? '—',
-    },
-    classForm,
     academicYear,
     term,
+    issueDate:     new Date().toISOString(),
+  }
+  const learner = {
+    registrationNo: student.registrationNo,
+    firstName:      student.firstName,
+    lastName:       student.lastName,
+    sex:            student.sex as string,
+    dateOfBirth:    student.dateOfBirth?.toISOString(),
+  }
+
+  // [HC-2.4] A published term prints from its sealed version, not from today's records.
+  const published = await publishedReportCard(studentId, term, academicYear) // HC-SEAM:reportcard
+  if (published) {
+    const { className, classTeacherUid, headTeacherUid, card } = published
+    const signatures = await pdfSignatures(opts.forPdf, classTeacherUid, headTeacherUid)
+    return { ...school, student: { ...learner, className }, ...card, ...signatures }
+  }
+
+  // [HC-2.4] A MANEB term has no term result, so the class is the one the candidate sat it in.
+  // [INT-5] Any other unpublished term: the class held then, not the class held today.
+  const klass = (await manebSitting(studentId, academicYear, term))
+    ?? (await classSatIn(studentId, academicYear, term)) // HC-SEAM:reportcard
+    ?? student.class
+  const classForm = klass?.form ?? 1
+
+  // Attendance — real Attendance model (R6), via the shared term-summary
+  // helper. Fetched regardless of exam type — attendance during a MANEB
+  // sitting term is still meaningful context on the card.
+  const [{ daysPresent, daysAbsent, totalDays: totalSchoolDays }, classTeacherSig, nextTermDate] =
+    await Promise.all([
+      attendanceService.getAttendanceSummaryForTerm(studentId, academicYear, term),
+      // The class teacher's real name + job title (Class.teacherId -> staff directory).
+      resolveStaffSignatory(klass?.teacherId),
+      resolveNextTermStart(term, academicYear, classForm),
+    ])
+
+  const baseFields = {
+    ...school,
+    student: { ...learner, className: klass?.name ?? '—' },
+    classForm,
     daysPresent,
     daysAbsent,
     totalSchoolDays,
-    issueDate:     new Date().toISOString(),
     ...(nextTermDate ? { nextTermDate } : {}),
     classTeacher:      classTeacherSig?.name ?? '—',
     ...(classTeacherSig ? { classTeacherTitle: classTeacherSig.title } : {}),
@@ -360,8 +381,8 @@ export async function getReportCardData(
         orderBy: { createdAt: 'asc' },
       })
     : []
-  const classTeacherEntry = comments.find((c) => c.authorUid === student.class?.teacherId)
-  const headTeacherEntry  = comments.find((c) => c.authorUid !== student.class?.teacherId)
+  const classTeacherEntry = comments.find((c) => c.authorUid === klass?.teacherId)
+  const headTeacherEntry  = comments.find((c) => c.authorUid !== klass?.teacherId)
 
   // The head teacher who signs is the directory's Head Teacher; only if the
   // directory has none do we fall back to whoever wrote the head's comment.
@@ -438,7 +459,7 @@ export async function getReportCardData(
       ? (annualResult.promoted ? 'PASS_AND_PROCEED' : 'REPEAT')
       : null
 
-  const nextForm = student.class ? student.class.form + 1 : null
+  const nextForm = klass ? klass.form + 1 : null
   const nextClass = nextForm && nextForm <= Math.max(...FORM_NUMBERS) ? `Form ${nextForm}` : undefined
 
   // classPosition/classTotal are written by computeTermResults() alongside
@@ -451,6 +472,8 @@ export async function getReportCardData(
   return {
     ...baseFields,
     ...(await pdfSignatures(opts.forPdf, classTeacherSig?.uid, headSig?.uid)),
+    // Figures that have been calculated but not released yet can still change.
+    ...(termResult ? { provisional: true } : {}),
     subjects,
     gradingTrack,
     gradingScale,
@@ -664,7 +687,8 @@ export function generateReportCardPDF(data: PdfReportCardData): Buffer {
   setFace(doc, 'headingBold', 12, C.ink)
   tracked(doc, (maneb ? `MANEB ${maneb.examType} EXAMINATION RESULT` : 'STUDENT REPORT CARD'), PAGE_W / 2, y + 3.6, 0.7, 'center')
   setFace(doc, 'body', 8.2, C.muted)
-  put(doc, `Academic Year ${data.academicYear} · Term ${data.term}`, PAGE_W / 2, y + 8.2, 'center')
+  const provisional = data.provisional ? ' · Provisional, results not yet released' : ''
+  put(doc, `Academic Year ${data.academicYear} · Term ${data.term}${provisional}`, PAGE_W / 2, y + 8.2, 'center')
   y += 12.2
 
   // ── 2. Student card ────────────────────────────────────────────────────────
@@ -924,11 +948,13 @@ export function generateReportCardPDF(data: PdfReportCardData): Buffer {
     x: M_X + cardW + 4, y, w: cardW, h: SIGN_H, title: maneb ? 'Head teacher' : "Head teacher's comment",
     comment: maneb ? null : data.headTeacherComment, name: data.headTeacher, role: data.headTeacherTitle, stampSide: true, signature: data.headTeacherSignature,
   })
-  drawStamp(doc, {
-    cx: M_X + CW - stampR - 1, cy: y + SIGN_H - stampR - 1.2, r: stampR,
-    schoolName: data.schoolName, place: data.schoolPlace ?? '',
-    label: 'Official', date: fmtCardDate(data.issueDate, tz, 'short'), caption: 'Validated', color: C.navy,
-  })
+  if (showsValidationStamp(data)) {
+    drawStamp(doc, {
+      cx: M_X + CW - stampR - 1, cy: y + SIGN_H - stampR - 1.2, r: stampR,
+      schoolName: data.schoolName, place: data.schoolPlace ?? '',
+      label: 'Official', date: fmtCardDate(data.issueDate, tz, 'short'), caption: 'Validated', color: C.navy,
+    })
+  }
 
   // ── 8. Footer (pinned to the bottom margin) ───────────────────────────────
   const fy = PAGE_H - M_BOTTOM - FOOT_H + 1
@@ -978,34 +1004,9 @@ export function generateReportCardPDF(data: PdfReportCardData): Buffer {
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
-// R2 UPLOAD — canonical storage.ts API (uploadFile/getSignedViewUrl),
-// which already implements the authenticated-owner-and-staff-only access
-// model this phase requires (FILE_PREFIX.REPORT_CARD's READ_ROLES entry)
-// and a 1-hour-expiring proxy URL — replacing the previous
-// [read("any")]-granting, non-existent storageClient/BUCKET_ID API.
+// LINKS — saving is documentService (HC-2.3); a stored card is opened through storage.ts, whose
+// READ_ROLES entry for report cards is owner-and-staff only.
 // ─────────────────────────────────────────────────────────────────────────────
-
-export async function uploadReportCard(
-  buffer:       Buffer,
-  academicYear: string,
-  term:         number,
-  studentId:    string,
-): Promise<string> {
-  const { fileId } = await uploadFile(
-    FILE_PREFIX.REPORT_CARD,
-    buffer,
-    `report-card-${studentId}-${academicYear.replace('/', '-')}-t${term}.pdf`,
-    'application/pdf',
-  )
-
-  // Persist the file ID on the student's TermResult for fast retrieval
-  await prisma.termResult.updateMany({
-    where: { studentId, academicYear, term },
-    data:  { reportCardKey: fileId },
-  })
-
-  return fileId
-}
 
 export async function getReportCardUrl(fileId: string): Promise<string> {
   return getSignedViewUrl(fileId)
@@ -1045,10 +1046,11 @@ async function generateForStudent(
   student: { id: string; registrationNo: string; firstName: string; lastName: string },
   term: 1 | 2 | 3,
   academicYear: string,
+  actorUid: string,
 ): Promise<BatchGenerationResult> {
   const data   = await getReportCardData(student.id, term, academicYear, { forPdf: true })
-  const buffer = generateReportCardPDF(data)
-  const fileId = await uploadReportCard(buffer, academicYear, term, student.id)
+  // [HC-2.3] The same content gives back the stored copy; a preview of unreleased results is not registered.
+  const fileId = await issueReportCard({ studentId: student.id, data, actorUid, render: () => generateReportCardPDF(data) })
   const url    = await getReportCardUrl(fileId)
   return {
     studentId:      student.id,
@@ -1070,33 +1072,11 @@ export async function batchGenerateReportCards(
     select: { id: true, registrationNo: true, firstName: true, lastName: true },
   })
 
-  // [PRODUCTION FIX] This previously always regenerated every student's PDF
-  // on every call — opening the "Generate All" screen a second time for a
-  // class/term that already had report cards silently redid the work
-  // (re-rendering + re-uploading every PDF) instead of just showing what
-  // was already there. Existing, already-generated ones are now looked up
-  // once and returned as-is; only students genuinely missing a report card
-  // for this exact (studentId, academicYear, term) go through real
-  // generation. A real regenerate is still one click away via the
-  // per-student Retry button (POST /exams/report-card,
-  // generateSingleReportCard() below), which is unaffected by this check.
-  const existing = await prisma.termResult.findMany({
-    where: {
-      studentId: { in: students.map((s) => s.id) },
-      academicYear,
-      term,
-      reportCardKey: { not: null },
-    },
-    select: { studentId: true, reportCardKey: true },
-  })
-  const existingByStudent = new Map(existing.map((e) => [e.studentId, e.reportCardKey as string]))
-
   logger.info(
     {
       event: 'report-cards.batch.start',
       classId, term, academicYear,
       count: students.length,
-      alreadyGenerated: existingByStudent.size,
       actorUid,
     },
     'Starting batch report card generation',
@@ -1106,19 +1086,8 @@ export async function batchGenerateReportCards(
     students,
     CONCURRENT_LIMIT,
     async (s) => {
-      const existingFileId = existingByStudent.get(s.id)
-      if (existingFileId) {
-        const url = await getReportCardUrl(existingFileId)
-        return {
-          studentId:      s.id,
-          registrationNo: s.registrationNo,
-          fullName:       `${s.firstName} ${s.lastName}`,
-          fileId:         existingFileId,
-          url,
-        }
-      }
       try {
-        return await generateForStudent(s, term, academicYear)
+        return await generateForStudent(s, term, academicYear, actorUid)
       } catch (err) {
         logger.error({ event: 'report-cards.batch.student-error', studentId: s.id, err })
         return {
@@ -1163,11 +1132,13 @@ export async function generateSingleReportCard(
   )
 
   try {
-    const result = await generateForStudent(student, term, academicYear)
+    const result = await generateForStudent(student, term, academicYear, actorUid)
     logger.info({ event: 'report-cards.single.done', studentId, term, academicYear, actorUid })
     return result
   } catch (err) {
     logger.error({ event: 'report-cards.single.error', studentId, err })
+    // HC-SEAM:reportcard: the reader must see why, with its 409, instead of a generic failure.
+    if ((err as { code?: string }).code === 'RESULTS_BEING_FINALISED') throw err
     return {
       studentId:      student.id,
       registrationNo: student.registrationNo,
@@ -1307,4 +1278,7 @@ export async function saveComment(
     actorUid: actor.uid, actorRole: actor.role,
     metadata: { context: { studentId: input.studentId, term: input.term, academicYear: input.academicYear, kind: input.kind, cleared: !text } },
   })
+
+  // A published comment is part of what was released, so a finalised result gets a new version.
+  await sealCommentEdit(termResult.id, input.kind, text, actor) // HC-SEAM:comment-seal
 }

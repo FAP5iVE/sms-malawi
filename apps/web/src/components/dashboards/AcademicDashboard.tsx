@@ -43,6 +43,7 @@ import { QuickActions } from '@/components/shared/QuickActions'
 import { ListCard } from '@/components/shared/ListCard'
 import { TodaysTimetableList } from '@/components/shared/TodaysTimetableList'
 import { useHighRiskStudents } from '@/hooks/useStudents'
+import { AtRiskCaseAction } from '@/components/cases/StudentCases'
 import { useMyTimetableToday } from '@/hooks/useClasses'
 import { useAcademicOverview, useAcademicAttention } from '@/hooks/reporting/useAcademicReporting'
 import { DashboardAttention } from './DashboardReport'
@@ -152,6 +153,14 @@ export function AcademicDashboard() {
                   </span>
                   <StudentRiskBadge riskLevel={s.riskLevel} variant="dot" hint={s.topFactor ?? undefined} />
                 </Link>
+                <AtRiskCaseAction
+                  student={{
+                    id:        s.id,
+                    name:      `${s.firstName} ${s.lastName}`,
+                    riskLines: s.topFactor ? [s.topFactor] : [],
+                  }}
+                  openCases={s.openCases ?? []}
+                />
               </li>
             ))}
           </ul>

@@ -44,6 +44,8 @@ export interface ApiStudentProgress {
   subjects: ApiStudentSubjectRow[]
   /** True when the selected term's results exist but the fee gate is closed. */
   currentWithheld: boolean
+  /** The selected term has computed results that are not published yet. */
+  currentUnpublished: boolean
 }
 
 export type StudentAssignmentStatus = 'SUBMITTED' | 'LATE' | 'PENDING' | 'OVERDUE'
