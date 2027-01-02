@@ -1,0 +1,24 @@
+RESULT S1: issues accepted=2/2 final total=-4 rejected=
+RESULT S2: source=-6 dest=16 total=10
+RESULT S3: total=80 sumOfRooms=100
+RESULT S4: roomStillShows=5 total=3 receiptIntoInactive=accepted
+RESULT T1a: department actually holds 30; expected=100
+RESULT T1b: bulk asset qty 40; expected=1; disposed asset has a line=true
+RESULT T2: completed with nothing counted -> 5 SHORTAGE variances of 5 lines; status=REVIEWED
+RESULT T3: room stocktake without a term fails with PrismaClientValidationError: Argument term must not be null.
+RESULT T4a: lines for one item after two Start clicks=2
+RESULT T4b: two write-off clicks: accepted=2 lossRows=2 total=30 (count was 40) roomBalance=50
+RESULT T5: counted 15, status=COMPLETED, system total=10
+RESULT A1a: one laptop, two allocations at once: accepted=2 active assignments=2
+RESULT A1b: accepted qty=500 of 5
+RESULT A2 LOST: allocation accepted
+RESULT A2 UNDER_REPAIR: allocation accepted
+RESULT A3a: allocated to "Lab my4emqe427"; asset.roomId still original=true
+RESULT A3b: custody status=DISPOSED; finance register status=ACTIVE
+RESULT P1: ordered 10; accepted receipts=2 quantityReceived=20 
+RESULT P2: same line three times: accepted; ordered 10 received=30
+RESULT P3: two orders of "A4 paper" -> catalogue rows named "A4 paper" = 2
+RESULT P4: closed order cancelled -> CANCELLED
+RESULT P5: received 2.5 units -> 2 assets; tag=null room=null department=null
+RESULT X1a: disposed asset after Return click: status=IN_STORE
+RESULT X3: active items=10 movement queries for one list load=10

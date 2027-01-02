@@ -1,0 +1,13 @@
+import path from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { defineConfig } from 'vitest/config'
+const root = path.join(path.dirname(fileURLToPath(import.meta.url)), '..')
+export default defineConfig({
+  root,
+  resolve: { alias: {
+    'server-only': path.join(root, 'test/stubs/empty.ts'),
+    '@': path.join(root, 'src'),
+    '@shared': path.join(root, '..', '..', 'packages', 'shared'),
+  } },
+  test: { environment: 'node', include: ['audit/**/*.spec.ts'], testTimeout: 60000, fileParallelism: false },
+})
